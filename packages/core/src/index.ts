@@ -637,6 +637,7 @@ export {
   backLine,
   classifyClaudeFailure,
   clampDetail,
+  codexErrorName,
   codexFailureError,
   limitLetter,
   localClock,

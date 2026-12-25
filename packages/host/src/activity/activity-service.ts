@@ -33,7 +33,7 @@ import {
   autoTitleOf,
   bareEvent,
   clampDetail,
-  codexFailureError,
+  codexErrorName,
   envValue,
   isNewLabel,
   isPointerText,
@@ -154,6 +154,9 @@ export interface ActivityServiceOptions extends MetricsRoots {
   now?: () => number;
 }
 
+/** Ошибка вендора, на которой кончился ход Kimi или Grok: передаётся вместе с `ended`. Без `at` — сейчас. */
+export interface NativeFailure { error: string; text: string; at?: string; turnId?: string }
+
 export interface ActivityService {
   start(): Promise<void>;
   get(ref: SessionRef): SessionLive | undefined;
@@ -214,8 +217,8 @@ export interface ActivityService {
    */
   processStarted(ref: SessionRef, spawnedAt?: number, provider?: string | null): void;
   /** Lifecycle and turn boundaries delivered by the current native Kimi process. */
-  grokActivity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended'): void;
-  kimiActivity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended', detail?: string): void;
+  grokActivity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended', detail?: string, failure?: NativeFailure): void;
+  kimiActivity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended', detail?: string, failure?: NativeFailure): void;
   /** Qwen Code program status (OSC 7501) of the session's current process (spec 2026-11-11, 3.4 amendment). */
   qwenStatus(ref: SessionRef, status: QwenStatus): void;
   /**
@@ -449,8 +452,8 @@ const sameSignal = (a: EventRecord, b: EventRecord): boolean =>
   a.name === b.name && a.notificationType === b.notificationType && a.message === b.message;
 
 /**
- * Ход Codex, оборванный ошибкой, которая ждёт человека, — как `StopFailure` Claude Code: лимит подписки
- * (`usage_limit_exceeded`) и слетевший вход (`unauthorized`); прочее Codex повторяет сам, и `need` оно не даёт.
+ * Ход Codex, оборванный ошибкой, — как `StopFailure` Claude Code: лимит подписки (`usage_limit_exceeded`) и слетевший вход
+ * (`unauthorized`) дают `need`, прочее — `failure`. Повторы, которые Codex делает сам, ход не кончают и сюда не попадают.
  * Ошибка раньше запуска нынешнего процесса принадлежит прошлому процессу того же разговора (resume) и не в счёт.
  */
 function failureOf(
@@ -458,11 +461,11 @@ function failureOf(
   startedAt: number,
 ): EventRecord | null {
   if (turn.type !== 'task_complete' || turn.error === undefined) return null;
-  const error = codexFailureError(turn.error.info);
-  if (error === null || !(Date.parse(turn.at) >= startedAt)) return null;
+  if (!(Date.parse(turn.at) >= startedAt)) return null;
   return {
     ...bareEvent(turn.at, 'StopFailure'),
-    error,
+    error: codexErrorName(turn.error.info),
+    ...(turn.error.turnId === undefined ? {} : { turnId: turn.error.turnId }),
     lastAssistantMessage: turn.error.message === '' ? null : turn.error.message,
   };
 }
@@ -1992,13 +1995,14 @@ export function createActivityService(
     }
   }
 
-  function nativeActivity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended', detail?: string): void {
+  function nativeActivity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended', detail?: string, failure?: NativeFailure): void {
     if (stopped) return;
     const key = refKey(ref);
     if (state === 'ready' || state === 'working') clearScheduledStartup(key);
     const at = new Date(nowFn()).toISOString();
     const events = kimiEvents.get(key) ?? [];
     const event = state === 'ready' ? bareEvent(at, 'SessionStart')
+      : failure !== undefined ? { ...bareEvent(failure.at ?? at, 'StopFailure'), error: failure.error, lastAssistantMessage: failure.text, ...(failure.turnId === undefined ? {} : { turnId: failure.turnId }) }
       : state === 'ended' ? bareEvent(at, 'Stop')
       : state === 'blocked' ? { ...bareEvent(at, 'Notification'), notificationType: 'permission_prompt', message: detail ?? null }
       : bareEvent(at, events.at(-1)?.name === 'Notification' ? PERMISSION_ANSWERED_EVENT : 'UserPromptSubmit');
@@ -2152,10 +2156,10 @@ export function createActivityService(
       terminals.set(key, state);
       recomputeOnStart(ref);
     },
-    kimiActivity(ref, state, detail) {
+    kimiActivity(ref, state, detail, failure) {
       // Kimi's bootstrap error first publishes 'blocked', then calls startupFailed with the actual outcome.
       if (state === 'blocked' && scheduledStartups.has(refKey(ref))) return;
-      nativeActivity(ref, state, detail);
+      nativeActivity(ref, state, detail, failure);
     },
     grokActivity: nativeActivity,
     qwenStatus(ref, status) {

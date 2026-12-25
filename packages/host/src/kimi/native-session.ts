@@ -4,13 +4,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { captureKimiFollowUp, resolveMainCheckout, type FeedDecision, type KimiFollowUpMode, type KimiPermissionMode } from '@parley/core';
 import { refKey, type KimiRequest, type SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
+import type { NativeFailure } from '../activity/activity-service.js';
 import type { Log } from '../log.js';
 import { PASTE_END, PASTE_START } from '../pty/codex-input.js';
 import type { PtyHandle, PtyManager } from '../pty/pty-manager.js';
 import { typeAndSubmit } from '../pty/type-and-submit.js';
 import { KIMI_ENTER_DELAY_MS, type KimiSendTarget } from '../pty/send.js';
 import { KIMI_STEER_KEY, kimiCacheHintMenu, kimiComposer, kimiSelectiveSteerKey, kimiLazyStartup, kimiScreenVersion, kimiModeMenu, kimiParleyCount, kimiPermissionMenu, kimiQuestionMenu, kimiQuestionReview, kimiStartedId, kimiStartupDialog } from './native-screen.js';
-import { createKimiWire, KIMI_SESSION_ID, parleyCatalogChange, projectKimiWire, proveKimiEmptyStartup, record, type KimiWireEvent } from './native-wire.js';
+import { createKimiWire, KIMI_SESSION_ID, parleyCatalogChange, kimiTurnFailure, projectKimiWire, proveKimiEmptyStartup, record, type KimiWireEvent } from './native-wire.js';
 
 export interface KimiNativeBinding {
   home: string;
@@ -83,7 +84,7 @@ interface Options {
   reset(ref: SessionRef, sameId: boolean): void;
   requests(ref: SessionRef, requests: KimiRequest[], unresolved: boolean): void;
   refuseScheduledPrompt?(ref: SessionRef, kind: 'approval' | 'question' | 'startup'): boolean;
-  activity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended'): void;
+  activity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended', detail?: string, failure?: NativeFailure): void;
   startupFailed(ref: SessionRef, generation: string, message?: string): void;
   readyChanged(ref: SessionRef): void;
   fence(ref: SessionRef): void;
@@ -472,6 +473,9 @@ export function createKimiNativeSession(options: Options) {
             if (event.kind === 'request' && live.pending.size < 32) live.pending.set(event.id, event);
             if (event.kind === 'resolved' && live.pending.delete(event.id) && live.pending.size === 0) beginWork(live);
           }
+          // A StopFailure hook has no text and may come first; the wire then only adds the error, unless a new turn runs already.
+          const failure = event.kind === 'end' && !live.busy ? kimiTurnFailure(row) : undefined;
+          if (failure !== undefined) options.activity(live.ref, 'ended', undefined, failure);
           // Recovery listens even when a StopFailure hook already ended the work.
           if (event.kind === 'end') options.turnEnd?.(live.ref, live.binding, live.id, event.poison);
         }

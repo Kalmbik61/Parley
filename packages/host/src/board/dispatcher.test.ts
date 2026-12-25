@@ -1390,6 +1390,52 @@ describe('board dispatcher: lease (1.7)', () => {
     expect(t.row(id).state).toBe('running');
   });
 
+  it('отказ вендора — needs-you с его текстом; удачный ход возвращает running', async () => {
+    const t = setup();
+    const { id, sessionId } = await running(t);
+    const see = (activity: object): void => void t.activity.set(sessionId, { activity } as unknown as SessionLive);
+    const step = async (): Promise<void> => { t.advance(BOARD_TICK_MS); await t.dispatcher.tick(); };
+    const text = `API Error: 404 ${'x'.repeat(400)}`;
+    see({ activity: 'unseen', turnEndedAt: new Date(t.now()).toISOString(), failure: { since: new Date(t.now()).toISOString(), error: 'not_found', text, turnId: null } });
+    await step();
+    expect(t.row(id)).toMatchObject({ state: 'needs-you', reason: 'vendor-error', detail: text });
+    expect(t.card()).toMatchObject({ state: 'in-progress', taken: `${WORK}/${sessionId}` });
+    // Ошибка пропала вместе с памятью хоста — это ещё не работа.
+    t.activity.delete(sessionId);
+    await step();
+    expect(t.row(id)).toMatchObject({ state: 'needs-you', detail: text });
+    see({ activity: 'working', turnEndedAt: null });
+    await step();
+    expect(t.row(id)).toMatchObject({ state: 'running', reason: null, detail: '' });
+  });
+
+  it('отказ вендора, retry — прежняя сессия закрыта, карточка вернулась, новая попытка той же записи', async () => {
+    const t = setup();
+    const { id, sessionId } = await running(t);
+    const since = new Date(t.now()).toISOString();
+    t.activity.set(sessionId, { activity: { activity: 'unseen', turnEndedAt: since, failure: { since, error: null, text: 'boom', turnId: null } } } as unknown as SessionLive);
+    t.advance(BOARD_TICK_MS);
+    await t.dispatcher.tick();
+    expect(await t.dispatcher.retry(id)).toMatchObject({ state: 'waiting', reason: null, detail: '', returnTo: null, startAt: new Date(t.now() + BOARD_START_DELAY_MS).toISOString() });
+    expect(t.sessions.close).toHaveBeenCalledWith(expect.objectContaining({ sessionId }));
+    expect(t.card().state).toBe('backlog');
+    expect(t.card().taken).toBeUndefined();
+    t.advance(BOARD_START_DELAY_MS);
+    await t.dispatcher.tick();
+    expect(t.row(id)).toMatchObject({ state: 'running', attempts: 2 });
+    expect(t.row(id).runRef).not.toBe(`${WORK}/${sessionId}`);
+  });
+
+  it('отказ вендора, retry при незакрывшейся сессии — отказ, запись и карточка прежние', async () => {
+    const t = setup();
+    const { id, sessionId } = await running(t);
+    t.store.update(id, { state: 'needs-you', reason: 'vendor-error', detail: 'boom' });
+    t.sessions.close.mockRejectedValueOnce(new Error('busy'));
+    await expect(t.dispatcher.retry(id)).rejects.toThrow('still closing');
+    expect(t.row(id)).toMatchObject({ state: 'needs-you', reason: 'vendor-error', detail: 'boom' });
+    expect(t.card().taken).toBe(`${WORK}/${sessionId}`);
+  });
+
   it('решение 5: needs-you сам не лечится — активность вернулась, запись ждёт человека', async () => {
     const t = setup();
     const { id, sessionId } = await running(t);

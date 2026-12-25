@@ -96,6 +96,7 @@ export interface BoardDispatcher {
   /**
    * failed / expired / cancelled → waiting, startAt = now + BOARD_START_DELAY_MS. У рецепта с отметкой уборки сначала
    * дочищается прошлая попытка; не вышло — `HostError('conflict')`, запись не меняется (S3). Для таймера нужен Run now.
+   * Так же и `needs-you: vendor-error` у роли: сначала останавливается её сессия.
    */
   retry(rowId: string): Promise<DispatchRow | null>;
   /** Повторная проверка при фактическом запуске, в том числе после очереди машины. */
@@ -652,8 +653,9 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       ? hostText('ownTimeLimit', { minutes: OWN_COPY_MAX_MINUTES })
       : token ? hostText('ownTokenRefused')
       : reason === 'limit' && line !== undefined ? hostText('ownLimitLine', { line })
+      : reason === 'vendor-error' ? hostText('ownVendorError', { line: line ?? '' })
       : reason in OWN_STOP_TEXT ? hostText(OWN_STOP_TEXT[reason as keyof typeof OWN_STOP_TEXT]) : hostText('boardSessionClosed');
-    return finishOwn(row, 'failed', reason, true, stopText(row.cardId, text), line === undefined && !token ? '' : text);
+    return finishOwn(row, 'failed', reason, true, stopText(row.cardId, text), reason === 'vendor-error' ? line : line === undefined && !token ? '' : text);
   }
 
   /** CLI вышел сам, не сдав работу, или не начал её (Codex, 12.7; Kimi, 12.8; Qwen, 12.9): причина — своими словами и строкой ошибки CLI. Повтора нет. */
@@ -792,7 +794,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
       await stopOwn(row, 'time-limit');
       return;
     }
-    if (verdict.kind === 'needs-you') await stopOwn(row, verdict.reason === 'cannot-wake' ? 'interrupted' : verdict.reason);
+    if (verdict.kind === 'needs-you') await stopOwn(row, verdict.reason === 'cannot-wake' ? 'interrupted' : verdict.reason, verdict.reason === 'vendor-error' ? firstLine(verdict.detail) : undefined);
   }
 
   /** `capturing` (в том числе прошлого экземпляра хоста): шаг повторяется, пока не дойдёт до итога. */
@@ -1950,6 +1952,9 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
           // Решение 5: из needs-you — только Keep waiting, итог или уход карточки; уведомления нет, карточка не двигается.
           write(row.id, { state: 'needs-you', reason: verdict.reason, detail: verdict.detail }, { state: row.state });
           break;
+        case 'resumed':
+          write(row.id, { state: 'running', reason: null, detail: '' }, { state: 'needs-you' });
+          break;
         case 'cancelled':
           write(row.id, { state: 'cancelled', reason: null }, { state: row.state });
           break;
@@ -2028,6 +2033,22 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     } finally {
       if (guarded) refusing.delete(id);
     }
+  }
+
+  /** «Try again» после отказа вендора: прежняя сессия останавливается, карточка возвращается в очередь и уходит в новую попытку. */
+  async function retryRefused(row: DispatchRow): Promise<DispatchRow | null> {
+    if (row.trigger === 'schedule') throw new HostError('conflict', hostText('boardScheduledCardRetry'));
+    if (row.attempts >= BOARD_ATTEMPTS_MAX) return null;
+    // Задачу из базы держит запуск, и её сессию останавливает сам возврат; карточке в файле это делать некому.
+    if (!isStored(row) && !(await stopInTime(stopDispatchSession(row)))) throw new HostError('conflict', hostText('boardStillClosing'));
+    const at = now();
+    const returning = write(row.id, {
+      state: 'returning', reason: null, detail: '', returnTo: { state: 'waiting', reason: null }, returnTries: 0, retries: 0, ackAt: null,
+      startAt: iso(at + BOARD_START_DELAY_MS), createdAt: iso(at),
+    }, { state: 'needs-you' });
+    if (returning === null) return null;
+    await finishReturning(row.id);
+    return store.get(row.id);
   }
 
   async function watchReturning(): Promise<void> {
@@ -2606,6 +2627,7 @@ export function createBoardDispatcher(deps: BoardDispatcherDeps): BoardDispatche
     },
     async retry(rowId) {
       const row = store.get(rowId);
+      if (row?.state === 'needs-you' && row.reason === 'vendor-error' && row.target.kind === 'role') return retryRefused(row);
       if (row === null || (row.state !== 'failed' && row.state !== 'expired' && row.state !== 'cancelled')) return null;
       if (row.trigger === 'schedule') throw new HostError('conflict', hostText('boardScheduledCardRetry'));
       if (row.attempts >= BOARD_ATTEMPTS_MAX) return null;

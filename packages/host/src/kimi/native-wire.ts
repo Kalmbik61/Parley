@@ -244,6 +244,14 @@ export function kimiUnloadPoison(row: WireRow): { tool: string } | undefined {
   return tool !== undefined && identifier(tool) ? { tool } : undefined;
 }
 
+/** The provider error a turn ended with. A retry of Kimi itself does not end the turn. */
+export function kimiTurnFailure(row: WireRow): { error: string; text: string; at: string; turnId?: string } | undefined {
+  if (row.type !== 'turn.ended' || row.reason !== 'failed' || typeof row.time !== 'number') return;
+  const error = record(row.error);
+  return { error: content(error?.code) || 'failed', text: content(error?.message), at: new Date(row.time).toISOString(),
+    ...(identifier(row.turnId) ? { turnId: row.turnId } : {}) };
+}
+
 const content = (value: unknown): string => typeof value === 'string' ? value.slice(0, TEXT_LIMIT) : '';
 
 const userPromptId = (value: unknown): value is string => identifier(value) &&
