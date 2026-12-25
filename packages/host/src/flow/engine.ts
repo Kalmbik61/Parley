@@ -19,6 +19,7 @@ import type { SendResult, SessionRef } from '@parley/protocol';
 import type { ActivityService } from '../activity/activity-service.js';
 import { HostError } from '../errors.js';
 import { hostText, type HostText } from '../host-text.js';
+import type { Log } from '../log.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
 import type { FlowEngine } from './actions.js';
@@ -44,7 +45,7 @@ export interface FlowEngineDeps {
   listAgents(): Promise<{ agents: ParleyAgent[] }>;
   /** Последняя реплика агента из ленты. */
   lastReply(ref: SessionRef): Promise<string | null>;
-  log(line: string, data: Record<string, unknown>): void;
+  log: Pick<Log, 'warn'>;
   tickMs?: number;
 }
 
@@ -208,7 +209,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       const reason = removed.removed ? null : `copy kept: ${removed.reason}`;
       if (reason !== null && attempt.reason !== reason) await keepFlowCopy(db(), commandOf(attempt.projectId), attemptId, reason);
     } catch (error) {
-      deps.log('копия этапа не убрана', { attemptId, error: String(error) });
+      deps.log.warn('копия этапа не убрана', { attemptId, error: String(error) });
     }
   }
 
@@ -414,7 +415,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     // Сбой одного запуска не держит остальные: его повторит следующий проход.
     const each = async (id: string, act: () => Promise<void>): Promise<void> => {
       if (stopped) return;
-      try { await act(); } catch (error) { deps.log('шаг флоу не выполнен', { id, error: String(error) }); }
+      try { await act(); } catch (error) { deps.log.warn('шаг флоу не выполнен', { id, error: String(error) }); }
     };
     for (let seq = -1; !stopped && seq !== readTaskProject(db(), projectId).seq;) {
       ({ seq } = readTaskProject(db(), projectId));
@@ -437,7 +438,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
         again.delete(projectId);
         await pass(projectId);
       } while (again.has(projectId) && !stopped);
-    })().catch((error: unknown) => deps.log('проход флоу прерван', { projectId, error: String(error) })).finally(() => { passes.delete(projectId); });
+    })().catch((error: unknown) => deps.log.warn('проход флоу прерван', { projectId, error: String(error) })).finally(() => { passes.delete(projectId); });
     passes.set(projectId, next);
     return next;
   }

@@ -92,7 +92,7 @@ async function boot(): Promise<void> {
     ready: async (_project, { provider, model }) => problems[model ?? provider] ?? null,
     readAgent: async (stem) => (stem === 'gone' ? null : { status: 'valid', agent: { ...agent(stem), model: stem } }),
     listAgents: async () => ({ agents: [agent('dev')] }), lastReply: async () => 'I think it is done',
-    log: (line, data) => { logged.push([line, data]); }, tickMs: 60_000,
+    log: { warn: (line, data) => { logged.push([line, data]); } }, tickMs: 60_000,
   });
   engine.start();
   await engine.settled(project);

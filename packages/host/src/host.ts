@@ -2089,7 +2089,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       const last = (await feedService.snapshot(ref).catch(() => null))?.items.findLast((item) => item.kind === 'text' && item.text.trim() !== '');
       return last?.kind === 'text' ? last.text : null;
     },
-    log: (line, data) => log.warn(line, data),
+    log,
   });
   const handlers = createHostHandlers({
     flowEngine,
