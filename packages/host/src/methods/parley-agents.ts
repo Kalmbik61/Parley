@@ -74,6 +74,8 @@ export function dispatchAgentCard(
   dispatcher: Pick<BoardDispatcher, 'checkAgentRun' | 'checkWaiting' | 'delegate'>,
   params: { workId?: string | null | undefined; projectPath: string; task: string; agentId: string; provider: string; model?: string | null | undefined; mode?: AgentMode },
   source: { trigger: 'run'; start: 'now' } | { trigger: 'schedule'; start: 'now' | 'countdown'; scheduleId: string; beforeInsert(): void },
+  /** Последняя сверка в очереди правок агентов: дальше файл агента окно не сменит, пока запуск не записан. */
+  check?: () => Promise<void>,
 ) {
   const { workId, projectPath, task } = params;
   if (!workId) throw new HostError('bad_request', hostText('activeTargetWorkspace'));
@@ -90,6 +92,7 @@ export function dispatchAgentCard(
     // Агент `own` работает в отдельной копии, которую назначит диспетчер, а не в worktree (задача 11.2 плана agents v2).
     const worktree = params.mode !== 'own' && !kimiTimer && await isGitRepo(projectPath);
     if (source.trigger === 'schedule') source.beforeInsert();
+    await check?.();
     const card = await addRunCard(projectPath, cardProjectPath, task, source.trigger === 'run' ? TASK_HUMAN : TASK_SYSTEM);
     try {
       const row = await dispatcher.delegate({
@@ -673,11 +676,14 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       return submitManual(DRAFT_AGENT, { ...params, model }, task, draftText);
     }
     const { agent, task, model } = await checkRunTarget(params, params.accept ?? []);
+    const { seen } = params;
+    const check = seen === undefined ? undefined : async () => requireSeen(seen, await fileSeen(params.stem));
     if (agent.mode !== 'reads') {
       await allowCard(params.projectPath, request);
-      return dispatchAgentCard(methodDeps.session!.dispatcher, { ...params, agentId: agent.id, task, mode: agent.mode }, { trigger: 'run', start: 'now' });
+      return dispatchAgentCard(methodDeps.session!.dispatcher, { ...params, agentId: agent.id, task, mode: agent.mode }, { trigger: 'run', start: 'now' }, check);
     }
-    return submitManual(params.stem, { ...params, model }, task);
+    const submit = () => submitManual(params.stem, { ...params, model }, task);
+    return check === undefined ? submit() : serialized(async () => { await check(); return submit(); });
   };
   const listRuns: Handler<'agents.runs'> = async (params, request) => ({
     runs: runs.list({ ...(params.scheduleId === undefined ? {} : { scheduleId: params.scheduleId }), ...(params.limit === undefined ? {} : { limit: params.limit }) })
@@ -697,11 +703,11 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
   const iso = (ms: number): string => new Date(ms).toISOString();
   const runSavedSchedule = scheduleDeps.runNow;
   if (runSavedSchedule !== undefined) {
-    const runScheduleNow: Handler<'agents.runScheduleNow'> = async ({ id }, request) => {
+    const runScheduleNow: Handler<'agents.runScheduleNow'> = async ({ id, seen }, request) => {
       const schedule = store.get(id);
       const parsed = schedule === null ? null : await readParleyAgent(schedule.agent, home);
       if (schedule !== null && !(parsed?.status === 'valid' && parsed.agent.mode === 'reads')) await allowCard(schedule.projectPath, request);
-      return runSavedSchedule(id);
+      return runSavedSchedule(id, seen);
     };
     withRuns['agents.runScheduleNow'] = runScheduleNow as AnyHandler;
   }
