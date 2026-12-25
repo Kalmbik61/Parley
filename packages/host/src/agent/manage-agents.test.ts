@@ -37,7 +37,7 @@ const submit = vi.fn(() => ({ id: 'run-1' }));
 const delegate = vi.fn(async () => ({ id: 'bd1' }));
 
 const create = () => createManageAgents({
-  handlers: () => handlers, host: () => ({ broadcast }) as unknown as HostContext, humanRequests: { current: async () => { await confirming(); return human; } },
+  handlers: () => handlers, host: () => ({ broadcast }) as unknown as HostContext, humanRequests: { begin: () => async () => { await confirming(); return human; } },
   schedules: store, session: () => session as WorkSession | undefined, home, db: workDb(),
 });
 let manage: ReturnType<typeof create>;
