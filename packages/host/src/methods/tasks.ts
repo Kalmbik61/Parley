@@ -120,7 +120,7 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
         return dispatcher.createTask(by, input, agent, parts);
       };
       if (attachments.length === 0) return card(await create());
-      if (attachments.some((file) => !path.isAbsolute(file))) throw new TaskStoreError('task-invalid');
+      if (attachments.some((file) => !path.isAbsolute(file.path))) throw new TaskStoreError('task-invalid');
       return card(await withTaskFiles(workDb(), by, attachments, (id, files) => create({ id, input: { attachments } }, withAttachments(fields.description ?? '', files))));
     },
     'tasks.update': async ({ projectId, commandId, taskId, version, patch: { title, ...fields } }) => {

@@ -50,6 +50,8 @@ export const dispatchView = z.strictObject({
   startAt: iso, attempts: z.number().int().min(0), label: z.string().max(4096).nullable(), runRef: z.string().max(512).nullable(),
   lastSeenAt: iso.nullable(), doneAt: iso.nullable(), createdAt: iso, updatedAt: iso,
   agent: dispatchAgent.nullable().optional(),
+  /** Only while `returning`: why the card is still held, once the run has failed to stop for a minute. */
+  held: text.optional(),
   branch: z.string().max(4096).nullable().optional(), filesChanged: z.number().int().min(0).nullable().optional(),
 });
 export type DispatchView = z.infer<typeof dispatchView>;

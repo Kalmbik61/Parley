@@ -159,6 +159,7 @@ import { ensureCodexHookLauncher } from './feed/codex-hook-launcher.js';
 import { createBacklogService } from './backlog/backlog-service.js';
 import { createTasksService } from './backlog/tasks-service.js';
 import { createTaskTransitions, type TaskTransitionStep } from './backlog/task-transition.js';
+import { dropUnfinishedCopies } from './backlog/task-attachments.js';
 import { aliveDispatches, createTaskGate, gatedDispatchStore, gatedPty } from './backlog/task-migration.js';
 import { createPlanEffectsService } from './rooms/plan-effects.js';
 import { autonomousEngineIO, createAutonomousEngine } from './rooms/autonomous-engine.js';
@@ -2410,6 +2411,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     } catch (error) {
       log.warn('agent scheduler: start failed', { error: String(error) });
     }
+    // Копии файлов задач, которые прежний хост не довёл до создания.
+    await dropUnfinishedCopies(workDb()).catch((error: unknown) => log.warn('unfinished task files were not removed', { error: String(error) }));
     // Диспетчер доски: догонка простоя и разбор `starting` прошлого хоста, потом тик и признаки жизни. Сбой хост не останавливает.
     try {
       await boardDispatcher.recover();

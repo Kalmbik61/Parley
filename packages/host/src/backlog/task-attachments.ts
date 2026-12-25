@@ -3,12 +3,15 @@
  * сбоя убирает за собой прежнюю неполную копию, а не заводит вторую.
  */
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
-import { chmod, copyFile, mkdir, rm, stat } from 'node:fs/promises';
+import { constants, createWriteStream, existsSync } from 'node:fs';
+import { mkdir, open, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import type { DatabaseSync } from 'node:sqlite';
-import { isTaskCommandDone, taskFilesDir } from '@parley/core';
+import { isTaskCommandDone, isTaskFilesLinked, taskFilesDir, taskFilesRoot } from '@parley/core';
 import type { TaskCommand } from '@parley/core';
+import type { TaskAttachment, TaskFileErrorCode } from '@parley/protocol';
 import { HostError } from '../errors.js';
 import { hostText } from '../host-text.js';
 
@@ -38,46 +41,84 @@ function copyNames(sources: readonly string[]): string[] {
   });
 }
 
-async function copyInto(source: string, target: string): Promise<void> {
-  const name = path.basename(source);
-  // Сначала вид: канал или устройство `copyFile` читал бы бесконечно.
-  const info = await stat(source).catch(() => null);
-  if (!info?.isFile()) throw new HostError('bad_request', hostText('taskFileUnreadable', { name }));
-  if (info.size > MAX_FILE_BYTES) throw new HostError('bad_request', hostText('taskFileTooLarge', { name, max: MAX_FILE_BYTES / 1024 / 1024 }));
+const refusal = (code: TaskFileErrorCode, file: string): HostError => {
+  const name = path.basename(file);
+  return new HostError('bad_request', code === 'task-file-changed' ? hostText('taskFileChanged', { name })
+    : code === 'task-file-unreadable' ? hostText('taskFileUnreadable', { name })
+      : hostText('taskFileTooLarge', { name, max: MAX_FILE_BYTES / 1024 / 1024 }), { code, file });
+};
+
+/** Копирует ровно тот файл, который выбрал человек: по ссылке не ходит, а вид, размер и время сверяет у уже открытого. */
+async function copyInto(chosen: TaskAttachment, target: string): Promise<void> {
+  const same = ({ size, mtimeMs }: { size: number; mtimeMs: number }): boolean => size === chosen.size && mtimeMs === chosen.mtimeMs;
+  let source: FileHandle | undefined;
   try {
-    await copyFile(source, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-    await chmod(target, 0o600);
+    // Без `O_NONBLOCK` открытие канала ждало бы писателя вечно.
+    source = await open(chosen.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const info = await source.stat();
+    // `O_NOFOLLOW` смотрит только на последнее имя: ссылкой могла стать папка выше.
+    if (!info.isFile() || !same(info) || await realpath(chosen.path) !== chosen.path) throw refusal('task-file-changed', chosen.path);
+    if (info.size > MAX_FILE_BYTES) throw refusal('task-file-too-large', chosen.path);
+    // Один лишний байт выдаёт файл, который дописывают прямо сейчас, и не даёт читать его без конца.
+    await pipeline(source.createReadStream({ start: 0, end: info.size, autoClose: false }), createWriteStream(target, { flags: 'wx', mode: 0o600 }));
+    if (!same(await source.stat()) || (await stat(target)).size !== info.size) throw refusal('task-file-changed', chosen.path);
   } catch (error) {
-    throw Object.assign(new HostError('bad_request', hostText('taskFileUnreadable', { name })), { cause: error });
+    if (error instanceof HostError) throw error;
+    throw Object.assign(refusal((error as NodeJS.ErrnoException).code === 'ELOOP' ? 'task-file-changed' : 'task-file-unreadable', chosen.path), { cause: error });
+  } finally {
+    await source?.close();
   }
 }
 
 const running = new Map<string, Promise<unknown>>();
-
-/** Копирует файлы и зовёт `create` с ID задачи и путями копий. Задачи не вышло — копий тоже нет. Выполненную команду лишь повторяет. */
-export async function withTaskFiles<T>(db: DatabaseSync, command: TaskCommand, sources: readonly string[],
-  create: (id: string, files: string[]) => Promise<T>): Promise<T> {
-  const id = taskIdOf(command);
-  const dir = taskFilesDir(id);
-  const files = copyNames(sources).map((name) => path.join(dir, name));
-  const work = async (): Promise<T> => {
-    if (isTaskCommandDone(db, command)) return create(id, files);
-    try {
-      await rm(dir, { recursive: true, force: true });
-      await mkdir(dir, { recursive: true, mode: 0o700 });
-      for (const [index, source] of sources.entries()) await copyInto(source, files[index]!);
-      return await create(id, files);
-    } catch (error) {
-      if (!isTaskCommandDone(db, command)) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
-      throw error;
-    }
-  };
-  // Второе нажатие с тем же ключом ждёт первое: иначе оно стёрло бы его копии.
+/** Второе нажатие с тем же ключом ждёт первое, а уборка — их обоих: иначе они стёрли бы чужие копии. */
+async function alone<T>(id: string, work: () => Promise<T>): Promise<T> {
   const next = (running.get(id) ?? Promise.resolve()).then(work, work);
   running.set(id, next);
   try {
     return await next;
   } finally {
     if (running.get(id) === next) running.delete(id);
+  }
+}
+
+/** Отметка рядом с папкой: копирование начато, а задачи ещё нет. */
+const MARK = '.unfinished';
+const markOf = (id: string): string => taskFilesDir(id) + MARK;
+
+/** Копирует файлы и зовёт `create` с ID задачи и путями копий. Задачи не вышло — копий тоже нет. Выполненную команду лишь повторяет. */
+export async function withTaskFiles<T>(db: DatabaseSync, command: TaskCommand, sources: readonly TaskAttachment[],
+  create: (id: string, files: string[]) => Promise<T>): Promise<T> {
+  const id = taskIdOf(command);
+  const dir = taskFilesDir(id);
+  const files = copyNames(sources.map((source) => source.path)).map((name) => path.join(dir, name));
+  return alone(id, async () => {
+    if (isTaskCommandDone(db, command)) return create(id, files);
+    try {
+      await mkdir(taskFilesRoot(), { recursive: true, mode: 0o700 });
+      await writeFile(markOf(id), '', { mode: 0o600 });
+      await rm(dir, { recursive: true, force: true });
+      await mkdir(dir, { mode: 0o700 });
+      for (const [index, source] of sources.entries()) await copyInto(source, files[index]!);
+      return await create(id, files);
+    } finally {
+      await settle(db, id).catch(() => undefined);
+    }
+  });
+}
+
+/** Конец операции: папка без задачи удаляется, потом отметка. Не удалилась папка — отметка ждёт следующего старта хоста. */
+async function settle(db: DatabaseSync, id: string): Promise<void> {
+  if (!isTaskFilesLinked(db, id)) await rm(taskFilesDir(id), { recursive: true, force: true });
+  await rm(markOf(id), { force: true });
+}
+
+/** При старте хоста: копии, которые прежний хост не довёл до создания задачи. Папки без отметки не трогает. */
+export async function dropUnfinishedCopies(db: DatabaseSync): Promise<void> {
+  const names = await readdir(taskFilesRoot()).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return []; throw error; });
+  for (const name of names) {
+    const id = name.slice(0, -MARK.length);
+    if (name !== id + MARK || !/^[0-9a-f-]{36}$/.test(id)) continue;
+    await alone(id, async () => { if (existsSync(markOf(id))) await settle(db, id); });
   }
 }

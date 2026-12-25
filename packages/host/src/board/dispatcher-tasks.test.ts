@@ -24,6 +24,7 @@ import { createScheduleStore } from '../parley-agents/schedules.js';
 import { dispatchAgentCard } from '../methods/parley-agents.js';
 import type { CreateSessionInput, CreatedSession } from '../sessions/sessions-service.js';
 import { createDispatchStore } from './dispatch-store.js';
+import { dispatchViewOf } from '../methods/board-dispatch.js';
 import { createBoardDispatcher, type BoardDispatcherDeps, type OwnCopyIo } from './dispatcher.js';
 
 const exec = promisify(execFile);
@@ -160,6 +161,7 @@ function hostOf(w: World, options: { mode?: 'session' | 'own'; ownCopy?: Partial
     ...(options.ownCopy === undefined ? {} : { ownCopy: options.ownCopy }),
     ...(options.runModel === undefined ? {} : { runModel: options.runModel }),
     now: w.now,
+    stopWaitMs: 50,
     log: (line) => logs.push(line),
   });
   const delegate = (extra: Partial<Parameters<typeof dispatcher.delegate>[0]> = {}): Promise<DispatchRow> => dispatcher.delegate({
@@ -540,6 +542,70 @@ describe('откат запуска держит карточку до конц�
     expect(w.store.get(row.id)).toMatchObject({ state: 'cancelled' });
     expect((await w.map()).sessions.filter((one) => one.recipeStart !== undefined).map((one) => one.lifecycle)).toEqual(['closed', 'closed']);
     await take();
+  });
+
+  it('процесс не выходит вовсе: тик не встаёт, через минуту человек один раз узнаёт сессию, перезапуск не повторяет', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const row = await host.delegate();
+    await host.tick();
+    const [workId, sessionId] = w.store.get(row.id)!.runRef!.split('/') as [string, string];
+    await updateMap(w.projectPath, workId, (map) => { map.sessions.find((one) => one.id === sessionId)!.label = 'Stubborn'; });
+    host.dispatcher.cancel(row.id);
+    w.store.update(row.id, { state: 'returning', returnTo: { state: 'cancelled', reason: null } });
+    // Так ведёт себя настоящее закрытие, когда процесс не умирает и после SIGKILL.
+    host.sessions.close.mockImplementation(() => new Promise(() => {}));
+    await host.dispatcher.tick();
+    expect(host.notices).toEqual([]);
+    expect(dispatchViewOf(w.store.get(row.id)!, 'en')).not.toHaveProperty('held');
+    w.advance(60_000);
+    await host.dispatcher.tick();
+    const text = `Card ${w.task.number} is still held: Parley cannot stop "Stubborn" (${sessionId}). It keeps trying and frees the card when the process ends.`;
+    expect(host.notices).toEqual([text]);
+    expect(dispatchViewOf(w.store.get(row.id)!, 'en')).toMatchObject({ state: 'returning', held: text });
+    expect(dispatchViewOf(w.store.get(row.id)!, 'ru').held).toContain('Stubborn');
+    await host.tick();
+    const next = hostOf(w);
+    next.sessions.close.mockRejectedValueOnce(new Error('still alive'));
+    await next.dispatcher.recover();
+    await next.tick();
+    expect([host.notices, next.notices]).toEqual([[text], []]);
+    await next.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'cancelled', returnTo: null });
+    expect(dispatchViewOf(w.store.get(row.id)!, 'en')).not.toHaveProperty('held');
+    expect(w.run()).toBeNull();
+  });
+
+  it('названы только живые сессии рецепта', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const row = await host.delegate({ target: { kind: 'recipe', recipeId: 'team' } });
+    await host.tick();
+    w.store.update(row.id, { state: 'returning', returnTo: { state: 'cancelled', reason: null } });
+    const close = host.sessions.close.getMockImplementation()!;
+    host.sessions.close.mockImplementation(async (ref) => {
+      if (ref.sessionId === (await w.map()).sessions.find((one) => one.label === 'Member 1')!.id) throw new Error('alive');
+      await close(ref);
+    });
+    await host.tick();
+    await host.tick();
+    expect(host.notices).toEqual([expect.stringMatching(/cannot stop "Member 1" \(s-\d+\)\./)]);
+  });
+
+  it('работа не читается — человек узнаёт и об этом; остановка вышла, а возврат карточки нет — слова о процессе уходят', async () => {
+    const w = await world();
+    const host = hostOf(w);
+    const row = await host.delegate({ target: { kind: 'recipe', recipeId: 'team' } });
+    await host.tick();
+    w.store.update(row.id, { state: 'returning', returnTo: { state: 'cancelled', reason: null } });
+    host.hooks.readMap = () => { throw new Error('database is locked'); };
+    await host.tick();
+    expect(host.notices).toEqual([expect.stringContaining('cannot confirm that everything its run started has stopped')]);
+    host.hooks.readMap = () => undefined;
+    vi.spyOn(w.store, 'returnTask').mockRejectedValueOnce(new Error('database is locked'));
+    await host.tick();
+    expect(w.store.get(row.id)).toMatchObject({ state: 'returning', returnTries: 1, returnTo: { state: 'cancelled', reason: null } });
+    expect(w.store.get(row.id)!.returnTo).not.toHaveProperty('stuck');
   });
 
   it('удалённую работу ждать не нужно: запись завершается', async () => {
