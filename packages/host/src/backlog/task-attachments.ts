@@ -4,12 +4,12 @@
  */
 import { createHash } from 'node:crypto';
 import { constants, createWriteStream, existsSync } from 'node:fs';
-import { mkdir, open, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type { DatabaseSync } from 'node:sqlite';
-import { isTaskCommandDone, isTaskFilesLinked, taskFilesDir, taskFilesRoot } from '@parley/core';
+import { TaskStoreError, isTaskCommandDone, isTaskFilesLinked, readTask, taskFilesDir, taskFilesRoot } from '@parley/core';
 import type { TaskCommand } from '@parley/core';
 import type { TaskAttachment, TaskFileErrorCode } from '@parley/protocol';
 import { HostError } from '../errors.js';
@@ -124,26 +124,38 @@ export async function dropUnfinishedCopies(db: DatabaseSync): Promise<void> {
 }
 
 /**
- * Копия вложения к уже существующей задаче. Имя задаёт ключ команды: повтор не заводит вторую, а отказ записи убирает
- * свою. Зовёт `add` с путём копии.
+ * Копия вложения к уже существующей задаче. Имя задаёт ключ команды вместе с её проектом и автором, поэтому чужая команда
+ * сюда не попадёт, а повтор не заводит вторую. Файл пишется рядом и встаёт на место целиком; отказ записи убирает только
+ * его. Зовёт `add` с путём копии.
  */
 export async function withTaskDocument<T>(db: DatabaseSync, command: TaskCommand, taskId: string, source: string,
   add: (file: string) => Promise<T>): Promise<T> {
-  // `taskId` пришёл от окна: папка строится только по настоящему идентификатору.
-  if (!/^[0-9a-f-]{36}$/.test(taskId)) return add(source);
   const dir = taskFilesDir(taskId);
-  const file = path.join(dir, `${createHash('sha256').update(command.commandId).digest('hex').slice(0, 8)}-${copyNames([source])[0]!}`);
-  if (isTaskCommandDone(db, command)) return add(file);
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  await rm(file, { force: true });
-  // Выбран файл по ссылке — копируется тот, на который она ведёт. Нет его — отказ даст само копирование.
-  const real = await realpath(source).catch(() => source);
-  const info = await stat(real).catch(() => null);
-  await copyInto({ path: real, size: info?.size ?? -1, mtimeMs: info?.mtimeMs ?? -1 }, file);
-  try {
-    return await add(file);
-  } catch (error) {
-    if (!isTaskCommandDone(db, command)) await rm(file, { force: true }).catch(() => undefined);
-    throw error;
-  }
+  const key = taskIdOf(command);
+  const file = path.join(dir, `${key.slice(0, 8)}-${copyNames([source])[0]!}`);
+  return alone(key, async () => {
+    if (isTaskCommandDone(db, command)) return add(file);
+    // До любого касания диска: `taskId` пришёл от окна, и папка может принадлежать задаче другого проекта.
+    if (!readTask(db, command.projectId, taskId)) throw new TaskStoreError('task-not-found');
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    // Выбран файл по ссылке — копируется тот, на который она ведёт. Нет его — отказ даст само копирование.
+    const real = await realpath(source).catch(() => source);
+    const info = await stat(real).catch(() => null);
+    const fresh = path.join(dir, `.${key}`);
+    try {
+      // Остаток этой же команды, если прежний хост погиб посреди копирования.
+      await rm(fresh, { force: true });
+      await copyInto({ path: real, size: info?.size ?? -1, mtimeMs: info?.mtimeMs ?? -1 }, fresh);
+      await rename(fresh, file);
+    } catch (error) {
+      await rm(fresh, { force: true }).catch(() => undefined);
+      throw error;
+    }
+    try {
+      return await add(file);
+    } catch (error) {
+      if (!isTaskCommandDone(db, command)) await rm(file, { force: true }).catch(() => undefined);
+      throw error;
+    }
+  });
 }

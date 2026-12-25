@@ -1,5 +1,5 @@
 /** Методы задач через настоящий сокет: два окна, прежнее окно без признака и телефон. Проект и база — во временной папке. */
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:net';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -471,4 +471,84 @@ it('документ: вложение копируется один раз на
   await rm(path.join(project, 'spec.md'));
   expect((await list()).map((item) => item.missing)).toEqual([false, true]);
   expect(await readdir(path.dirname((await list())[0]!.path))).toHaveLength(1);
+});
+
+it('документ: команда другого проекта с тем же ключом и ID задачи не трогает копию настоящей задачи', async () => {
+  const id = await stored();
+  const other = path.join(root, 'other');
+  await mkdir(other);
+  const otherId = await stored(other);
+  const { call, send } = await window();
+  const { task } = await call('tasks.create', { ...command(id), title: 'Card' });
+  const source = path.join(root, 'report.txt');
+  await writeFile(source, 'first');
+  const add = { projectId: id, commandId: 'doc-1', taskId: task.id, version: task.version, kind: 'attachment', path: source };
+  await call('tasks.document.add', add);
+  const [copy] = (await call('tasks.details', { projectId: id, taskId: task.id })).documents;
+  const folder = path.dirname(copy!.path);
+  const files = await readdir(folder);
+  await writeFile(source, 'second');
+  // Повтор выполненной команды копию не переписывает.
+  await call('tasks.document.add', add);
+  expect((await send('tasks.document.add', { ...add, projectId: otherId })).error).toMatchObject({ data: { code: 'task-not-found' } });
+  // Чужая задача без папки: отказ её не заводит.
+  const bare = (await call('tasks.create', { ...command(id), title: 'Bare' })).task;
+  expect((await send('tasks.document.add', { ...add, projectId: otherId, taskId: bare.id })).error).toMatchObject({ data: { code: 'task-not-found' } });
+  // Устаревшая версия под новым ключом убирает только свою копию.
+  expect((await send('tasks.document.add', { ...add, commandId: 'doc-2' })).error).toMatchObject({ data: { code: 'task-conflict' } });
+  await rm(source);
+  expect((await send('tasks.document.add', { ...add, commandId: 'doc-3' })).error).toMatchObject({ data: { code: 'task-file-unreadable' } });
+  expect([await readdir(folder), await readFile(copy!.path, 'utf8'), await readdir(path.dirname(folder))]).toEqual([files, 'first', [task.id]]);
+  expect((await call('tasks.details', { projectId: id, taskId: task.id })).documents).toEqual([copy]);
+});
+
+it('документ: копия вложения, ставшая ссылкой, помечена; имя «..draft.md» обычное, перенос копию не теряет', async () => {
+  const id = await stored();
+  const other = path.join(root, 'other');
+  await mkdir(other);
+  const otherId = await stored(other);
+  const { call } = await window();
+  let { task } = await call('tasks.create', { ...command(id), title: 'Card' });
+  const secret = path.join(other, 'secret.txt');
+  for (const file of [secret, path.join(root, 'a.txt'), path.join(root, 'b.txt'), path.join(project, '..draft.md')]) await writeFile(file, 'x');
+  for (const [kind, file] of [['attachment', path.join(root, 'a.txt')], ['attachment', path.join(root, 'b.txt')], ['project', path.join(project, '..draft.md')]]) {
+    task = (await call('tasks.document.add', { ...command(id), taskId: task.id, version: task.version, kind, path: file })).task;
+  }
+  const missing = async (projectId: string) => (await call('tasks.details', { projectId, taskId: task.id })).documents.map((item) => item.missing);
+  expect(await missing(id)).toEqual([false, false, false]);
+  const draft = path.join(project, '..draft.md');
+  await rm(draft);
+  await symlink(secret, draft);
+  expect(await missing(id)).toEqual([false, false, true]);
+  await rm(draft);
+  await mkdir(draft);
+  expect(await missing(id)).toEqual([false, false, true]);
+  await rm(draft, { recursive: true });
+  await writeFile(draft, 'x');
+  const [first, second] = (await call('tasks.details', { projectId: id, taskId: task.id })).documents;
+  for (const target of [secret, second!.path]) {
+    await rm(first!.path);
+    await symlink(target, first!.path);
+    expect(await missing(id), target).toEqual([true, false, false]);
+  }
+  task = (await call('tasks.transfer', { ...command(id), taskId: task.id, version: task.version, toProjectId: otherId })).task;
+  expect(await missing(otherId)).toEqual([true, false]);
+  // Подменили всю папку копий.
+  const folder = path.dirname(second!.path);
+  await rename(folder, path.join(other, 'moved'));
+  await symlink(path.join(other, 'moved'), folder);
+  expect(await missing(otherId)).toEqual([true, true]);
+});
+
+it('документ: два одновременных вызова с одним ключом дают одну копию с содержимым первого', async () => {
+  const id = await stored();
+  const { call } = await window();
+  const { task } = await call('tasks.create', { ...command(id), title: 'Card' });
+  const source = path.join(root, 'report.txt');
+  await writeFile(source, 'r');
+  const add = { projectId: id, commandId: 'doc-1', taskId: task.id, version: task.version, kind: 'attachment', path: source };
+  const [one, two] = await Promise.all([call('tasks.document.add', add), call('tasks.document.add', add)]);
+  expect(two.task.version).toBe(one.task.version);
+  const { documents } = await call('tasks.details', { projectId: id, taskId: task.id });
+  expect([documents.length, documents[0]!.missing, (await readdir(path.dirname(documents[0]!.path))).length]).toEqual([1, false, 1]);
 });

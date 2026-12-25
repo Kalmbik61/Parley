@@ -6,9 +6,9 @@ import {
   addTaskDocument, addTaskItem, addTaskLink, createLabel, createTask, createTaskView, isTaskCommandDone, moveTaskDocument, moveTaskItem, noExtras,
   openTaskProject, readLabels, readSubmittedAt, readTask, readTaskDetails, readTaskEvents, readTaskExtras, readTaskList, readTaskMoveStates, readTaskProject,
   readTaskViews, readTransaction, removeLabel, removeTask, removeTaskDocument, removeTaskItem, removeTaskLink, removeTaskView, setColumnLimit, setTaskLabels,
-  transferTask, updateLabel, updateTask, updateTaskItem, updateTaskView, updateTasks, withAttachments, workDb,
+  taskFilesRoot, transferTask, updateLabel, updateTask, updateTaskItem, updateTaskView, updateTasks, withAttachments, workDb,
 } from '@parley/core';
-import type { NewTaskParts, TaskBulkResult, TaskCommand, TaskMoveSummary, TaskResult } from '@parley/core';
+import type { NewTaskParts, TaskBulkResult, TaskCommand, TaskDocumentKind, TaskMoveSummary, TaskResult } from '@parley/core';
 import type { ErrorCode, TaskErrorCode, TaskMethodName, TaskMethodParams, TaskMethodResults } from '@parley/protocol';
 import { withTaskDocument, withTaskFiles } from '../backlog/task-attachments.js';
 import { CARD_READS, writesTasks } from '../backlog/task-access.js';
@@ -46,11 +46,17 @@ function safe(error: unknown): HostError {
   return new HostError('internal', hostText('backlogFailed'), { code: 'backlog-operation-failed' });
 }
 
-/** Пропавший файл и ссылка, ставшая вести наружу проекта, помечаются одинаково: открыть нечего. */
-function missingFile(root: string | null, file: string): boolean {
+/**
+ * Пропавший файл и ссылка наружу помечаются одинаково: открыть нечего. Копию вложения делает хост, ссылок на её пути нет;
+ * лежать она может и в папке прежней задачи — так бывает после переноса в другой проект.
+ */
+function missingFile(kind: TaskDocumentKind, projectPath: string, file: string): boolean {
+  const root = kind === 'project' ? projectPath : taskFilesRoot();
   try {
-    const real = realpathSync(root === null ? file : path.join(root, file));
-    return !statSync(real).isFile() || (root !== null && path.relative(realpathSync(root), real).startsWith('..'));
+    const real = realpathSync(path.resolve(root, file));
+    const relative = path.relative(realpathSync(root), real);
+    const outside = relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+    return !statSync(real).isFile() || outside || (kind === 'attachment' && relative !== path.relative(root, file));
   } catch {
     return true;
   }
@@ -156,7 +162,7 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
       if (!readTask(workDb(), projectId, taskId)) throw new TaskStoreError('task-not-found');
       const { documents, ...details } = readTaskDetails(workDb(), taskId);
       return { projectId, seq, ...details,
-        documents: documents.map((document) => ({ ...document, missing: missingFile(document.kind === 'project' ? root : null, document.path) })) };
+        documents: documents.map((document) => ({ ...document, missing: missingFile(document.kind, root, document.path) })) };
     }),
     'tasks.item.add': async ({ projectId, commandId, taskId, version, text }) =>
       card(await addTaskItem(workDb(), command({ projectId, commandId }), { taskId, version }, text)),
