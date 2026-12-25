@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { stripEscapes, type KimiPermissionMode } from '@parley/core';
 import { refKey, type KimiRequest, type KimiResponse, type KimiState, type SendResult, type SessionRef } from '@parley/protocol';
+import type { NativeFailure } from '../activity/activity-service.js';
 import type { HostContext } from '../context.js';
 import { HostError } from '../errors.js';
 import type { PtyProcess } from '../pty/pty-process.js';
@@ -39,7 +40,7 @@ interface KimiSessionHooks {
   hasHistory(ref: SessionRef): boolean;
   prepareHistory?(ref: SessionRef, archive: string, chunks: readonly KimiReplayChunk[], replay: KimiHistoryReplay): Promise<KimiHistoryProjection>;
   checkBinding?(ref: SessionRef, home: string, id: string): void;
-  activity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended', detail?: string): void;
+  activity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended', detail?: string, failure?: NativeFailure): void;
   requestsChanged?(ref: SessionRef, requests: KimiState['requests']): void;
   canShowElicitation?(request: Extract<KimiRequest, { kind: 'elicitation' }>): boolean;
   authChanged?(signedIn: boolean): void;
@@ -217,7 +218,7 @@ export function createKimiSessions(host: HostContext, hooks: KimiSessionHooks) {
       onTurnEnd(reason, error) {
         if (live.get(key) !== session || !session.ready || session.frozen) return;
         output({ kind: 'end', reason, ...(error === undefined ? {} : { error: error.message }) });
-        hooks.activity(ref, 'ended');
+        hooks.activity(ref, 'ended', undefined, error?.rpcCode === undefined ? undefined : { error: error.code, text: error.message });
       },
     });
     const session: Live = { acp, ready: false, frozen: false, draft: [], draftBytes: 0, home, launch,

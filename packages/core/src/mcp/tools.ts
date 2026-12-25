@@ -960,7 +960,7 @@ async function mapPage(context: McpContext, map: WorkMap, args: Record<string, u
     if (field === 'providers') return providerCatalog(context, signal);
     if (field === 'archive') {
       const index = await readWorksIndex();
-      const others = index.works.filter((work) => work.projectPath === context.projectPath && work.id !== context.workId);
+      const others = index.works.filter((work) => work.projectPath === context.projectPath && work.id !== context.workId && work.flowTask === undefined);
       const { items, page } = pageBySeq(others, {
         seq: (work) => seqOf(work.id, 'w-'),
         view: (work) => ({ id: work.id, title: work.title, status: work.status, updatedAt: work.updatedAt }),

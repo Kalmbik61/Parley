@@ -378,7 +378,7 @@ export function createCapacityService(host: HostContext, deps: CapacityDeps): Ca
   /** Продолжает запись через `launch`: по исходу снимает продвижение и зовёт насос. */
   async function launchFromQueue({ ref, key, queued }: Entry): Promise<void> {
     try {
-      const outcome = await deps.launch(ref, queued.mode, { by: queued.by });
+      const outcome = await deps.launch(ref, queued.mode, { by: queued.by, ...(queued.flowStep === undefined ? {} : { flowStep: queued.flowStep }) });
       backoff.delete(key);
       // Codex ждёт согласия человека на папку: запуск ведёт путь согласия и сам продолжит его после решения, запись очереди
       // ему не нужна. Письма нет — запуск не отказан, а отложен. Отметка продвижения стоит, пока запись снимают.

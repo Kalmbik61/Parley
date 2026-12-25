@@ -28,10 +28,11 @@ function str(source: RawRecord | null, key: string): string | null {
  * `error` события `task_complete` — `{ message, codex_error_info }`: ход кончился ошибкой (лимит, вход…).
  * Не объект — ошибки нет. Нет `message` — текст пустой: вид ошибки (`codex_error_info`) решает и без него.
  */
-function turnError(payload: RawRecord): { info: unknown; message: string } | null {
+function turnError(payload: RawRecord): { info: unknown; message: string; turnId?: string } | null {
   const error = asRecord(payload['error']);
   if (error === null) return null;
-  return { info: error['codex_error_info'], message: str(error, 'message') ?? '' };
+  const turnId = str(payload, 'turn_id');
+  return { info: error['codex_error_info'], message: str(error, 'message') ?? '', ...(turnId === null ? {} : { turnId }) };
 }
 
 /** Первый текстовый блок content[] — там `{type: 'input_text', text}`. */

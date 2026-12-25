@@ -70,7 +70,7 @@ function page<T>(rows: readonly T[]): T[] {
 }
 
 /** Проект, чьи карточки в базе; в файлах прежние строки таблиц устарели, и показывать их нельзя. */
-function storedProject(projectId: string) {
+export function storedProject(projectId: string) {
   const project = readTaskProject(workDb(), projectId);
   if (project.mode !== 'db') throw new TaskStoreError('task-project-files');
   return project;

@@ -118,6 +118,10 @@ export interface WorksView {
   revision?: number;
 }
 
+/** Работы без скрытых Workspace команд (`Work.flowTask`): так их видят окно, телефон, помощник и Telegram. */
+export const shownWorks = <T extends { map: { work: { flowTask?: string | undefined } } }>(entries: readonly T[]): T[] =>
+  entries.filter(({ map }) => map.work.flowTask === undefined);
+
 export interface WorksService {
   readonly sync?: WorksSyncHost;
   start(): Promise<void>;
@@ -338,7 +342,7 @@ export function createWorksService(
   function buildWindow(kind: 'compact' | 'mail' | 'remote' = 'compact'): { snapshot: WorksSnapshot | null; bytes: number } {
     const letterless = kind !== 'compact';
     const asked = new Map<string, Set<string>>();
-    const all = Array.from(entries.values());
+    const all = shownWorks(Array.from(entries.values()));
     const live = all.filter((entry) => entry.map.work.status !== 'archived').length;
     const share = Math.min(
       WINDOW_MESSAGES_PER_WORK_BYTES,
@@ -414,7 +418,7 @@ export function createWorksService(
 
   /** Полные карты с письмами для прежнего окна; `null` — писем слишком много, чтобы читать их ради заведомого отказа. */
   const legacyEntries = (): WindowWorkEntry[] | null => {
-    const all = Array.from(entries.values());
+    const all = shownWorks(Array.from(entries.values()));
     const counts = all.map((work) => {
       try {
         return letterCount(work.projectPath, work.map.work.id, {});
@@ -1156,14 +1160,15 @@ export function createWorksService(
   async function refreshSync(captured: ReturnType<typeof captureSync>): Promise<void> {
     if (sync === undefined || stopped) return;
     const projected: WindowWorkEntry[] = [];
-    for (const { work, mail } of captured.values) {
+    const shown = captured.values.filter(({ work }) => work.map.work.flowTask === undefined);
+    for (const { work, mail } of shown) {
       if (mail === undefined) continue;
       const map = await projectWindowMail(work.map, mail);
       projected.push({ projectPath: work.projectPath, map, version: work.version });
     }
     const current = () => !stopped && captured.isCurrent() && captured.values.every(({ work, lifetime }) => mailLifetimes.get(workKey(work.projectPath, work.map.work.id)) === lifetime);
     try {
-      await sync.publish(projected, captured.values.map(({ work }) => ({ projectPath: work.projectPath, workId: work.map.work.id })), Object.fromEntries(branches), current, captured.values.map(({ work }) => ({ key: { projectPath: work.projectPath, workId: work.map.work.id }, incarnation: work.incarnation })));
+      await sync.publish(projected, shown.map(({ work }) => ({ projectPath: work.projectPath, workId: work.map.work.id })), Object.fromEntries(branches), current, shown.map(({ work }) => ({ key: { projectPath: work.projectPath, workId: work.map.work.id }, incarnation: work.incarnation })));
     } catch (error) {
       if (!(error instanceof HostError) || error.code !== 'conflict') throw error;
       // Superseded lifecycle/catalogue/queued repair: bounded coherent reacquisition, never a hot loop.

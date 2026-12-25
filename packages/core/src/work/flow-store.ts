@@ -98,6 +98,11 @@ export interface FlowAttemptInput {
   resultId?: string;
   remarks?: string[];
   hint?: string;
+  /** Что человек просил у разбора: условия и пожелания. */
+  criteria?: string[];
+  wishes?: string;
+  /** Карточку создали этим запросом: Start даст ей название из предложения. */
+  created?: boolean;
 }
 
 export type FlowEvidence = { text: string } | { artifact: string };
@@ -285,6 +290,7 @@ const reviewOutput = object<FlowReviewOutput>({ verdict: oneOf(['approved', 'cha
 const artifacts = list(object<FlowResult['artifacts'][number]>({ path: text, sha256: text, file: text }));
 const attemptInput = object<FlowAttemptInput>({
   proposalVersion: optional(integer), resultId: optional(text), remarks: optional(list(string)), hint: optional(string),
+  criteria: optional(list(string)), wishes: optional(string), created: optional(boolean),
 });
 const textEvidence = object<{ text: string }>({ text });
 const artifactEvidence = object<{ artifact: string }>({ artifact: text });

@@ -138,7 +138,7 @@ describe('indexCodexSession', () => {
       expect((await indexCodexSession(file)).lastTurnEvent).toEqual({
         type: 'task_complete',
         at: AT,
-        error: { info: 'usage_limit_exceeded', message: LIMIT.message },
+        error: { info: 'usage_limit_exceeded', message: LIMIT.message, turnId: 'turn-1' },
       });
     });
 
@@ -176,6 +176,7 @@ describe('indexCodexSession', () => {
       expect((await indexCodexSession(file)).lastTurnEvent?.error).toEqual({
         info,
         message: 'Connection failed',
+        turnId: 'turn-1',
       });
     });
 
@@ -189,6 +190,7 @@ describe('indexCodexSession', () => {
       expect((await indexCodexSession(file)).lastTurnEvent?.error).toEqual({
         info: 'unauthorized',
         message: '',
+        turnId: 'turn-1',
       });
     });
 

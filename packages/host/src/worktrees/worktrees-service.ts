@@ -37,6 +37,7 @@ import {
 import { HOST_ERROR_REASONS, refKey } from '@parley/protocol';
 import type { HostErrorReason, SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
+import { refuseFlowSession } from '../flow/launch.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
 
 export interface WorktreesService {
@@ -191,6 +192,7 @@ export function createWorktreesService(
     },
 
     async commit(ref, message) {
+      refuseFlowSession(await requireSession(ref));
       const { worktree } = await requirePresentWorktree(ref);
       if (worktree.removedAt != null && worktree.removedAt !== '') {
         throw new HostError('bad_request', `worktree of session ${ref.sessionId} was removed: ${worktree.path}`, {
@@ -209,6 +211,8 @@ export function createWorktreesService(
     },
 
     async merge(ref) {
+      // Работа этапа попадает в проект веткой после приёмки, а не слиянием копии посреди флоу.
+      refuseFlowSession(await requireSession(ref));
       const { label, worktree } = await requirePresentWorktree(ref);
       const message = `parley: merge ${sessionTag(ref.sessionId)} (${label}) from ${worktree.branch}`;
       try {
@@ -224,6 +228,7 @@ export function createWorktreesService(
     },
 
     async discard(ref, force) {
+      refuseFlowSession(await requireSession(ref));
       // Идущая уборка копии кончается раньше: сброс не должен убирать папку вместе с ней.
       await sessions.afterSweep(ref);
       // Запись читаем после ожидания: уборка успела проставить removedAt.

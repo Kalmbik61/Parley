@@ -344,7 +344,7 @@ describe('последние рубежи и методы окна', () => {
       { dispatch: () => ({ cardProjectPath: project, workProjectPath: other }), schedule: () => ({ projectPath: other }) });
     const seen = async (name: string, params: object) => { run.mockClear(); await (methods[name] as (params: object) => Promise<unknown>)(params); return run.mock.calls[0]?.[0]; };
     const reads = ['backlog.get', 'backlog.inbox', 'backlog.subscribe', 'backlog.unsubscribe', 'board.dispatch.list', 'board.dispatch.resultDiff',
-      'tasks.details', 'tasks.get', 'tasks.history', 'tasks.labels', 'tasks.list', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.views', 'tasks.transition.get', 'tasks.transition.check', 'tasks.transition.run', 'agents.run', 'agents.runSteps', 'agents.runs'];
+      'tasks.details', 'tasks.get', 'tasks.history', 'tasks.labels', 'tasks.list', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.views', 'tasks.flow.get', 'tasks.flow.check', 'tasks.flow.copy', 'tasks.transition.get', 'tasks.transition.check', 'tasks.transition.run', 'agents.run', 'agents.runSteps', 'agents.runs'];
     expect(names.filter((name) => !changesCards(name)).sort()).toEqual(reads.sort());
     for (const name of names) expect((await seen(name, { projectPath: project })) !== undefined, name).toBe(!reads.includes(name));
     expect(await seen('backlog.transfer', { projectPath: project, toProjectPath: other })).toEqual([project, other]);
