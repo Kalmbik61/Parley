@@ -75,6 +75,7 @@ const TRUSTED_GUEST_CODEX_ARGS = ['--dangerously-bypass-approvals-and-sandbox'] 
 import { OWN_CODEX_DEFERRED_TOOLS } from './own-codex.js';
 import { ownKimiMcp } from './own-kimi.js';
 import { ownQwenSettings } from './own-qwen.js';
+import type { FlowPermissionMode } from './flow-store.js';
 import { ensureStateDir } from './state-dir.js';
 import { QWEN_SYSTEM_SETTINGS_ENV, QwenSettingsError, qwenSystemSettingsPath, readQwenBase, writeQwenSettings } from './qwen-settings-file.js';
 import { OPENCODE_SERVER_URL_SLOT, opencodeServerEnv } from './opencode-config.js';
@@ -95,6 +96,8 @@ export type ProviderMcpLaunchPlan =
 
 /** Чего хочет запуск сверх самой сессии. */
 export interface LaunchOptions {
+  /** Сессия флоу: режим её попытки. Есть только у запуска, который пропустил допуск хоста (`host/src/flow/launch.ts`). */
+  flow?: { permissionMode: FlowPermissionMode };
   /** Host ownership for Grok's structured transport. Standalone terminal launch must not use this plan. */
   grokAcp?: true;
   /**
@@ -372,6 +375,11 @@ async function plan(
   // Доверенный гость — обычная сессия: свой `cwd` (копия или папка проекта), но без правил автономной сессии и без вопросов о разрешениях.
   const trustedGuest = isTrustedGuest(session);
   const scheduled = session.scheduledAgent === true;
+  const flow = session.flowAttempt !== undefined;
+  // Режим сессии флоу — из строки её попытки, его даёт допуск хоста. Без проверенной копии она ушла бы в папку проекта.
+  if (flow !== (options.flow !== undefined) || (flow && (mode === 'new' || !session.worktree?.createdAt || session.role !== null || options.forkFrom !== undefined))) {
+    throw new Error('The flow session could not be verified.');
+  }
   if (scheduled && (session.origin !== 'board' || session.workspace !== undefined)) {
     throw new Error('The scheduled session could not be verified.');
   }
@@ -497,6 +505,8 @@ async function plan(
   // `{mcpConfig}`, системный файл настроек Qwen Code — окружением процесса, без подстановки.
   const opencode = entry.runner.mcpConfig === 'opencode-server';
   const kimi = entry.runner.mcpConfig === 'kimi-native';
+  // Первое сообщение печатает хост, если шаблон его не берёт.
+  const typed = entry.runner.mcpConfig === 'qwen-system-settings' || opencode;
   // Реестр не подменяет серверы провайдера: их схемы не грузятся на старте, а ищутся средством поиска CLI.
   // Сервер, которого в этом поиске нет, вызывается через mcp_find и mcp_call.
   const mcpRoute = entry.runner.mcpConfig === 'qwen-system-settings' || opencode || kimi || grok
@@ -844,7 +854,7 @@ async function plan(
     // комнаты, роли, решения) — одна строка с новой ревизией и отсылкой к карте. Без изменений и без нового
     // поручения указатель на письма уходит как был, и повторного подбора скилла ему не навязывают.
     let notice = '';
-    if (!scheduled && !quiet && (template.includes('{prompt}') || kimi || grok)) {
+    if (!scheduled && !flow && !quiet && (template.includes('{prompt}') || kimi || grok)) {
       const loaded = await loadBrief(projectPath, workId, session.id, { create: false });
       if (loaded?.refreshed) {
         const what = loaded.changed?.length ? `${loaded.changed.join(', ')} changed` : 'the task, rooms, roles or decisions were amended';
@@ -852,7 +862,7 @@ async function plan(
       }
     }
     const prompt = [notice, options.prompt ?? ''].filter((part) => part !== '').join('\n\n');
-    if (prompt !== '' && (template.includes('{prompt}') || kimi || grok)) subs.prompt = prompt;
+    if (prompt !== '' && (template.includes('{prompt}') || kimi || grok || (flow && typed))) subs.prompt = prompt;
   } else {
     // Быстрая сессия стартует без промпта: карту и правила агент получает
     // через MCP, бриф ей не пишется (5.1). Тихая — тоже: её бриф уже уехал
@@ -861,6 +871,7 @@ async function plan(
     if (mode !== 'new' && !quiet) {
       brief = scheduled
         ? await loadScheduledBrief(projectPath, workId, session)
+        : flow ? session.task
         : await readBrief(projectPath, workId, session.id);
     }
     // Сессию без разговора, поднятую письмом, указатель догоняет её первым сообщением: будильник уже
@@ -934,8 +945,11 @@ async function plan(
   }
   // Один ход без окна (12.9): слой сессии идёт системным промптом, бриф — аргументом.
   if (sharedQwen) args.push('--prompt', subs.prompt ?? '');
-  const deferredPrompt = sharedKimi || sharedQwen ? undefined : grok || kimi || ((entry.runner.mcpConfig === 'qwen-system-settings' || opencode) && !resuming && !template.includes('{prompt}'))
+  const deferredPrompt = sharedKimi || sharedQwen ? undefined : grok || kimi || (typed && (!resuming || flow) && !template.includes('{prompt}'))
     ? subs.prompt : undefined;
+  if (flow && (subs.prompt === undefined || !(template.includes('{prompt}') || deferredPrompt !== undefined))) {
+    throw new Error('This runner cannot deliver the task: its template has no {prompt}.');
+  }
   if (forkFrom !== undefined) {
     // Форк, а не продолжение копии (5.4.1, п. 1): у нового агента свой id, и один разговор не живёт в двух корнях.
     const at = args.findIndex((arg, index) => arg === '--resume' && args[index + 1] === forkFrom);

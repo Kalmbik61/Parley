@@ -10,8 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WORK_DB_FILE, closeWorkDb, workDb } from './db.js';
 import type { FlowEffect } from './flow-effects.js';
 import {
-  acceptFlow, answerFlow, askFlow, beginFlowStage, changeFlowCriteria, continueFlow, dismissFlowProposal, editFlowProposal, finishFlowStage, finishFlowStop,
-  publishFlow, readFlowStep, recordFlowAttempt, requestFlow, returnFlow, startFlow, stopFlow, submitFlow, waitFlow,
+  acceptFlow, answerFlow, askFlow, beginFlowProcess, beginFlowStage, changeFlowCriteria, continueFlow, dismissFlowProposal, editFlowProposal, finishFlowStage, finishFlowStop,
+  flowAttemptListens, interruptedFlowStarts, publishFlow, readFlowProcessStep, readFlowStep, recordFlowAttempt, recordFlowProcess, requestFlow, returnFlow, startFlow,
+  stopFlow, submitFlow, waitFlow,
   type FlowContinue, type FlowLaunch, type FlowReturnSeen, type FlowSubmit,
 } from './flow-commands.js';
 import {
@@ -344,6 +345,77 @@ describe('этапы', () => {
     expect(effects('capture')).toEqual([{ kind: 'capture', attemptId: id, number: 2, accepted: items }]);
     expect(run(runId).state).toBe('working');
     expect(readFlowAttempt(db, id)?.state).toBe('submitted');
+  });
+});
+
+describe('процесс этапа', () => {
+  const stepKeys = (attemptId: string, kind: string): string[] =>
+    db.prepare('SELECT effect_key FROM task_outbox WHERE effect_key LIKE ? ORDER BY rowid').all(`flow:${attemptId}:${kind}:%`).map((row) => String(row['effect_key']));
+  const pid = { pid: 41, startedAtProcess: 'then' };
+  /** Попытка, которую ещё не запускали. */
+  async function reserved(): Promise<{ taskId: string; runId: string; id: string; key: string }> {
+    const { taskId, runId } = await started();
+    const { attempt } = await beginFlowStage(db, system(), { runId, stage: 'develop', headSha: 'sha-0' }, launch());
+    return { taskId, runId, id: attempt.id, key: `flow:${attempt.id}:launch:1` };
+  }
+
+  it('намерение запуска записывается один раз, в том числе с двух соединений; PID доказывает старт', async () => {
+    const { runId, id, key: step } = await reserved();
+    expect(readFlowProcessStep(db, id, step)).toMatchObject({ effect: { kind: 'launch' }, attempt: { id } });
+    const both = await Promise.allSettled([beginFlowProcess(db, system(), id, step), beginFlowProcess(other, system(), id, step)]);
+    expect(both.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(readFlowAttempt(db, id)!.state).toBe('starting');
+    expect(readFlowProcessStep(db, id, step)).toBeNull();
+    expect(interruptedFlowStarts(db).map((attempt) => attempt.id)).toEqual([id]);
+
+    await recordFlowProcess(db, system(), id, step, pid, { conversationId: 'talk-1' });
+    expect(readFlowAttempt(db, id)).toMatchObject({ state: 'running', conversationId: 'talk-1' });
+    expect(interruptedFlowStarts(db)).toEqual([]);
+    // Процесс есть, но получил ли агент задание, подтвердит его ход.
+    expect(db.prepare('SELECT state, receipt_json FROM task_outbox WHERE effect_key = ?').get(step)).toEqual({ state: 'pending', receipt_json: JSON.stringify(pid) });
+    await expect(recordFlowProcess(db, system(), id, step, { pid: 42, startedAtProcess: null })).rejects.toMatchObject(conflict);
+    expect(run(runId).state).toBe('working');
+  });
+
+  it('обрыв между намерением и PID: исход неизвестен, прежний шаг не запускается, «Continue» даёт новый', async () => {
+    const { taskId, runId, id, key: step } = await reserved();
+    await beginFlowProcess(db, system(), id, step);
+    await recordFlowAttempt(db, system(), id, 'lose', { reason: 'host stopped' });
+    expect(run(runId)).toMatchObject({ state: 'paused', waitReason: 'unknown' });
+    expect(flowAttemptListens(db, id)).toBeNull();
+    await recordFlowAttempt(db, system(), id, 'die');
+    await go(taskId, 'continue', 'interrupted', id);
+    expect(readFlowProcessStep(db, id, step)).toBeNull();
+    const [next] = stepKeys(id, 'continue');
+    expect(readFlowProcessStep(db, id, next!)).toMatchObject({ effect: { kind: 'continue' }, attempt: { state: 'starting' } });
+  });
+
+  it('Stop, чужой ключ и чужая попытка шага не дают; ответ поднимает закрытую сессию', async () => {
+    const { taskId, runId, id, key: step } = await reserved();
+    expect(readFlowProcessStep(db, 'a-unknown', step)).toBeNull();
+    expect(readFlowProcessStep(db, id, 'flow:else:launch:1')).toBeNull();
+    await beginFlowProcess(db, system(), id, step);
+    await recordFlowProcess(db, system(), id, step, pid);
+    await recordFlowAttempt(db, system(), id, null, { workId: 'w-90', sessionId: id });
+    await askFlow(db, agent(id), { taskId, attemptId: id, text: 'Which one?' });
+    expect(flowAttemptListens(db, id)?.id).toBe(id);
+    await answerFlow(db, command(), taskId, readFlowQuestions(db, taskId)[0]!.id, 'The first');
+    const [answer] = stepKeys(id, 'answer');
+    expect(readFlowProcessStep(db, id, answer!)).toMatchObject({ effect: { kind: 'answer', text: 'The first' } });
+    await stopFlow(db, command(), runId, 'backlog');
+    expect(readFlowProcessStep(db, id, answer!)).toBeNull();
+    expect(flowAttemptListens(db, id)).toBeNull();
+  });
+
+  it('отменённый разбор не запускается, даже если процесса ещё не было', async () => {
+    const { task } = await createTask(db, command(), { title: 'Request' });
+    const start = launch('lead');
+    await requestFlow(db, command(), change(task.id), start, 'sha-0');
+    const step = `flow:${start.attemptId}:launch:1`;
+    expect(readFlowProcessStep(db, start.attemptId, step)).not.toBeNull();
+    await dismissFlowProposal(db, command(), { taskId: task.id, version: readFlowProposal(db, task.id)!.version });
+    expect(readFlowProcessStep(db, start.attemptId, step)).toBeNull();
+    await expect(beginFlowProcess(db, system(), start.attemptId, step)).rejects.toMatchObject(conflict);
   });
 });
 

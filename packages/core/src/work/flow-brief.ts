@@ -96,6 +96,15 @@ If task_submit returns errors, fix them and call it again. Your work counts only
   return `${parts.join('\n\n')}\n`;
 }
 
+/** Что сказать той же сессии, когда её продолжают. Свой текст человека стоит после нашего: с дефиса сообщение не начнётся. */
+export function flowFollowUp(why: { kind: 'continue' | 'ask-again'; hint: string | null } | { kind: 'answer'; question: string; answer: string }): string {
+  if (why.kind === 'answer') return `The person answered your question.\n\nQuestion: ${why.question}\n\nAnswer: ${why.answer}\n\nGo on with your task and hand it in with task_submit.`;
+  const hint = why.hint === null ? '' : `\n\nHint from the person: ${why.hint}`;
+  return why.kind === 'ask-again'
+    ? `Your turn ended without a hand-in. Do not start new work. Call task_submit now with what you have done.${hint}`
+    : `Your work was interrupted. Check the state of your folder, then go on with the same task and hand it in with task_submit.${hint}`;
+}
+
 export interface FlowCheckInput {
   criterionId: string;
   verdict: FlowVerdict;

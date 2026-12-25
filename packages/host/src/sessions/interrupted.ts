@@ -60,6 +60,8 @@ export async function findInterrupted(
     if (entry.map.work.status === 'archived') continue;
     for (const session of entry.map.sessions) {
       if (isGuestSession(session)) continue;
+      // Этап флоу продолжают в панели задачи.
+      if (session.flowAttempt !== undefined) continue;
       // Живые и закрытые не прерваны; `pending` ещё не начинала.
       if (session.lifecycle !== 'sleeping') continue;
       // Усыпил хост (спека сна агентов 4.1): процесс остановлен намеренно, пусть и посреди ожидания в wait_for, — это не

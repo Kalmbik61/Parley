@@ -980,6 +980,8 @@ describe('get_map: компактная карта и страницы (P35)', (
       current.sessions[1]!.summary = 'я'.repeat(20_000);
     });
     const other = await createWork(project, { title: 'Старая работа', goal: '' });
+    // Workspace команды агентам не показываем.
+    await createWork(project, { title: 'Скрытая', flowTask: 'task-1' });
     const client = await connect('s-01');
     const summaries = await callOk(client, 'get_map', { field: 'summaries', maxBytes: 8192 });
     const list = summaries['summaries'] as { id: string; text: string; textBytes?: number }[];

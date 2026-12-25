@@ -137,6 +137,11 @@ const SECTION_NAMES = new Map([
 export function buildBrief(map: WorkMap, sessionId: string, letters: LetterReads): string {
   const session = sessionOf(map, sessionId);
   if (isOwnSession(session)) return ownBrief(map, session);
+  if (session.flowAttempt !== undefined) {
+    // Задание этапа уже полное (`buildFlowBrief`), и попытка хранит ровно его.
+    assertWithinBudget('brief', session.task, BRIEF_MAX_BYTES);
+    return session.task;
+  }
   const lines: string[] = [
     `# Workspace ${map.work.id} — ${field('title', map.work.title, CONTEXT_LIMITS.title, 'get_map {field: "title"}')}`,
     '',

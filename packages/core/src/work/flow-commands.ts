@@ -7,7 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { parseFlowSubmission, type FlowCheckInput } from './flow-brief.js';
-import { FLOW_TARGET, cancelFlowAttempt, planFlowEffect, revokeFlowProposal } from './flow-effects.js';
+import { FLOW_TARGET, cancelFlowAttempt, planFlowEffect, revokeFlowProposal, type FlowEffect } from './flow-effects.js';
 import {
   FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowProposalTransition, flowRunTransition, flowStuck, nextFlowStep,
   type FlowAttemptEvent, type FlowFailEvent, type FlowOutcome, type FlowRunEvent, type FlowRunStatus, type FlowStep,
@@ -443,6 +443,7 @@ export async function beginFlowStage(db: DatabaseSync, command: TaskCommand, at:
   });
 }
 
+/** Может ли движок начать новый ход попытки: запуск идёт, а не ждёт и не остановлен. */
 function mayStart(db: DatabaseSync, attempt: FlowAttempt): boolean {
   if (attempt.runId !== null) return readFlowRun(db, attempt.runId)?.state === 'working';
   const proposal = readFlowProposal(db, attempt.taskId);
@@ -487,6 +488,84 @@ export async function recordFlowAttempt(db: DatabaseSync, command: TaskCommand, 
     }
     return { projectId: tx.project.id, seq: note(tx, { taskId: attempt.taskId, run, attemptId }, 'attempt', { state: attempt.state }), attempt };
   });
+}
+
+/** Шаг, ради которого поднимают процесс попытки. */
+export type FlowProcessEffect = Extract<FlowEffect, { kind: 'launch' | 'continue' | 'ask-again' | 'answer' }>;
+export interface FlowProcessStep { key: string; attempt: FlowAttempt; effect: FlowProcessEffect }
+/** Процесс шага: по PID и времени старта его узнают после перезапуска хоста. */
+export interface FlowProcess { pid: number; startedAtProcess: string | null }
+
+const PROCESS_KINDS: readonly string[] = ['launch', 'continue', 'ask-again', 'answer'] satisfies FlowProcessEffect['kind'][];
+const STARTABLE: Record<FlowProcessEffect['kind'], readonly FlowAttempt['state'][]> = {
+  launch: ['reserved'], continue: ['starting', 'running'], 'ask-again': ['starting'], answer: ['starting', 'running'],
+};
+
+/**
+ * Шаг, по которому процесс попытки можно поднять сейчас; `null` — нельзя: чужая попытка, Stop, отмена, другая причина
+ * ожидания или шаг, запуск по которому уже начинали. Последнее и держит правило «второго старта нет».
+ */
+export function readFlowProcessStep(db: DatabaseSync, attemptId: string, key: string): FlowProcessStep | null {
+  const attempt = readFlowAttempt(db, attemptId);
+  if (attempt === null || attempt.endedAt !== null || !mayStart(db, attempt)) return null;
+  const steps = sql(db, 'SELECT effect_key, payload_json, state, attempts FROM task_outbox WHERE project_id = ? AND effect_key IN (?, ?)')
+    .all(attempt.projectId, key, `${FLOW_TARGET}${attemptId}:cancel:1`);
+  const [row] = steps;
+  if (steps.length !== 1 || row!['effect_key'] !== key || row!['state'] !== 'pending' || row!['attempts'] !== 0) return null;
+  const effect = JSON.parse(String(row!['payload_json'])) as FlowProcessEffect;
+  if (!PROCESS_KINDS.includes(effect.kind) || effect.attemptId !== attemptId || !STARTABLE[effect.kind].includes(attempt.state)) return null;
+  return { key, attempt, effect };
+}
+
+/**
+ * Намерение запуска, до создания процесса и серверной сессии вендора. Вернулось один раз на шаг: упал хост после него —
+ * процесс мог появиться, и попытка уходит в `unknown` (`interruptedFlowStarts`), а не запускается снова.
+ */
+export async function beginFlowProcess(db: DatabaseSync, command: TaskCommand, attemptId: string, key: string): Promise<FlowAttemptResult> {
+  requireSystem(command);
+  return flowCommand(db, command, { op: 'flow-process-begin', attemptId, key }, (tx) => {
+    const step = readFlowProcessStep(db, attemptId, key);
+    if (step === null || step.attempt.projectId !== tx.project.id) throw conflict();
+    sql(db, 'UPDATE task_outbox SET attempts = 1 WHERE project_id = ? AND effect_key = ?').run(tx.project.id, key);
+    const attempt = step.effect.kind === 'launch' ? moveAttempt(db, tx, step.attempt, 'start') : step.attempt;
+    const run = attempt.runId === null ? null : requireRun(db, tx, attempt.runId);
+    return { projectId: tx.project.id, seq: note(tx, { taskId: attempt.taskId, run, attemptId }, 'process', { state: attempt.state }), attempt };
+  });
+}
+
+/** Процесс появился. Шаг остаётся `pending`: получил ли агент задание, подтвердит его ход. */
+export async function recordFlowProcess(db: DatabaseSync, command: TaskCommand, attemptId: string, key: string, process: FlowProcess,
+  facts: Pick<FlowAttemptFacts, 'conversationId'> = {}): Promise<FlowAttemptResult> {
+  requireSystem(command);
+  return flowCommand(db, command, { op: 'flow-process', attemptId, key, process, facts }, (tx) => {
+    const before = requireAttempt(db, tx, attemptId);
+    const { changes } = sql(db, 'UPDATE task_outbox SET receipt_json = ? WHERE project_id = ? AND effect_key = ? AND attempts = 1 AND receipt_json IS NULL')
+      .run(JSON.stringify(process), tx.project.id, key);
+    if (changes !== 1 || before.endedAt !== null) throw conflict();
+    // Быстрый агент мог уже сдать работу: его состояние важнее отметки о старте.
+    const attempt = moveAttempt(db, tx, before, before.state === 'starting' ? 'started' : null, facts);
+    if (attempt.runId === null) parsing(db, tx, attempt, reparse);
+    const run = attempt.runId === null ? null : requireRun(db, tx, attempt.runId);
+    return { projectId: tx.project.id, seq: note(tx, { taskId: attempt.taskId, run, attemptId }, 'attempt', { state: attempt.state }), attempt };
+  });
+}
+
+/** Попытка, чьей живой сессии движок ещё вправе писать; `null` — Stop, отмена, пауза или её процесс не подтверждён. */
+export function flowAttemptListens(db: DatabaseSync, attemptId: string): FlowAttempt | null {
+  const attempt = readFlowAttempt(db, attemptId);
+  if (attempt === null || !['starting', 'running'].includes(attempt.state)) return null;
+  const cancelled = sql(db, 'SELECT 1 FROM task_outbox WHERE project_id = ? AND effect_key = ?').get(attempt.projectId, `${FLOW_TARGET}${attemptId}:cancel:1`);
+  const waits = attempt.runId !== null && readFlowRun(db, attempt.runId)?.state === 'waiting';
+  return cancelled === undefined && (waits || mayStart(db, attempt)) ? attempt : null;
+}
+
+/** Попытки, чей запуск начали, а процесс не записали. Читают их, пока хост ничего не запускает: исход неизвестен. */
+export function interruptedFlowStarts(db: DatabaseSync): FlowAttempt[] {
+  return sql(db, `SELECT payload_json FROM task_outbox WHERE state = 'pending' AND target LIKE ? AND attempts > 0 AND receipt_json IS NULL ORDER BY rowid`)
+    .all(`${FLOW_TARGET}%`)
+    .map((row) => JSON.parse(String(row['payload_json'])) as FlowEffect)
+    .flatMap((effect) => (PROCESS_KINDS.includes(effect.kind) ? [readFlowAttempt(db, (effect as FlowProcessEffect).attemptId)] : []))
+    .filter((attempt): attempt is FlowAttempt => attempt?.state === 'starting' || attempt?.state === 'running');
 }
 
 /** Причины, которые открывает и закрывает сам движок. */

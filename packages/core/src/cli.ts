@@ -214,10 +214,10 @@ async function workCommand(rest: string[], argv: string[]): Promise<number> {
   }
 
   if (subcommand === 'list') {
-    // `archived` в списке не показываются (спецификация, раздел 11).
+    // `archived` и скрытые Workspace команд в списке не показываются (спецификация, раздел 11).
     const all = argv.includes('--all');
     const { works } = await readWorksIndex();
-    print(all ? works : works.filter((work) => work.status !== 'archived'));
+    print(all ? works : works.filter((work) => work.status !== 'archived' && work.flowTask === undefined));
     return 0;
   }
 
