@@ -1,11 +1,11 @@
 /** Методы задач через настоящий сокет: два окна, прежнее окно без признака и телефон. Проект и база — во временной папке. */
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:net';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FLOW_TASKS_FEATURE, METHODS, taskGetResult, taskHistoryResult, taskListResult } from '@parley/protocol';
+import { FLOW_TASKS_FEATURE, METHODS, taskBulkResult, taskGetResult, taskHistoryResult, taskListResult, taskViewsResult } from '@parley/protocol';
 import type { TaskMethodResults } from '@parley/protocol';
-import { addBacklogItem, addSession, attachedFiles, closeWorkDb, createWork, moveTask, openTaskProject, prepareTaskImport, readTaskByNumber, sharedProjectPaths, suggestBacklog, takeTask, switchTasksToDb, undoTaskMove, updateMap, withSharedProjectLock, workDb } from '@parley/core';
+import { addBacklogItem, addSession, attachedFiles, closeWorkDb, createWork, moveTask, moveTasks, openTaskProject, prepareTaskImport, readTaskByNumber, sharedProjectPaths, suggestBacklog, takeTask, switchTasksToDb, undoTaskMove, undoTaskMoves, updateMap, withSharedProjectLock, workDb } from '@parley/core';
 import { connectRaw, hello, waitConnected } from '../../test/helpers.js';
 import type { RawMessage, TestClient } from '../../test/helpers.js';
 import { createBacklogService } from '../backlog/backlog-service.js';
@@ -33,6 +33,8 @@ const dispatcher: NonNullable<Parameters<typeof createTaskHandlers>[1]> = { card
   moveTask: ({ projectId, commandId, generation, taskId, version, ...move }) =>
     moveTask(workDb(), { projectId, commandId, generation, actor: 'human' }, { taskId, version }, move, { rule: false }),
   createTask: async () => { throw new Error('created with an agent'); },
+  moveTasks: (command, moves, place) => moveTasks(workDb(), command, moves, place, { rule: false }),
+  undoMoves: (command, moveCommandId) => undoTaskMoves(workDb(), command, moveCommandId, () => false),
   undoMove: ({ moveCommandId, ...command }) => undoTaskMove(workDb(), { ...command, actor: 'human' }, moveCommandId, () => false) };
 const clients: TestClient[] = [];
 
@@ -174,21 +176,24 @@ describe('методы', () => {
     const id = await stored();
     const file = path.join(root, 'note.txt');
     await writeFile(file, 'text');
-    const create = { ...command(id), title: 'Card', description: 'Look', attachments: [file] };
+    const chosen = async (at: string) => { const { size, mtimeMs } = await stat(at); return { path: at, size, mtimeMs }; };
+    const picked = await chosen(file);
+    const create = { ...command(id), title: 'Card', description: 'Look', attachments: [picked] };
     const created = await call('tasks.create', create);
     const [copy] = attachedFiles(created.task.description);
     expect(copy).toBe(path.join(root, 'home', 'task-files', created.task.id, 'note.txt'));
     await rm(file);
+    const again = await chosen(copy!);
     expect(await call('tasks.create', create)).toEqual(created);
 
     const agent = { role: 'parley:reviewer', provider: 'claude', model: null, workId: 'w-9999', workProjectPath: project, worktree: false };
-    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: [file] })).error).toMatchObject({ code: 'bad_request', message: expect.stringContaining('note.txt') });
-    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: ['note.txt'] })).error).toMatchObject({ data: { code: 'task-invalid' } });
-    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: [copy], agent })).error).toMatchObject({ code: 'not_found' });
+    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: [picked] })).error).toMatchObject({ code: 'bad_request', message: expect.stringContaining('note.txt'), data: { code: 'task-file-unreadable', file } });
+    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: [{ ...picked, path: 'note.txt' }] })).error).toMatchObject({ data: { code: 'task-invalid' } });
+    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: [again], agent })).error).toMatchObject({ code: 'not_found' });
     // Предел описания — вместе с дописанными путями; отказ диспетчера приходит уже после копирования.
-    expect((await send('tasks.create', { ...command(id), title: 'Late', description: 'x'.repeat(65_536), attachments: [copy] })).error).toMatchObject({ data: { code: 'task-invalid' } });
+    expect((await send('tasks.create', { ...command(id), title: 'Late', description: 'x'.repeat(65_536), attachments: [again] })).error).toMatchObject({ data: { code: 'task-invalid' } });
     const { work } = await createWork(project, { title: 'Work' });
-    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: [copy], agent: { ...agent, workId: work.id } })).error).toMatchObject({ code: 'internal' });
+    expect((await send('tasks.create', { ...command(id), title: 'Late', attachments: [again], agent: { ...agent, workId: work.id } })).error).toMatchObject({ code: 'internal' });
     const other = path.join(root, 'other');
     await mkdir(other);
     expect((await send('tasks.create', { ...command(id), title: 'Late', agent: { ...agent, workProjectPath: other } })).error).toMatchObject({ code: 'bad_request' });
@@ -209,6 +214,42 @@ describe('методы', () => {
     for (const moveCommandId of ['move-1', 'missing']) {
       expect((await send('tasks.undoMove', { ...command(id), moveCommandId })).error).toMatchObject({ code: 'conflict', data: { code: 'task-conflict' } });
     }
+  });
+
+  it('набор правится и переносится целиком, отказ называет карточку, отмена возвращает всех', async () => {
+    const { call, send } = await window();
+    const id = await stored();
+    const made = [];
+    for (const title of ['One', 'Two']) made.push((await call('tasks.create', { ...command(id), title })).task);
+    const tasks = (version: number) => made.map((task) => ({ taskId: task.id, version }));
+    const patched = await call('tasks.bulk', { ...command(id), tasks: tasks(1), patch: { priority: 'high' } });
+    expect(taskBulkResult.parse(patched).tasks).toEqual(made.map((task) => ({ id: task.id, version: 2 })));
+    expect(cardChanged.mock.calls).toEqual(made.map((task) => [project, task.number]));
+    expect((await send('tasks.bulk', { ...command(id), tasks: [tasks(2)[0], tasks(1)[1]], patch: { priority: 'low' } })).error)
+      .toMatchObject({ code: 'conflict', data: { code: 'task-conflict', number: made[1]!.number } });
+    const { orderVersions } = await call('tasks.list', { projectPath: project });
+    await call('tasks.bulk', { projectId: id, commandId: 'bulk-1', tasks: tasks(2), move: { toColumn: 'done', orderVersion: orderVersions.done } });
+    const columns = async () => (await call('tasks.list', { projectPath: project })).tasks.map((task) => [task.title, task.column, task.priority]);
+    expect(await columns()).toEqual([['Two', 'done', 'high'], ['One', 'done', 'high']]);
+    await call('tasks.undoBulk', { ...command(id), moveCommandId: 'bulk-1' });
+    expect(await columns()).toEqual([['Two', 'backlog', 'high'], ['One', 'backlog', 'high']]);
+  });
+
+  it('вид и лимит одного окна видны другому вместе с событием; чужая правка вида — конфликт', async () => {
+    const [one, two] = [await window(), await window()];
+    const id = await stored();
+    const settings = { layout: 'board', rows: 'none', sort: 'manual', fields: { priority: true }, filters: { priorities: ['high'], labelIds: [], who: null, query: '' } } as const;
+    await two.call('tasks.subscribe', { projectId: id });
+    const made = taskViewsResult.parse(await one.call('tasks.view.create', { ...command(id), name: 'Urgent', settings }));
+    const limited = await one.call('tasks.column.limit', { ...command(id), column: 'review', limit: 3, previous: null });
+    await vi.waitFor(() => expect(two.events).toContainEqual({ event: 'tasks.changed', data: { projectId: id, seq: limited.seq } }));
+    const seen = await two.call('tasks.views', { projectId: id });
+    expect(taskViewsResult.parse(seen)).toEqual(limited);
+    expect(seen).toMatchObject({ views: [{ name: 'Urgent', version: 1, settings }], limits: { backlog: null, 'in-progress': null, review: 3, done: null } });
+    const change = { viewId: made.views[0]!.id, version: 1 };
+    await two.call('tasks.view.update', { ...command(id), ...change, name: 'Mine' });
+    expect((await one.send('tasks.view.remove', { ...command(id), ...change })).error).toMatchObject({ code: 'conflict', data: { code: 'task-conflict' } });
+    expect((await two.call('tasks.view.remove', { ...command(id), ...change, version: 2 })).views).toEqual([]);
   });
 
   it('страницы списка читаются на одной позиции журнала; изменение между ними требует нового чтения', async () => {
@@ -253,10 +294,14 @@ it('ни один записывающий метод задач не прохо
   const params: Record<string, object> = {
     'tasks.create': { projectId: id, title: 'Late' }, 'tasks.update': { ...change, patch: { title: 'Late' } }, 'tasks.remove': change,
     'tasks.transfer': { ...change, toProjectId: otherId }, 'tasks.move': { ...change, toColumn: 'done', orderVersion: 0 },
-    'tasks.undoMove': { projectId: id, moveCommandId: 'move-1' },
+    'tasks.undoMove': { projectId: id, moveCommandId: 'move-1' }, 'tasks.undoBulk': { projectId: id, moveCommandId: 'move-1' },
+    'tasks.bulk': { projectId: id, tasks: [{ taskId: task.id, version: 1 }], patch: { priority: 'high' } },
+    'tasks.view.create': { projectId: id, name: 'Late', settings: { layout: 'board', rows: 'none', sort: 'manual', fields: { priority: true }, filters: { priorities: ['high'], labelIds: [], who: null, query: '' } } },
+    'tasks.view.update': { projectId: id, viewId: 'x', version: 1, name: 'Late' }, 'tasks.view.remove': { projectId: id, viewId: 'x', version: 1 },
+    'tasks.column.limit': { projectId: id, column: 'done', limit: 1, previous: null },
     'tasks.transition.check': { projectPath: project, to: 'files' }, 'tasks.transition.run': { projectId: id, checkId: 'x' },
   };
-  const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.transition.get'];
+  const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.transition.get', 'tasks.views'];
   const writers = Object.keys(METHODS).filter((name) => name.startsWith('tasks.') && !reads.includes(name));
   // Появился новый пишущий метод — здесь нужен его ввод.
   expect(writers.sort()).toEqual(Object.keys(params).sort());

@@ -118,13 +118,15 @@ describe('host-owned Grok ACP sessions', () => {
       'Grok could not complete this turn. Sign in using the Grok CLI terminal. No cached subscription authentication is available.', true],
     [new Error('secret diagnostic'), 'Grok could not complete this turn.', false],
   ] as const)('labels prompt errors as turns and only updates auth on explicit rejection', async (error, message, signedOut) => {
-    const { runtime, feed, prompt, auth } = rig();
+    const { runtime, feed, prompt, auth, activity } = rig();
     const opened = await runtime.open(ref, input);
     runtime.activate(ref, opened.generation);
     prompt.mockRejectedValueOnce(error);
     expect(runtime.submit(ref, 'first')).toBe('submitted');
     await vi.waitFor(() => expect(feed.grokTurnEnd).toHaveBeenCalledWith(ref, expect.any(String), { stopReason: 'error', message }));
     expect(auth.mock.calls).toEqual(signedOut ? [[true], [false]] : [[true]]);
+    // Only an answer of the provider is its error.
+    await vi.waitFor(() => expect(activity.mock.lastCall).toEqual([ref, 'ended', undefined, error instanceof GrokAcpError ? { error: error.code, text: message } : undefined]));
     await runtime.close(ref);
   });
 
