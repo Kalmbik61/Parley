@@ -5,6 +5,8 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { sql } from './sql-statements.js';
+import { readDocuments, type TaskDocument } from './task-extras-store.js';
+import { documentName, dropDocument, insertDocument, relinkDocument, reorderDocument, type DocumentList } from './task-extras.js';
 import { realDate, requireHuman, runTaskCommand, type TaskCommand, type TaskCommandTx } from './task-commands.js';
 import { dayInZone } from './task-metrics.js';
 import { TaskStoreError } from './task-store.js';
@@ -18,6 +20,7 @@ export interface Goal {
   dueDate: string;
   assessment: GoalAssessment | null;
   version: number;
+  documents: TaskDocument[];
 }
 export interface GoalResult { projectId: string; seq: number; goals: Goal[] }
 
@@ -33,6 +36,7 @@ export function readGoals(db: DatabaseSync, projectId: string): Goal[] {
   return sql(db, 'SELECT * FROM goals WHERE project_id = ? ORDER BY created_at, id').all(projectId).map((row) => ({
     id: row['id'] as string, name: row['name'] as string, result: row['result'] as string, startDate: row['start_date'] as string,
     dueDate: row['due_date'] as string, assessment: row['assessment'] as GoalAssessment | null, version: Number(row['version']),
+    documents: readDocuments(db, row['id'] as string, 'goal_id'),
   }));
 }
 
@@ -109,4 +113,43 @@ export async function removeGoal(db: DatabaseSync, command: TaskCommand, { goalI
     sql(db, 'UPDATE cycles SET goal_id = NULL, version = version + 1, updated_at = ? WHERE project_id = ? AND goal_id = ?').run(tx.at, projectId, goalId);
     sql(db, 'DELETE FROM goals WHERE project_id = ? AND id = ?').run(projectId, goalId);
   });
+}
+
+// Документы цели (8.2б): только Markdown-файлы проекта, без вложений.
+
+const markdown = (source: string): string => {
+  if (!source.toLowerCase().endsWith('.md')) throw invalid();
+  return source;
+};
+
+/** Правка списка документов поднимает версию цели; ничего не изменилось — версия прежняя. */
+async function documentCommand(db: DatabaseSync, command: TaskCommand, { goalId, version }: { goalId: string; version: number }, input: object,
+  edit: (list: DocumentList, tx: TaskCommandTx) => Record<string, unknown> | null): Promise<GoalResult> {
+  return goalCommand(db, command, { ...input, goalId, version }, (tx) => {
+    requireGoalVersion(db, tx.project.id, goalId, version);
+    if (edit({ column: 'goal_id', id: goalId, projectId: tx.project.id }, tx) === null) return;
+    sql(db, 'UPDATE goals SET version = ?, updated_at = ? WHERE id = ?').run(version + 1, tx.at, goalId);
+  });
+}
+
+export async function addGoalDocument(db: DatabaseSync, command: TaskCommand, change: { goalId: string; version: number },
+  { source, label }: { source: string; label?: string | undefined }): Promise<GoalResult> {
+  const name = documentName(label);
+  markdown(source);
+  return documentCommand(db, command, change, { op: 'goal-document-add', source, label: name }, (list, tx) =>
+    insertDocument(db, list, tx.project.path, { kind: 'project', source, label: name }, tx.at));
+}
+
+export async function relinkGoalDocument(db: DatabaseSync, command: TaskCommand, change: { goalId: string; version: number }, documentId: string, source: string): Promise<GoalResult> {
+  markdown(source);
+  return documentCommand(db, command, change, { op: 'goal-document-relink', documentId, source }, (list, tx) =>
+    relinkDocument(db, list, tx.project.path, documentId, source));
+}
+
+export async function moveGoalDocument(db: DatabaseSync, command: TaskCommand, change: { goalId: string; version: number }, documentId: string, afterDocumentId: string | null): Promise<GoalResult> {
+  return documentCommand(db, command, change, { op: 'goal-document-move', documentId, afterDocumentId }, (list) => reorderDocument(db, list, documentId, afterDocumentId));
+}
+
+export async function removeGoalDocument(db: DatabaseSync, command: TaskCommand, change: { goalId: string; version: number }, documentId: string): Promise<GoalResult> {
+  return documentCommand(db, command, change, { op: 'goal-document-remove', documentId }, (list) => dropDocument(db, list, documentId));
 }

@@ -125,7 +125,11 @@ export const taskColumnLimits = z.strictObject({ backlog: taskColumnLimit, 'in-p
 export const taskViewsResult = z.strictObject({ projectId: id, seq, views: z.array(taskView).max(100), limits: taskColumnLimits });
 export const tasksChanged = z.strictObject({ projectId: id, seq });
 export const goalAssessment = z.enum(['reached', 'not-reached']);
-export const taskGoal = z.strictObject({ id, name: z.string().max(256), result: z.string().max(4096), startDate: iso, dueDate: iso, assessment: goalAssessment.nullable(), version });
+export const taskGoal = z.strictObject({
+  id, name: z.string().max(256), result: z.string().max(4096), startDate: iso, dueDate: iso, assessment: goalAssessment.nullable(), version,
+  /** `missing` — файла нет или ссылка стала вести наружу. */
+  documents: z.array(z.strictObject({ id, kind: z.literal('project'), label: z.string().max(256).nullable(), path: z.string().max(32768), missing: z.boolean() })).max(100),
+});
 export const taskAttentionKind = z.enum(['question', 'proposal', 'stop', 'result', 'findings', 'due']);
 /** Причина внимания. `cause` называет её в отсрочке; `owner` — `taken` исполнителя, имя по нему находит окно. */
 export const taskAttentionItem = z.strictObject({
@@ -297,6 +301,11 @@ export const taskMethodSchemas = {
     assessment: goalAssessment.nullable().optional(),
   }).refine(value => [value.name, value.result, value.dueDate, value.assessment].some(field => field !== undefined)),
   'tasks.goal.remove': z.strictObject({ ...command, goalId: id, version }),
+  /** `path` — полный путь `.md` внутри проекта. */
+  'tasks.goal.document.add': z.strictObject({ ...command, goalId: id, version, path: projectPath.refine(value => !value.includes('\0')), label: z.string().max(256).optional() }),
+  'tasks.goal.document.relink': z.strictObject({ ...command, goalId: id, version, documentId: id, path: projectPath.refine(value => !value.includes('\0')) }),
+  'tasks.goal.document.move': z.strictObject({ ...command, goalId: id, version, documentId: id, afterDocumentId: id.nullable() }).refine(value => value.documentId !== value.afterDocumentId),
+  'tasks.goal.document.remove': z.strictObject({ ...command, goalId: id, version, documentId: id }),
   'tasks.cycles': z.strictObject({ projectId: id }),
   'tasks.cycle.create': z.strictObject({ ...command, ...cycleFields.shape }).refine(value => value.endDate >= value.startDate),
   /** У идущего принимаются только `name` и `purpose`, у завершённого — ничего. */
@@ -365,6 +374,10 @@ export interface TaskMethodResults {
   'tasks.goal.create': z.infer<typeof taskGoalsResult>;
   'tasks.goal.update': z.infer<typeof taskGoalsResult>;
   'tasks.goal.remove': z.infer<typeof taskGoalsResult>;
+  'tasks.goal.document.add': z.infer<typeof taskGoalsResult>;
+  'tasks.goal.document.relink': z.infer<typeof taskGoalsResult>;
+  'tasks.goal.document.move': z.infer<typeof taskGoalsResult>;
+  'tasks.goal.document.remove': z.infer<typeof taskGoalsResult>;
   'tasks.cycles': z.infer<typeof taskCyclesResult>;
   'tasks.cycle.create': z.infer<typeof taskCyclesResult>;
   'tasks.cycle.update': z.infer<typeof taskCyclesResult>;

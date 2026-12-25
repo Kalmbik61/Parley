@@ -1276,7 +1276,7 @@ export { addTaskDocument, addTaskItem, addTaskLink, moveTaskDocument, removeTask
 export type { TaskLabelResult } from './work/task-extras.js';
 export { markChangedRead, readAttention, readChanged, snoozeAttention } from './work/task-attention.js';
 export type { AttentionItem, AttentionKind, AttentionResult, ChangedResult, ChangedTask } from './work/task-attention.js';
-export { createGoal, projectZone, readGoals, removeGoal, updateGoal } from './work/task-goals.js';
+export { addGoalDocument, createGoal, moveGoalDocument, relinkGoalDocument, removeGoalDocument, projectZone, readGoals, removeGoal, updateGoal } from './work/task-goals.js';
 export type { Goal, GoalAssessment, GoalPatch, GoalResult } from './work/task-goals.js';
 export { createCycle, removeCycle, updateCycle } from './work/task-cycle-commands.js';
 export type { CyclePatch, CyclesResult } from './work/task-cycle-commands.js';
