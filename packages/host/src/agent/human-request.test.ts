@@ -107,6 +107,17 @@ describe.each(Object.entries(VENDORS))('кто начал ход: %s', (vendorNa
     expect(await current()).toBeNull();
   });
 
+  it('начало хода вытеснено из ленты — указатель посреди него ничего не подтверждает', async () => {
+    host('Scheduled task');
+    state = { ...state, items: [...state.items, { kind: 'text', id: 'work', at: iso(time), text: 'Working' } as never] };
+    time += 60_000;
+    host(POINTER);
+    const first = state.items.findIndex((item) => item.kind === 'prompt');
+    state = { ...state, items: state.items.slice(first + 1) };
+    requests.asked(REF, { text: 'Delete the agent', at: iso(time) });
+    expect(await current()).toBeNull();
+  });
+
   it('письмо человека посреди хода, который начал не указатель и не человек, ничего не подтверждает', async () => {
     host('background task finished');
     requests.asked(REF, { text: 'Create an agent', at: iso(time) });

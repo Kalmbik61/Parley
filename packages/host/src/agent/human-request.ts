@@ -122,13 +122,17 @@ export function createHumanRequests(deps: {
         if (turn === null || turn.startedAt !== own.startedAt) return null;
         const { items } = turn;
         let latest: HumanRequest | null = null;
-        // Указатели в ходе и начат ли он одним из них (идём с конца, поэтому решает самый ранний промпт).
+        // Указатели в ходе и время того, которым он начат (идём с конца, поэтому решает самый ранний промпт).
         let pointers = false;
-        let byPointer = false;
+        let pointerAt: number | null = null;
         for (let i = items.length - 1; i >= 0; i -= 1) {
           const item = items[i]!;
           if (item.kind === 'turn') break;
-          if (item.kind !== 'prompt') continue;
+          if (item.kind !== 'prompt') {
+            // Работа агента раньше указателя в том же ходе: ход начал не он.
+            if (item.kind === 'text' || item.kind === 'tool' || item.kind === 'agent') pointerAt = null;
+            continue;
+          }
           const at = Date.parse(item.at);
           const text = plain(item.text);
           const match = left.findLastIndex((entry) => same(entry.text, text) && at >= entry.at - CLOCK_SLACK_MS
@@ -139,11 +143,12 @@ export function createHumanRequests(deps: {
           if (match < 0) {
             if (!isPointerText(item.text)) return null;
             pointers = true;
-            byPointer = true;
+            // Посланный вдогонку указатель ход не начинал: его начало должно найтись раньше.
+            pointerAt = before?.kind === 'turn' && before.at === item.at ? null : at;
             skipOwnTurn();
             continue;
           }
-          byPointer = false;
+          pointerAt = null;
           const entry = left.splice(match, 1)[0]!;
           if (entry.pending !== null) return null;
           // Дополнение, посланное после вызова, на него уже не отвечает.
@@ -161,8 +166,9 @@ export function createHumanRequests(deps: {
           }
           skipOwnTurn();
         }
-        if (!byPointer) return null;
         const startedAt = Date.parse(turn.startedAt);
+        // Лента хранит только хвост: самый ранний уцелевший указатель не начало хода, если пришёл заметно позже него.
+        if (pointerAt === null || pointerAt - startedAt > CLOCK_SLACK_MS) return null;
         if (letter === undefined || letter.received < startedAt) return null;
         return (spoiled.get(refKey(ref)) ?? -Infinity) >= startedAt - CLOCK_SLACK_MS ? null : letter.request;
       };
