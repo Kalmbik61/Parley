@@ -373,8 +373,14 @@ export {
 export type { AgentColor, AgentFileCode, AgentFileInput, AgentMode, AgentToolGroup, ParleyAgent, ParsedAgent } from './parley-agents/file.js';
 export { agentsDir, listParleyAgents, readParleyAgent } from './parley-agents/catalog.js';
 export { AGENT_MODES_READY } from './parley-agents/modes.js';
-export { AGENT_PROPOSALS_MAX, listAgentProposals, proposeAgent, takeAgentProposal } from './parley-agents/proposals.js';
+export { AGENT_PROPOSALS_MAX, listAgentProposals, proposeAgent, returnAgentProposal, takeAgentProposal } from './parley-agents/proposals.js';
 export type { AgentProposal, ProposeResult } from './parley-agents/proposals.js';
+export {
+  AGENT_CHANGE_PROPOSALS_MAX, AGENT_CHANGE_REQUEST_MAX, dropAgentChange, finishAgentChange, listAgentChanges, loseAgentChange,
+  proposeAgentChange, startAgentChange,
+} from './parley-agents/changes.js';
+export type { AgentChange, AgentChangeAction, AgentChangeObject, AgentChangeReason, AgentChangeState, NewAgentChange } from './parley-agents/changes.js';
+export type { ManageAgentsRequest, ManageAgentsResult } from './mcp/context.js';
 export { agentStemExhausted, agentStemFromName } from './parley-agents/stem.js';
 export type { AgentStemExhaustedError } from './parley-agents/stem.js';
 export { AGENT_RUN_MCP_NAME, AGENT_RUN_TOOLS, AGENT_RUN_TOOL_NAMES, runToolNames } from './parley-agents/run-tools.js';
@@ -1221,6 +1227,8 @@ export type { GuestSessionTarget, GuestSessionRef, GuestAdmission, GuestAdmissio
 export { appendTaskEvent, bindTaskNumber, endTaskSegments, ensureTaskProject, readSubmittedAt, readTaskEvents, startTaskSegments, taskJournalGaps, taskProjectPath } from './work/task-events.js';
 export type { TaskEvent, TaskEventInput, TaskEventKind, TaskJournalGap } from './work/task-events.js';
 export { suggestTask } from './work/task-agent-commands.js';
+export { measureTaskUsage, readTaskUsage } from './work/task-usage.js';
+export type { TaskUsage } from './work/task-usage.js';
 export { dbTaskProject, dismissTaskSuggestion, readTaskBacklog, taskBacklogSignal } from './work/task-backlog-view.js';
 export type { TaskBacklog } from './work/task-backlog-view.js';
 export { TaskStoreError, knownTaskProject, openTaskProject, readLastRun, readOpenRun, readRun, readTask, readTaskByNumber, readTaskList, readTaskProject } from './work/task-store.js';
@@ -1262,9 +1270,17 @@ export {
   releaseEndedRuns, releaseTask, removeTask, reservePlanTasks, reserveTaskRun, runTaskCommand, submitTask, submitTaskRun, takeTask, transferTask, undoTaskMove, undoTaskMoves, updateTask, updateTasks,
 } from './work/task-commands.js';
 export { deliverTaskLetters } from './work/task-letters.js';
+export { finishCycle, previewCycleFinish, readCycle, readCycleReport, readCycles, startCycle } from './work/task-cycle-commands.js';
+export type {
+  CycleChange, CycleFields, CycleFinish, CycleFinishResult, CycleOutcome, CyclePreview, CycleReport, CycleReportResult, CycleReportTask, CycleResult, CycleTotals, TaskCycle,
+} from './work/task-cycle-commands.js';
 export { createTaskView, readTaskViews, removeTaskView, setColumnLimit, updateTaskView } from './work/task-views.js';
 export type { TaskColumnLimits, TaskView, TaskViewSettings, TaskViews, TaskViewsResult } from './work/task-views.js';
 export { attachedFiles, isTaskFilesLinked, taskFilesDir, taskFilesRoot, withAttachments } from './work/task-attachments.js';
+export { noExtras, readLabels, readTaskDetails, readTaskExtras } from './work/task-extras-store.js';
+export type { TaskCardExtras, TaskDetails, TaskDocument, TaskDocumentKind, TaskItem, TaskLabel, TaskLink, TaskLinkKind } from './work/task-extras-store.js';
+export { addTaskDocument, addTaskItem, addTaskLink, moveTaskDocument, removeTaskDocument, createLabel, moveTaskItem, removeLabel, removeTaskItem, removeTaskLink, setTaskLabels, updateLabel, updateTaskItem } from './work/task-extras.js';
+export type { TaskLabelResult } from './work/task-extras.js';
 export type { NewTaskParts, TaskBulkMove, TaskBulkResult, TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskMove, TaskMoveContext, TaskMoveResult, TaskMoveSummary, TaskOwner, TaskPlace, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
 export { applyTaskImport, importSourcesUnchanged, prepareTaskImport } from './work/task-import.js';
 export type { TaskImportOptions, TaskImportResult } from './work/task-import.js';

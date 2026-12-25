@@ -1,0 +1,137 @@
+/**
+ * Выдуманные задачи для тестов и стенда доски: все колонки и все состояния агента. Данных настоящих проектов здесь нет.
+ */
+import type { DispatchView, TaskEventView, TaskEvents, TaskMethodName, TaskMethodParams, TaskMethodResults } from '@parley/protocol';
+import type { WindowWorkEntry } from '@parley/core';
+import type { FlowBridge } from '../../src/renderer/flow/task-store.js';
+import type { FlowTask } from '../../src/renderer/flow/task-model.js';
+import { makeRoom, makeSession, makeWork } from '../../src/renderer/test-utils/work-fixtures.js';
+
+export const FLOW_PROJECT = '/fixture/shop';
+export const FLOW_PROJECT_ID = 'fixture-project';
+const AT = '2026-12-20T09:00:00.000Z';
+
+export function makeTask(index: number, patch: Partial<FlowTask> = {}): FlowTask {
+  const number = `b-${String(index).padStart(3, '0')}`;
+  return {
+    id: `task-${String(index).padStart(5, '0')}`, projectId: FLOW_PROJECT_ID, number, title: `Fixture task ${index}`,
+    description: '', section: null, author: null, workId: 'w-01', dueDate: null, priority: 'none', column: 'backlog',
+    position: index * 1024, goalId: null, cycleId: null, cycleEnteredAt: null, criteriaVersion: 1, lastWorkAt: null,
+    closed: null, archivedAt: null, version: 1, createdAt: AT, updatedAt: AT,
+    submittedAt: null, execution: { owner: null, submitted: false, unaccepted: false, analysis: false },
+    labelIds: [], items: { done: 0, total: 0 }, blockedBy: [], ...patch,
+  };
+}
+
+export const makeDispatch = (task: FlowTask, patch: Partial<DispatchView> = {}): DispatchView => ({
+  id: `row-${task.number}-${patch.state ?? 'running'}`, cardProjectPath: FLOW_PROJECT, workProjectPath: FLOW_PROJECT,
+  cardId: task.number, workId: 'w-01', trigger: 'delegate', target: { kind: 'role', role: 'builtin:executor' },
+  provider: 'claude', model: null, worktree: false, prompt: '', state: 'running', reason: null, detail: '', startAt: AT,
+  attempts: 1, label: 'Executor', runRef: 'w-01/s-01', lastSeenAt: null, doneAt: null, createdAt: AT, updatedAt: AT, ...patch,
+});
+
+const WORKING = { stem: 'developer', name: 'Developer', color: 'slate', mode: 'session' } as const;
+/** Состояния по кругу: по одному на карточку, пока не повторятся. */
+const STATES: readonly ((task: FlowTask) => { task: FlowTask; rows: DispatchView[] })[] = [
+  task => ({ task, rows: [] }),
+  task => ({ task: { ...task, priority: 'high', dueDate: '2026-12-01' }, rows: [] }),
+  task => ({ task, rows: [makeDispatch(task, { state: 'waiting', startAt: new Date(Date.now() + 90_000).toISOString(), attempts: 0, runRef: null })] }),
+  task => ({ task, rows: [makeDispatch(task, { state: 'failed', reason: 'start-failed', detail: 'Model not found', runRef: null })] }),
+  task => ({ task: { ...task, priority: 'medium' }, rows: [makeDispatch(task, { state: 'failed', reason: 'attempts-used', attempts: 3 })] }),
+  task => ({ task: { ...task, column: 'in-progress', taken: 'w-01/s-01' }, rows: [makeDispatch(task, { agent: WORKING })] }),
+  task => ({ task: { ...task, column: 'in-progress', taken: 'w-01/s-02' }, rows: [] }),
+  task => ({ task: { ...task, column: 'in-progress', taken: 'w-01/r-01' }, rows: [makeDispatch(task, { state: 'needs-you', reason: 'silent', runRef: 'w-01/r-01' })] }),
+  task => ({ task: { ...task, column: 'in-progress' }, rows: [makeDispatch(task, { state: 'failed', reason: 'return-failed' })] }),
+  task => ({ task: { ...task, column: 'review', taken: 'w-01/s-01', submittedAt: AT }, rows: [] }),
+  task => ({ task: { ...task, column: 'review', taken: 'w-01/s-01', submittedAt: AT }, rows: [makeDispatch(task, { state: 'capturing', agent: { ...WORKING, mode: 'own' } })] }),
+  task => ({ task: { ...task, column: 'review', taken: 'w-01/s-01', submittedAt: AT }, rows: [makeDispatch(task, { trigger: 'rule:review', state: 'failed', reason: 'start-failed', detail: 'Reviewer did not start' })] }),
+  task => ({ task: { ...task, column: 'done', closed: { at: '2026-12-22T10:00:00.000Z', kind: 'accepted' } }, rows: [] }),
+  task => ({ task: { ...task, column: 'done', closed: { at: '2026-12-22T10:00:00.000Z', kind: 'manual' } }, rows: [makeDispatch(task, { state: 'done', agent: { ...WORKING, mode: 'own' }, branch: 'agent/fixture-1', filesChanged: 3 })] }),
+];
+
+export interface FlowFixture { tasks: FlowTask[]; rows: DispatchView[]; entries: WindowWorkEntry[] }
+
+export function makeFlowFixture(count: number): FlowFixture {
+  const tasks: FlowTask[] = [];
+  const rows: DispatchView[] = [];
+  for (let index = 1; index <= count; index++) {
+    const made = STATES[(index - 1) % STATES.length]!(makeTask(index));
+    tasks.push(made.task);
+    rows.push(...made.rows);
+  }
+  const sessions = [
+    makeSession('s-01', 'Executor', {
+      resultAt: AT, summary: 'Fixture result', summarySource: 'agent',
+      boardReports: [{ cardIds: tasks.filter(task => task.column === 'review').map(task => task.number), reviewAt: AT, summary: 'Fixture result', artifacts: [] }],
+    }),
+    makeSession('s-02', 'Closed', { lifecycle: 'closed' }),
+  ];
+  const room = { ...makeRoom('r-01', 'Planning'), members: ['s-01'], lead: 's-01' };
+  return { tasks, rows, entries: [makeWork('w-01', { projectPath: FLOW_PROJECT, sessions, rooms: [room] })] };
+}
+
+export interface FlowFixtureBridge extends FlowBridge {
+  calls: { method: string; params: unknown }[];
+  /** Задачи меняются, журнал растёт, подписчики получают событие. */
+  change(update: (tasks: FlowTask[]) => FlowTask[]): void;
+  emit(payload: TaskEvents['tasks.changed']): void;
+}
+
+const PAGE = 200;
+const HISTORY_PAGE = 3;
+
+/** Выдуманная история: создание, взятие, запуск, правка и сдача. */
+const history = (task: FlowTask | undefined): TaskEventView[] => {
+  if (task === undefined) return [];
+  const rows: Pick<TaskEventView, 'kind' | 'data' | 'toColumn'>[] = [
+    { kind: 'created', data: null, toColumn: 'backlog' }, { kind: 'assigned', data: { taken: 'w-01/s-01' }, toColumn: 'in-progress' },
+    { kind: 'attempt-started', data: { agent: { provider: 'claude', role: 'Executor' } }, toColumn: null },
+    { kind: 'updated', data: { after: { priority: 'high' } }, toColumn: null }, { kind: 'submitted', data: null, toColumn: 'review' },
+  ];
+  return rows.map((row, i) => ({
+    ...row, seq: i + 1, at: AT, actor: 'human', taskId: task.id, fromColumn: null, cycleId: null, runId: null, round: null, attemptId: null,
+  }));
+};
+
+/** Мост с задачами в памяти: страницы, курсор на позиции журнала, подписка. */
+export function createFlowFixtureBridge(initial: readonly FlowTask[]): FlowFixtureBridge {
+  let tasks = [...initial];
+  let seq = 1;
+  const handlers = new Set<(payload: TaskEvents['tasks.changed']) => void>();
+  const calls: FlowFixtureBridge['calls'] = [];
+  const emit = (payload: TaskEvents['tasks.changed']): void => { for (const handler of handlers) handler(payload); };
+  return {
+    calls,
+    emit,
+    change(update) { tasks = update(tasks); seq += 1; emit({ projectId: FLOW_PROJECT_ID, seq }); },
+    on(_event, handler) { handlers.add(handler); return () => { handlers.delete(handler); }; },
+    async call<M extends TaskMethodName>(method: M, params: TaskMethodParams<M>): Promise<TaskMethodResults[M]> {
+      calls.push({ method, params });
+      if (method === 'tasks.subscribe' || method === 'tasks.unsubscribe') return { ok: true } as TaskMethodResults[M];
+      if (method === 'tasks.history') {
+        const { taskId, after = 0 } = params as TaskMethodParams<'tasks.history'>;
+        const all = history(tasks.find(task => task.id === taskId));
+        const events = all.filter(event => event.seq > after).slice(0, HISTORY_PAGE);
+        return { projectId: FLOW_PROJECT_ID, events, nextAfter: (events.at(-1)?.seq ?? 0) < (all.at(-1)?.seq ?? 0) ? events.at(-1)!.seq : null } as TaskMethodResults[M];
+      }
+      if (method === 'tasks.update' || method === 'tasks.remove' || method === 'tasks.transfer') {
+        const { taskId, version } = params as TaskMethodParams<'tasks.remove'>;
+        const task = tasks.find(row => row.id === taskId);
+        if (task === undefined || task.version !== version) throw { code: 'conflict', message: 'conflict', data: { code: 'task-conflict' } };
+        const next = method === 'tasks.update'
+          ? { ...task, ...(params as TaskMethodParams<'tasks.update'>).patch, version: version + 1 } as FlowTask : null;
+        this.change(rows => (next === null ? rows.filter(row => row.id !== taskId) : rows.map(row => (row.id === taskId ? next : row))));
+        return (next === null ? { projectId: FLOW_PROJECT_ID, seq } : { projectId: FLOW_PROJECT_ID, seq, task: next }) as TaskMethodResults[M];
+      }
+      if (method !== 'tasks.list') throw new Error(`fixture: ${method} is not supported`);
+      const cursor = (params as TaskMethodParams<'tasks.list'>).cursor;
+      const [at, from] = cursor === undefined ? [seq, 0] : cursor.split(':').map(Number) as [number, number];
+      if (at !== seq) throw { code: 'conflict', message: 'stale', data: { code: 'task-cursor-stale' } };
+      return {
+        projectId: FLOW_PROJECT_ID, seq, tasks: tasks.slice(from, from + PAGE),
+        orderVersions: { backlog: seq, 'in-progress': seq, review: seq, done: seq },
+        nextCursor: from + PAGE < tasks.length ? `${seq}:${from + PAGE}` : null,
+      } as TaskMethodResults[M];
+    },
+  };
+}

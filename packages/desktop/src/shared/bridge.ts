@@ -1,4 +1,4 @@
-import type {
+import type { TaskAttachment,
   GuestOwnerParams,
   GuestOwnerResults,
   LinkOwnerParams,
@@ -213,6 +213,8 @@ export interface ParleyBridge {
     chooseFolder(): Promise<string | null>;
     /** Диалог выбора файлов для вложений поля ввода «Chat»: пути выбранных, [] — отмена. */
     chooseFiles(): Promise<string[]>;
+    /** Настоящий путь, размер и время изменения файлов вложений задачи; `null` — не файл. */
+    fileFacts(paths: string[]): Promise<(TaskAttachment | null)[]>;
     /**
      * Версия окна (`app.getVersion()`, 0.2.0): с ней страница сверяет версию хоста — хост другой сборки
      * перезапускают. `null` — окно не собрано (`pnpm dev`, E2E), и сверять нечего.

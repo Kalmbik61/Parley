@@ -814,13 +814,13 @@ describe('AppShell — вход Board сайдбара', () => {
     act(() => useLayoutStore.getState().setActiveWork(keyOf('w-02')));
     await waitFor(() => expect(useLayoutStore.getState().hydrated[keyOf('w-02')]).toBe(true));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Board' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Flow' }));
 
     const tabsOf = (key: string): string[] => {
       const layout = useLayoutStore.getState().layouts[key];
       return layout === undefined ? [] : groups(layout).flatMap((group) => group.tabs.map((tab) => tab.id));
     };
-    expect(tabsOf(keyOf('w-02'))).toEqual([tabId.board()]);
+    expect(tabsOf(keyOf('w-02'))).toEqual([tabId.flow()]);
     expect(tabsOf(keyOf('w-01'))).toEqual([]);
   });
 });
@@ -2452,8 +2452,8 @@ it.each([false, true])('prepared backlog Retry keeps the same target and fresh t
   expect(bridge.calls.filter(row => row.method === 'rooms.create')).toHaveLength(1);
   expect(bridge.calls.filter(row => row.method === 'sessions.create')).toHaveLength(2);
   expect(bridge.calls.filter(row => row.method === 'backlog.take').map(row => row.params)).toEqual([
-    { projectPath: entry.projectPath, id: 'b-001', version: 'fresh-1', target: { projectPath: entry.projectPath, workId: 'w-01', roomId: 'r-01' } },
-    ...(alreadyApplied ? [] : [{ projectPath: entry.projectPath, id: 'b-001', version: 'fresh-2', target: { projectPath: entry.projectPath, workId: 'w-01', roomId: 'r-01' } }]),
+    { projectPath: entry.projectPath, id: 'b-001', version: 'fresh-1', commandId: expect.any(String), target: { projectPath: entry.projectPath, workId: 'w-01', roomId: 'r-01' } },
+    ...(alreadyApplied ? [] : [{ projectPath: entry.projectPath, id: 'b-001', version: 'fresh-2', commandId: expect.any(String), target: { projectPath: entry.projectPath, workId: 'w-01', roomId: 'r-01' } }]),
   ]);
   expect(document.body.textContent).not.toContain('PRIVATE_MARK_FAILURE');
 });
@@ -2516,6 +2516,6 @@ it('take по itemText, когда Task — письмо карточки', asyn
   fireEvent.click(screen.getByRole('button', { name: 'Create room' }));
   await waitFor(() => expect(useUiStore.getState().dialogs.newSession.open).toBe(false));
   expect(bridge.calls.filter(row => row.method === 'backlog.take').map(row => row.params)).toEqual([
-    { projectPath: entry.projectPath, id: 'b-001', version: 'fresh-1', target: { projectPath: entry.projectPath, workId: 'w-01', roomId: 'r-01' } },
+    { projectPath: entry.projectPath, id: 'b-001', version: 'fresh-1', commandId: expect.any(String), target: { projectPath: entry.projectPath, workId: 'w-01', roomId: 'r-01' } },
   ]);
 });

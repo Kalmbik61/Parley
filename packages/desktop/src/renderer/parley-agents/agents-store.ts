@@ -3,19 +3,11 @@
  * Подписками на хост управляет `AgentsSync`; здесь — чтение списка с защитой от запоздавших ответов.
  */
 import { create } from 'zustand';
-import { toast } from 'sonner';
 import type { UseBoundStore, StoreApi } from 'zustand';
-import { refKey, type SessionRef } from '@parley/protocol';
 import type { AgentMode, AgentProposalView, AgentRunView, AgentSummary, ParleyAgentsMethodResults, ScheduleView } from '@parley/protocol';
-import type { WindowWorkEntry, WorkSession } from '@parley/core';
-import { PARLEY_AGENT_BUILDER_MODES, PARLEY_AGENT_BUILDER_TASK } from '@parley/core/parley-agent-templates';
+import { refKey } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
-import { errorText, S } from '../../shared/strings.js';
-import { useProvidersStore } from '../store/providers.js';
-import { useUiStore } from '../store/ui.js';
 import { useWorksStore } from '../store/works.js';
-import { providerForMode } from './provider-for-mode.js';
-import { hostSentence } from './run-text.js';
 
 export type AgentsBridge = Pick<ParleyBridge, 'call' | 'on'>;
 export type AgentsStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -37,27 +29,6 @@ export function subscribeRunSessionChanges(bridge: AgentsBridge, refresh: () => 
   });
   const offConsents = bridge.on('consents.changed', refresh);
   return () => { offActivity(); offWorks(); offConsents(); };
-}
-
-/** Что человек отправил из Describe it. */
-export interface BuilderInput {
-  words: string;
-  /** Режим будущего агента: `propose_agent` его не несёт. */
-  mode: AgentMode;
-  /** Провайдер сессии, которая пишет агента. */
-  provider: string;
-  /** Есть ли у этого провайдера терминал: без него сессия остаётся в сайдбаре. */
-  terminal: boolean;
-  projectPath: string;
-  workId: string;
-}
-
-export interface BuilderState extends Omit<BuilderInput, 'projectPath' | 'workId'> {
-  /** `null`, пока `sessions.create` не ответил или отказал. */
-  ref: SessionRef | null;
-  status: 'working' | 'creating' | 'closing' | 'failed';
-  /** Только у `failed`: текст отказа хоста; без него — сессия не написала агента. */
-  error?: string;
 }
 
 export interface ParleyAgentsState {
@@ -83,15 +54,6 @@ export interface ParleyAgentsState {
   schedulesFailed: boolean;
   /** Предложения агентов, как их отдаёт `agents.proposals`; пусты, пока ответа не было или у хоста нет метода. */
   proposals: AgentProposalView[];
-  /** Сессия, что пишет агента: живёт вне вкладки «Agents», уход с неё ничего не отменяет. */
-  builder: BuilderState | null;
-  startBuilder(bridge: AgentsBridge, input: BuilderInput): Promise<void>;
-  /** Cancel: закрыть сессию и снять её предложение, если успело появиться. */
-  cancelBuilder(bridge: AgentsBridge): Promise<void>;
-  /** «Close session» после неудачи: предложение, если есть, остаётся в `Proposed by agents`. */
-  closeBuilder(bridge: AgentsBridge): Promise<void>;
-  /** Забыть состояние, сессию не трогая: она снова обычная. */
-  clearBuilder(): void;
   load(bridge: AgentsBridge): Promise<void>;
   /** Чтение предложений: отказ — пустой список без ошибки на экране (хост старше окна). */
   loadProposals(bridge: AgentsBridge): Promise<void>;
@@ -111,7 +73,6 @@ let lastRunsRequest = 0;
 let lastActivityRequest = 0;
 let lastSchedulesRequest = 0;
 let lastProposalsRequest = 0;
-let builderWatch: AbortController | null = null;
 
 export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = create<ParleyAgentsState>((set, get) => ({
   supported: false,
@@ -127,67 +88,6 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
   budget: null,
   schedulesFailed: false,
   proposals: [],
-  builder: null,
-  startBuilder: async (bridge, { projectPath, workId, ...input }) => {
-    const current = get().builder;
-    if (current !== null && current.status !== 'failed') return;
-    builderWatch?.abort();
-    const mine: BuilderState = { ...input, ref: null, status: 'working' };
-    set({ builder: mine });
-    try {
-      const { ref } = await bridge.call('sessions.create', {
-        projectPath,
-        workId,
-        provider: input.provider,
-        label: 'Agent builder',
-        task: `${PARLEY_AGENT_BUILDER_TASK}\n\n${PARLEY_AGENT_BUILDER_MODES[input.mode]}\n\nHuman's description:\n${input.words}`,
-        parent: null,
-      });
-      if (get().builder !== mine) return;
-      set({ builder: { ...mine, ref } });
-      watchBuilder(bridge, ref);
-    } catch (err: unknown) {
-      if (get().builder !== mine) return;
-      set({ builder: { ...mine, status: 'failed', error: hostSentence(err, S.parleyAgents.agentStart.startFailed) } });
-    }
-  },
-  cancelBuilder: async (bridge) => {
-    const builder = get().builder;
-    if (builder === null || builder.ref === null || builder.status !== 'working') return;
-    const { ref } = builder;
-    // Наблюдение снимается первым: иначе закрытие сессии с предложением приняло бы агента.
-    builderWatch?.abort();
-    setBuilder(ref, { status: 'closing' });
-    if (!await closeSession(bridge, ref)) {
-      setBuilder(ref, { status: 'working' });
-      watchBuilder(bridge, ref);
-      return;
-    }
-    try {
-      const { proposals } = await bridge.call('agents.proposals', {});
-      for (const proposal of proposals.filter(row => isBy(row, ref))) {
-        await bridge.call('agents.dismissProposal', { id: proposal.id });
-        get().removeProposal(proposal.id);
-      }
-    } catch (err: unknown) {
-      toast(hostSentence(err, S.parleyAgents.proposals.dismissFailed));
-    }
-    await dropWhenClosed(ref);
-  },
-  closeBuilder: async (bridge) => {
-    const builder = get().builder;
-    if (builder === null || builder.status !== 'failed') return;
-    const { ref } = builder;
-    if (ref === null || sessionOf(ref)?.lifecycle === 'closed') { set({ builder: null }); return; }
-    setBuilder(ref, { status: 'closing' });
-    if (!await closeSession(bridge, ref)) { setBuilder(ref, { status: 'failed' }); return; }
-    await dropWhenClosed(ref);
-  },
-  clearBuilder: () => {
-    builderWatch?.abort();
-    builderWatch = null;
-    set({ builder: null });
-  },
   load: async (bridge) => {
     const id = ++lastRequest;
     // Прежний список остаётся на экране, пока читается новый: «loading» только у первого чтения.
@@ -266,182 +166,10 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
 
 /** Сброс к пустому состоянию; запросы в полёте после него отбрасываются. */
 export function resetParleyAgents(): void {
-  useParleyAgentsStore.getState().clearBuilder();
   useParleyAgentsStore.getState().clearActivity();
   lastRequest += 1;
   lastRunsRequest += 1;
   lastSchedulesRequest += 1;
   lastProposalsRequest += 1;
   useParleyAgentsStore.setState({ status: 'idle', dir: null, agents: [], invalid: [], modesReady: ['reads'], proposals: [], runs: [], runsFailed: false, schedules: [], budget: null, schedulesFailed: false });
-}
-
-/** Ключ сессии, которую сайдбар прячет, пока она пишет агента; `null` — прятать некого. */
-export function builderHiddenKey(state: ParleyAgentsState): string | null {
-  return state.builder?.terminal === true && state.builder.ref !== null ? refKey(state.builder.ref) : null;
-}
-
-/** Предложение именно этой сессии. */
-export function isBy(proposal: AgentProposalView, ref: SessionRef): boolean {
-  return proposal.by?.workId === ref.workId && proposal.by.sessionId === ref.sessionId;
-}
-
-/** Сессия из снимка работ; `undefined` — её там нет. */
-export function sessionIn(entries: WindowWorkEntry[], ref: SessionRef): WorkSession | undefined {
-  const entry = entries.find(row => row.projectPath === ref.projectPath && row.map.work.id === ref.workId);
-  return entry?.map.sessions.find(session => session.id === ref.sessionId);
-}
-
-const sessionOf = (ref: SessionRef): WorkSession | undefined => sessionIn(useWorksStore.getState().entries, ref);
-
-/** Меняет состояние только своей сессии: пока шёл запрос, его могли сбросить или начать заново. */
-function setBuilder(ref: SessionRef, patch: Partial<BuilderState>): void {
-  const { builder } = useParleyAgentsStore.getState();
-  if (builder?.ref === ref) useParleyAgentsStore.setState({ builder: { ...builder, ...patch } });
-}
-
-async function closeSession(bridge: AgentsBridge, ref: SessionRef): Promise<boolean> {
-  try {
-    await bridge.call('sessions.close', { ref });
-    return true;
-  } catch (err: unknown) {
-    toast(hostSentence(err, S.parleyAgents.agentStart.closeFailed));
-    return false;
-  }
-}
-
-/** Снимок работ приходит позже ответа хоста: состояние снимаем с ним, иначе строка сессии мигнула бы в сайдбаре. */
-async function dropWhenClosed(ref: SessionRef): Promise<void> {
-  const closed = (): boolean => (sessionOf(ref)?.lifecycle ?? 'closed') === 'closed';
-  if (!closed()) {
-    await new Promise<void>(resolve => {
-      const done = (): void => { off(); clearTimeout(timer); resolve(); };
-      const off = useWorksStore.subscribe(() => { if (closed()) done(); });
-      const timer = setTimeout(done, SNAPSHOT_WAIT_MS);
-    });
-  }
-  if (useParleyAgentsStore.getState().builder?.ref === ref) useParleyAgentsStore.setState({ builder: null });
-}
-
-function watchBuilder(bridge: AgentsBridge, ref: SessionRef): void {
-  builderWatch?.abort();
-  const watch = new AbortController();
-  builderWatch = watch;
-  void waitForBuilderProposal(bridge, ref, watch.signal).then(proposal => {
-    if (watch.signal.aborted) return;
-    if (proposal === null) setBuilder(ref, { status: 'failed' });
-    else void acceptBuilderProposal(bridge, ref, proposal);
-  });
-}
-
-/** Зовётся только из `watchBuilder`, а тот разрешается один раз: двойного принятия нет. */
-async function acceptBuilderProposal(bridge: AgentsBridge, ref: SessionRef, proposal: AgentProposalView): Promise<void> {
-  const { builder, removeProposal, load } = useParleyAgentsStore.getState();
-  if (builder?.ref !== ref) return;
-  setBuilder(ref, { status: 'creating' });
-  const provider = providerForMode(useProvidersStore.getState().providers, builder.mode, undefined, useUiStore.getState().ui.lastProvider);
-  const failed = errorText('failed', S.errors.actions.saveAgent);
-  try {
-    const answer = await bridge.call('agents.acceptProposal', {
-      id: proposal.id,
-      edit: { mode: builder.mode, ...(provider === undefined ? {} : { provider }) },
-    });
-    if (answer.status === 'exists') { setBuilder(ref, { status: 'failed', error: failed }); return; }
-  } catch (err: unknown) {
-    console.warn('[parley] agents.acceptProposal', err);
-    setBuilder(ref, { status: 'failed', error: hostSentence(err, failed) });
-    return;
-  }
-  removeProposal(proposal.id);
-  const closed = await closeSession(bridge, ref);
-  await load(bridge);
-  toast(S.parleyAgents.agentStart.created(proposal.name));
-  if (closed) await dropWhenClosed(ref);
-  else if (useParleyAgentsStore.getState().builder?.ref === ref) useParleyAgentsStore.setState({ builder: null });
-}
-
-const BUILDER_POLL_MS = 10_000;
-/** Отчёт после предложения ждём не дольше: дальше принимаем без него. */
-const REPORT_GRACE_MS = 30_000;
-/** Сколько ждать снимок с закрытой сессией. */
-const SNAPSHOT_WAIT_MS = 5_000;
-
-/**
- * Готовое предложение этой сессии или `null` — она агента не написала. Готово: предложение есть и отчёт `done` (или
- * отчёта нет 30 с, или процесса больше нет). Неудача: `failed`, либо `done`, выход или закрытие без предложения.
- * Предела по времени нет: сессия видна, и вопрос к человеку не должен кончаться отказом.
- */
-export function waitForBuilderProposal(bridge: AgentsBridge, ref: SessionRef, signal: AbortSignal): Promise<AgentProposalView | null> {
-  if (signal.aborted) return Promise.resolve(null);
-  const key = refKey(ref);
-
-  return new Promise(resolve => {
-    let finished = false;
-    let listed = false;
-    let proposal: AgentProposalView | null = null;
-    let grace: ReturnType<typeof setTimeout> | null = null;
-    let reading = false;
-    let queued = false;
-
-    const sessionState = (): 'running' | 'done' | 'over' | 'failed' => {
-      const session = sessionOf(ref);
-      // Только что созданной сессии в снимке может ещё не быть; пропавшая из него — кончена.
-      if (session === undefined) return listed ? 'over' : 'running';
-      listed = true;
-      if (session.result === 'failed') return 'failed';
-      if (session.result === 'done') return 'done';
-      return session.lifecycle === 'closed' || session.lifecycle === 'sleeping' ? 'over' : 'running';
-    };
-
-    const finish = (result: AgentProposalView | null): void => {
-      if (finished) return;
-      finished = true;
-      clearInterval(poll);
-      if (grace !== null) clearTimeout(grace);
-      offActivity();
-      offWorks();
-      signal.removeEventListener('abort', abort);
-      resolve(result);
-    };
-    const abort = (): void => finish(null);
-
-    /** `force` — не ждать прежнее чтение, даже если оно застряло. */
-    const refresh = async (force = false): Promise<void> => {
-      if (finished) return;
-      const before = sessionState();
-      if (before === 'failed') { finish(null); return; }
-      if (reading && !force) { queued = true; return; }
-      reading = true;
-      queued = false;
-      try {
-        const { proposals } = await bridge.call('agents.proposals', {});
-        if (finished) return;
-        proposal = proposals.find(row => isBy(row, ref)) ?? null;
-        const now = sessionState();
-        if (now === 'failed') finish(null);
-        else if (proposal !== null) {
-          if (now === 'running') grace ??= setTimeout(() => finish(proposal), REPORT_GRACE_MS);
-          else finish(proposal);
-        } else if (before !== 'running') finish(null);
-      } catch {
-        // Следующая активность или таймер повторит чтение.
-      } finally {
-        reading = false;
-        if (queued && !finished) void refresh();
-      }
-    };
-
-    const poll = setInterval(() => { void refresh(true); }, BUILDER_POLL_MS);
-    const offActivity = bridge.on('activity.changed', event => {
-      if (refKey(event.ref) === key) void refresh();
-    });
-    let last = sessionState();
-    const offWorks = useWorksStore.subscribe(() => {
-      const next = sessionState();
-      if (next === last) return;
-      last = next;
-      void refresh(true);
-    });
-    signal.addEventListener('abort', abort, { once: true });
-    void refresh();
-  });
 }

@@ -24,6 +24,8 @@
     "./session-state": "./dist/work/session-state.js",
     "./plan-state": "./dist/work/plan-state.js",
     "./board-card": "./dist/work/board-card.js",
+    "./task-move": "./dist/work/task-move.js",
+    "./task-metrics": "./dist/work/task-metrics.js",
     "./role-choice": "./dist/work/role-choice.js",
     "./launch-rows": "./dist/recipes/launch-rows.js",
     "./stuck": "./dist/work/stuck.js",

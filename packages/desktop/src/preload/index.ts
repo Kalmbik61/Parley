@@ -1,5 +1,5 @@
 import type { IpcRenderer } from 'electron';
-import type { WorksSyncSurfaceBatch, WorksSyncSurfaceStatus } from '@parley/protocol';
+import type { TaskAttachment, WorksSyncSurfaceBatch, WorksSyncSurfaceStatus } from '@parley/protocol';
 import type { WorksSyncBridge } from '../shared/bridge.js';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { EventMessage, EventName, MethodName, NotificationName } from '@parley/protocol';
@@ -364,6 +364,7 @@ const bridge = {
     },
     chooseFolder: () => ipcRenderer.invoke('app:choose-folder') as Promise<string | null>,
     chooseFiles: () => ipcRenderer.invoke('app:choose-files') as Promise<string[]>,
+    fileFacts: (paths: string[]) => ipcRenderer.invoke('app:file-facts', paths) as Promise<(TaskAttachment | null)[]>,
     version: () => ipcRenderer.invoke('app:version') as Promise<string | null>,
     checkForUpdates: () => ipcRenderer.invoke('app:check-for-updates') as Promise<UpdateCheckResult>,
     aboutInfo: () => ipcRenderer.invoke('app:about-info') as Promise<AboutInfo>,

@@ -18,6 +18,15 @@ function ownedHistory(session: WorkSession): StoredPreviousConversation[] {
   });
 }
 
+/** Разговоры сессии от первого к нынешнему: чей лог и с какого по какой момент. */
+export function sessionConversations(session: WorkSession): { log: WorkSession; from: string | null; to: string | null }[] {
+  const history = ownedHistory(session);
+  return [
+    ...history.map((entry, index) => ({ log: { ...session, ...entry } as WorkSession, from: history[index - 1]?.endedAt ?? null, to: entry.endedAt })),
+    { log: session, from: history.at(-1)?.endedAt ?? null, to: null },
+  ];
+}
+
 function describe(entry: StoredPreviousConversation): PreviousConversationBinding {
   const binding: PreviousConversationBinding & { boundary?: StoredPreviousConversation['boundary'] } = {
     ...entry,

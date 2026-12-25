@@ -100,6 +100,8 @@ export const taskTransitionCheck = z.strictObject({
   suggestions: count.nullable(),
   /** Файлы, которые изменит переход. */
   files: z.array(projectPath),
+  /** Только возврат, у `ready`: куда `run` положит прежний текст этих файлов. Копии живут до следующего удачного возврата проекта. */
+  copies: z.array(z.strictObject({ path: projectPath, saved: z.string().max(4096) })).optional(),
   notices: z.array(taskTransitionNotice), problems: z.array(taskTransitionProblem), blockers: z.array(taskTransitionBlocker),
   /** `null` — сверяются сами «Входящие». */
   inbox,

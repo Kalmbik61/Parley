@@ -111,7 +111,7 @@ test.describe('Диспетчер доски, этап 1, окно 800×500 (с�
   async function openBoard(window: Page, workId: string): Promise<Locator> {
     const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
     await expect(workCard).toHaveCount(1, { timeout: 20_000 });
-    await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Board', exact: true }).click();
+    await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
     const card = window.locator('[data-board-card]').filter({ hasText: CARD_TITLE });
     await expect(card).toBeVisible({ timeout: 20_000 });
     return card;
@@ -296,7 +296,7 @@ test.describe('Диспетчер доски, этап 1, окно 800×500 (с�
     await window.getByText(room.title).first().click();
     await expect(window.getByText(/^Started from board card b-\d+ with recipe /)).toBeVisible({ timeout: 20_000 });
     await expect(window.getByRole('button', { name: recipeName, exact: true })).toHaveAttribute('title', `Recipe: ${recipeName} · started from a board card`);
-    await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Board', exact: true }).click();
+    await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
     const runningCard = window.locator('section[aria-label="In progress"] [data-board-card]');
     await expect(runningCard).toBeVisible();
     await runningCard.scrollIntoViewIfNeeded();

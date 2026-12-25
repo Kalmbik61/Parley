@@ -119,7 +119,7 @@ export async function claimCardDraft(
     try {
       const version = useBoardStore.getState().slots.get(link.projectPath)?.snapshot?.version;
       if (version === undefined) throw new Error('board snapshot is missing');
-      const taken = await bridge.call('backlog.take', { projectPath: link.projectPath, id: link.id, version, target });
+      const taken = await bridge.call('backlog.take', { projectPath: link.projectPath, id: link.id, version, target, commandId: crypto.randomUUID() });
       useBoardStore.getState().apply(taken);
     } catch {
       failed = true;

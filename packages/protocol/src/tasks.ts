@@ -4,7 +4,7 @@
  * В `METHODS` каждый попадает вместе с обработчиком: `hello` объявляет все имена оттуда.
  */
 import { z } from 'zod';
-import type { Task, TaskCloseKind, TaskColumnLimits, TaskEventKind, TaskMoveRequirement, TaskMoveSummary, TaskPriority, TaskStoreErrorCode, TaskView } from '@parley/core';
+import type { CycleFinishResult, CyclePreview, CycleReportResult, CycleResult, Task, TaskCloseKind, TaskColumnLimits, TaskEventKind, TaskMoveRequirement, TaskMoveSummary, TaskPriority, TaskStoreErrorCode, TaskView } from '@parley/core';
 import { backlogState } from './backlog.js';
 
 /**
@@ -63,7 +63,29 @@ export const taskCard = z.strictObject({
     owner: z.strictObject({ runId: id, ref: text.nullable(), exclusive: z.boolean() }).nullable(),
     submitted: z.boolean(), unaccepted: z.boolean(), analysis: z.literal(false),
   }),
+  /** Метки карточки в порядке имён; сами метки — `tasks.labels`. */
+  labelIds: z.array(id),
+  /** Подзадачи: сделано и всего; у карточки без них `total: 0`. */
+  items: z.strictObject({ done: seq, total: seq }),
+  /** Номера ещё не закрытых задач, которые держат эту. Перенос этим не запрещён. */
+  blockedBy: z.array(number),
 });
+const linkKind = z.enum(['blocks', 'blocked-by', 'related']);
+const documentKind = z.enum(['project', 'attachment']);
+const itemText = z.string().min(1).max(4096).refine(value => value.trim() !== '' && !/[\r\n\0]/.test(value));
+/** Открытая карточка сверх полей списка. */
+export const taskDetailsResult = z.strictObject({
+  projectId: id, seq,
+  items: z.array(z.strictObject({ id, text: z.string().max(4096), done: z.boolean() })),
+  /** Глазами этой карточки: `blocks` — она держит ту. */
+  links: z.array(z.strictObject({ taskId: id, number, title: text, column: backlogState, kind: linkKind })),
+  /** `path` у `project` — внутри проекта, у `attachment` — полный. `missing` — файла на месте нет. */
+  documents: z.array(z.strictObject({ id, kind: documentKind, path: text, label: z.string().max(256).nullable(), missing: z.boolean() })),
+});
+const labelName = z.string().min(1).max(64).refine(value => value.trim() !== '' && !/[\r\n\0]/.test(value));
+const labelColor = z.enum(['clay', 'olive', 'slate', 'plum', 'ochre', 'teal']);
+export const taskLabel = z.strictObject({ id, name: z.string().max(256), color: z.string().max(16), version });
+export const taskLabelsResult = z.strictObject({ projectId: id, seq, labels: z.array(taskLabel) });
 /** Версия порядка каждой колонки. */
 export const taskOrderVersions = z.strictObject({ backlog: seq, 'in-progress': seq, review: seq, done: seq });
 export const taskEvent = z.strictObject({
@@ -104,9 +126,49 @@ export const taskViewsResult = z.strictObject({ projectId: id, seq, views: z.arr
 export const tasksChanged = z.strictObject({ projectId: id, seq });
 
 const dueDate = z.iso.date();
+export const taskCycle = z.strictObject({
+  id, projectId: id, name: z.string().max(256), purpose: z.string().max(4096), goalId: id.nullable(), startDate: dueDate, endDate: dueDate,
+  state: z.enum(['planned', 'active', 'closed']), startedAt: iso.nullable(), finishedAt: iso.nullable(),
+  startedSeq: seq.nullable(), finishedSeq: seq.nullable(), version, createdAt: iso, updatedAt: iso,
+});
+export const taskCycleResult = z.strictObject({ projectId: id, seq, cycle: taskCycle });
+/** `next` — следующий цикл после завершения: запланированный или уже идущий. */
+export const taskCycleFinishResult = z.strictObject({ projectId: id, seq, cycle: taskCycle, next: taskCycle.nullable() });
+export const taskCyclePreviewResult = z.strictObject({
+  projectId: id, seq, cycle: taskCycle,
+  /** `owner` — кто над задачей работает: завершение цикла его не остановит. */
+  tasks: z.array(z.strictObject({ taskId: id, number, title: text, column: backlogState, version, owner: taskCard.shape.execution.shape.owner })),
+  planned: z.array(taskCycle),
+});
+const cyclePoint = { scope: seq, done: seq };
+export const taskCycleReportResult = z.strictObject({
+  projectId: id, seq, cycle: taskCycle,
+  /** У завершённого цикла — снимок, который больше не меняется. */
+  report: z.strictObject({
+    at: iso, startDate: dueDate, endDate: dueDate, timeZone: z.string().max(128),
+    totals: z.strictObject({
+      total: seq, done: seq, closed: z.strictObject({ accepted: seq, unaccepted: seq, manual: seq, analysis: seq }), moved: seq, noCycle: seq, added: seq, left: seq,
+    }),
+    /** Утро каждого дня; `end` — момент `at`. */
+    days: z.array(z.strictObject({ day: dueDate, ...cyclePoint })), end: z.strictObject(cyclePoint),
+    /** `false` — в журнале пропуск: итоги верны, дневная история неполная. */
+    complete: z.boolean(),
+    tasks: z.array(z.strictObject({
+      taskId: id, number: z.string().max(512), title: text, column: backlogState, closedKind: taskCloseKind.nullable(), enteredAt: iso.nullable(), added: z.boolean(),
+      outcome: z.enum(['member', 'done', 'moved', 'no-cycle', 'left']), targetCycleId: id.nullable(), leftAt: dueDate.nullable(),
+    })),
+  }),
+});
+
+const cycleName = z.string().min(1).max(256).refine(value => value.trim() !== '' && !/[\r\n\0]/.test(value));
+const cycleFields = z.strictObject({
+  name: cycleName, purpose: z.string().max(4096).refine(value => !value.includes('\0')).optional(), goalId: id.nullable().optional(), startDate: dueDate, endDate: dueDate,
+}).refine(value => value.endDate >= value.startDate);
 const sortable = {
   section: title.nullable().optional(), priority: taskPriority.optional(),
   dueDate: dueDate.nullable().optional(), workId: workId.nullable().optional(),
+  /** Цель и цикл своего проекта; завершённый цикл новых задач не принимает. */
+  goalId: id.nullable().optional(), cycleId: id.nullable().optional(),
 };
 const editable = { description: description.optional(), ...sortable };
 const command = { projectId: id, commandId: id };
@@ -136,6 +198,26 @@ export const taskMethodSchemas = {
     ...change, patch: z.strictObject({ title: title.optional(), ...editable }).refine(value => Object.keys(value).length !== 0),
   }),
   'tasks.remove': z.strictObject(change),
+  'tasks.details': z.strictObject({ projectId: id, taskId: id }),
+  'tasks.item.add': z.strictObject({ ...change, text: itemText }),
+  'tasks.item.update': z.strictObject({ ...change, itemId: id, text: itemText.optional(), done: z.boolean().optional() })
+    .refine(value => value.text !== undefined || value.done !== undefined),
+  /** Пункт встаёт сразу после `afterItemId`; null — в начало. */
+  'tasks.item.move': z.strictObject({ ...change, itemId: id, afterItemId: id.nullable() }).refine(value => value.itemId !== value.afterItemId),
+  'tasks.item.remove': z.strictObject({ ...change, itemId: id }),
+  'tasks.link.add': z.strictObject({ ...change, otherTaskId: id, kind: linkKind }).refine(value => value.otherTaskId !== value.taskId),
+  'tasks.link.remove': z.strictObject({ ...change, otherTaskId: id, kind: linkKind }).refine(value => value.otherTaskId !== value.taskId),
+  /** `path` — полный путь выбранного файла. `project` обязан лежать внутри проекта, `attachment` копируется к задаче. */
+  'tasks.document.add': z.strictObject({ ...change, kind: documentKind, path: projectPath.refine(value => !value.includes('\0')), label: z.string().max(256).optional() }),
+  'tasks.document.move': z.strictObject({ ...change, documentId: id, afterDocumentId: id.nullable() }).refine(value => value.documentId !== value.afterDocumentId),
+  'tasks.document.remove': z.strictObject({ ...change, documentId: id }),
+  'tasks.labels': z.strictObject({ projectId: id }),
+  'tasks.label.create': z.strictObject({ ...command, name: labelName, color: labelColor }),
+  'tasks.label.update': z.strictObject({ ...command, labelId: id, version, name: labelName.optional(), color: labelColor.optional() })
+    .refine(value => value.name !== undefined || value.color !== undefined),
+  'tasks.label.remove': z.strictObject({ ...command, labelId: id, version }),
+  /** Набор меток карточки целиком. */
+  'tasks.labels.set': z.strictObject({ ...change, labelIds: z.array(id).max(64) }),
   'tasks.transfer': z.strictObject({ ...change, toProjectId: id }).refine(value => value.toProjectId !== value.projectId),
   /**
    * Соседи задают место в колонке `toColumn`: `previousTaskId` — выше, `nextTaskId` — ниже;
@@ -182,6 +264,22 @@ export const taskMethodSchemas = {
   'tasks.view.remove': z.strictObject({ ...command, viewId: id, version }),
   /** `previous` — лимит, который показан человеку: его успели сменить — `task-conflict`. */
   'tasks.column.limit': z.strictObject({ ...command, column: backlogState, limit: taskColumnLimit, previous: taskColumnLimit }),
+  /** Ранний старт сдвигает начало на сегодня. Конец уже прошёл — `task-invalid`, другой цикл идёт — `task-conflict`. */
+  'tasks.cycle.start': z.strictObject({ ...command, cycleId: id, version }),
+  /** Всё, что человек видит перед завершением идущего цикла. */
+  'tasks.cycle.preview': z.strictObject({ projectId: id, cycleId: id }),
+  /**
+   * `tasks` — весь состав из предпросмотра; `to` — судьба каждой открытой задачи, у закрытых его нет. Состав с тех пор
+   * изменился — `task-conflict`, ничего не записано. `next` можно создать здесь же, `startNext` его сразу запускает.
+   */
+  'tasks.cycle.finish': z.strictObject({
+    ...command, cycleId: id, version,
+    tasks: z.array(z.strictObject({ taskId: id, version, to: z.enum(['next', 'none']).optional() })).max(10_000)
+      .refine(value => new Set(value.map(task => task.taskId)).size === value.length),
+    next: z.union([z.strictObject({ cycleId: id, version }), z.strictObject({ create: cycleFields })]).nullable(), startNext: z.boolean(),
+  }).refine(value => value.next !== null || (!value.startNext && value.tasks.every(task => task.to !== 'next'))),
+  /** Страница цикла: идущий считается сейчас, завершённый — из снимка. */
+  'tasks.cycle.report': z.strictObject({ projectId: id, cycleId: id }),
 };
 export type TaskMethodName = keyof typeof taskMethodSchemas;
 export type TaskMethodParams<M extends TaskMethodName> = z.infer<(typeof taskMethodSchemas)[M]>;
@@ -194,6 +292,21 @@ export interface TaskMethodResults {
   'tasks.create': z.infer<typeof taskGetResult>;
   'tasks.update': z.infer<typeof taskGetResult>;
   'tasks.remove': z.infer<typeof taskRemoveResult>;
+  'tasks.details': z.infer<typeof taskDetailsResult>;
+  'tasks.item.add': z.infer<typeof taskGetResult>;
+  'tasks.item.update': z.infer<typeof taskGetResult>;
+  'tasks.item.move': z.infer<typeof taskGetResult>;
+  'tasks.item.remove': z.infer<typeof taskGetResult>;
+  'tasks.link.add': z.infer<typeof taskGetResult>;
+  'tasks.link.remove': z.infer<typeof taskGetResult>;
+  'tasks.document.add': z.infer<typeof taskGetResult>;
+  'tasks.document.move': z.infer<typeof taskGetResult>;
+  'tasks.document.remove': z.infer<typeof taskGetResult>;
+  'tasks.labels': z.infer<typeof taskLabelsResult>;
+  'tasks.label.create': z.infer<typeof taskLabelsResult>;
+  'tasks.label.update': z.infer<typeof taskLabelsResult>;
+  'tasks.label.remove': z.infer<typeof taskLabelsResult>;
+  'tasks.labels.set': z.infer<typeof taskGetResult>;
   'tasks.move': z.infer<typeof taskGetResult>;
   'tasks.undoMove': z.infer<typeof taskGetResult>;
   'tasks.bulk': z.infer<typeof taskBulkResult>;
@@ -203,6 +316,10 @@ export interface TaskMethodResults {
   'tasks.view.update': z.infer<typeof taskViewsResult>;
   'tasks.view.remove': z.infer<typeof taskViewsResult>;
   'tasks.column.limit': z.infer<typeof taskViewsResult>;
+  'tasks.cycle.start': z.infer<typeof taskCycleResult>;
+  'tasks.cycle.preview': z.infer<typeof taskCyclePreviewResult>;
+  'tasks.cycle.finish': z.infer<typeof taskCycleFinishResult>;
+  'tasks.cycle.report': z.infer<typeof taskCycleReportResult>;
   /** Задача в целевом проекте. */
   'tasks.transfer': z.infer<typeof taskGetResult>;
 }
@@ -214,11 +331,15 @@ export const taskTypesMatchCore: [
   Equal<z.infer<typeof taskPriority>, TaskPriority>,
   Equal<z.infer<typeof taskCloseKind>, TaskCloseKind>,
   Equal<z.infer<typeof taskEventKind>, TaskEventKind>,
-  Equal<Exclude<keyof z.infer<typeof taskCard>, 'submittedAt' | 'execution'>, keyof Task>,
+  Equal<Exclude<keyof z.infer<typeof taskCard>, 'submittedAt' | 'execution' | 'labelIds' | 'items' | 'blockedBy'>, keyof Task>,
   Equal<Exclude<TaskErrorCode, 'task-cursor-stale'>, TaskStoreErrorCode>,
   Equal<z.infer<typeof taskMoveRequirement>, TaskMoveRequirement>,
   Equal<z.infer<typeof taskCard>['execution'], TaskMoveSummary>,
   Equal<z.infer<typeof taskView>, TaskView>,
   Equal<z.infer<typeof taskColumnLimits>, TaskColumnLimits>,
-] = [true, true, true, true, true, true, true, true, true];
+  Equal<z.infer<typeof taskCycleResult>, CycleResult>,
+  Equal<z.infer<typeof taskCycleFinishResult>, CycleFinishResult>,
+  Equal<z.infer<typeof taskCyclePreviewResult>, CyclePreview>,
+  Equal<z.infer<typeof taskCycleReportResult>, CycleReportResult>,
+] = [true, true, true, true, true, true, true, true, true, true, true, true, true];
 export const taskCardMatchesCore = (card: z.infer<typeof taskCard>): Task => card;

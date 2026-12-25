@@ -1,0 +1,67 @@
+/** Фильтр и порядок задач доски и таблицы (этап 6, 6.5а). Чистые функции. */
+import type { TaskPriority } from '@parley/core';
+import type { FlowTask } from './task-model.js';
+
+export interface FlowFilters {
+  priorities: readonly TaskPriority[];
+  /** `null` — любой; `nobody`, `agent:<stem>` или `owner:<taken>`. */
+  who: string | null;
+  query: string;
+}
+
+export const NO_FILTERS: FlowFilters = { priorities: [], who: null, query: '' };
+
+export type FlowSort = 'manual' | 'priority' | 'due';
+
+/** Что показывает карточка сверх номера и названия. */
+export interface CardFields { priority: boolean; due: boolean; agent: boolean; result: boolean }
+
+export type FlowLayout = 'board' | 'table';
+
+/** Полосы доски поперёк колонок. */
+export type FlowRows = 'none' | 'priority';
+
+export interface FlowDisplay { layout: FlowLayout; rows: FlowRows; sort: FlowSort; fields: CardFields }
+
+export const DEFAULT_DISPLAY: FlowDisplay = { layout: 'board', rows: 'none', sort: 'manual', fields: { priority: true, due: true, agent: true, result: true } };
+
+export const PRIORITIES: readonly TaskPriority[] = ['urgent', 'high', 'medium', 'low', 'none'];
+
+/** Кто делает задачу: агент её запуска и сессия или комната-владелец. */
+export interface TaskWho { agent?: string | undefined; owner?: string | undefined }
+
+export const hasFilters = (filters: FlowFilters): boolean =>
+  filters.priorities.length > 0 || filters.who !== null || filters.query.trim() !== '';
+
+export function filterTasks(tasks: readonly FlowTask[], filters: FlowFilters, whoOf: (task: FlowTask) => TaskWho): FlowTask[] {
+  const query = filters.query.trim().toLowerCase();
+  return tasks.filter(task => {
+    if (filters.priorities.length > 0 && !filters.priorities.includes(task.priority)) return false;
+    if (query !== '' && !`${task.number} ${task.title}`.toLowerCase().includes(query)) return false;
+    if (filters.who === null) return true;
+    const who = whoOf(task);
+    if (filters.who === 'nobody') return who.agent === undefined && who.owner === undefined;
+    return filters.who === `agent:${who.agent}` || filters.who === `owner:${who.owner}`;
+  });
+}
+
+const rank = (task: FlowTask): number => PRIORITIES.indexOf(task.priority);
+
+/** Порядок внутри колонки; при равенстве остаётся ручной. */
+export function sortColumn(column: readonly FlowTask[], sort: FlowSort): readonly FlowTask[] {
+  if (sort === 'manual') return column;
+  return [...column].sort((a, b) => (sort === 'priority' ? rank(a) - rank(b) : (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999')));
+}
+
+/**
+ * Соседи для `tasks.move`, когда часть колонки скрыта фильтром: задачу ставят перед видимой `before` (или в конец),
+ * а соседи берутся из полного порядка — скрытые карточки не перескакивают.
+ */
+export function moveNeighbours(full: readonly FlowTask[], movedId: string, before: string | null): { previousTaskId?: string; nextTaskId?: string } {
+  const column = full.filter(task => task.id !== movedId);
+  const at = before === null ? column.length : column.findIndex(task => task.id === before);
+  const index = at < 0 ? column.length : at;
+  const previous = column[index - 1]?.id;
+  const next = column[index]?.id;
+  return { ...(previous === undefined ? {} : { previousTaskId: previous }), ...(next === undefined ? {} : { nextTaskId: next }) };
+}

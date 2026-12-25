@@ -1,12 +1,17 @@
 /** Методы задач в базе (спецификация 2026-12-25, §8). Автора, поколение и право записи решает хост, а не запрос. */
+import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {
-  SharedStateError, TASK_HUMAN, TaskStoreError, createTask, createTaskView, isTaskCommandDone, openTaskProject, readSubmittedAt, readTask, readTaskEvents, readTaskList, readTaskMoveStates, readTaskProject, readTaskViews,
-  readTransaction, removeTask, removeTaskView, setColumnLimit, transferTask, updateTask, updateTaskView, updateTasks, withAttachments, workDb,
+  SharedStateError, TASK_HUMAN, TaskStoreError,
+  addTaskDocument, addTaskItem, addTaskLink, createLabel, createTask, createTaskView, finishCycle, isTaskCommandDone, moveTaskDocument, moveTaskItem, noExtras,
+  previewCycleFinish, readCycleReport, startCycle,
+  openTaskProject, readLabels, readSubmittedAt, readTask, readTaskDetails, readTaskEvents, readTaskExtras, readTaskList, readTaskMoveStates, readTaskProject,
+  readTaskViews, readTransaction, removeLabel, removeTask, removeTaskDocument, removeTaskItem, removeTaskLink, removeTaskView, setColumnLimit, setTaskLabels,
+  transferTask, updateLabel, updateTask, updateTaskItem, updateTaskView, updateTasks, withAttachments, workDb,
 } from '@parley/core';
 import type { NewTaskParts, TaskBulkResult, TaskCommand, TaskMoveSummary, TaskResult } from '@parley/core';
 import type { ErrorCode, TaskErrorCode, TaskMethodName, TaskMethodParams, TaskMethodResults } from '@parley/protocol';
-import { withTaskFiles } from '../backlog/task-attachments.js';
+import { withTaskDocument, withTaskFiles } from '../backlog/task-attachments.js';
 import { CARD_READS, writesTasks } from '../backlog/task-access.js';
 import type { TasksService } from '../backlog/tasks-service.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
@@ -42,6 +47,16 @@ function safe(error: unknown): HostError {
   return new HostError('internal', hostText('backlogFailed'), { code: 'backlog-operation-failed' });
 }
 
+/** Пропавший файл и ссылка, ставшая вести наружу проекта, помечаются одинаково: открыть нечего. */
+function missingFile(root: string | null, file: string): boolean {
+  try {
+    const real = realpathSync(root === null ? file : path.join(root, file));
+    return !statSync(real).isFile() || (root !== null && path.relative(realpathSync(root), real).startsWith('..'));
+  } catch {
+    return true;
+  }
+}
+
 /** Начало списка, которое влезает в страницу; хотя бы одна строка. */
 function page<T>(rows: readonly T[]): T[] {
   let bytes = 0;
@@ -62,6 +77,7 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
   const card = ({ projectId, seq, task }: TaskResult): TaskMethodResults['tasks.get'] =>
     ({ projectId, seq, task: {
       ...task, submittedAt: readSubmittedAt(workDb(), projectId, task.id).get(task.id) ?? null, execution: readTaskMoveStates(workDb(), projectId).get(task.id) ?? UNTOUCHED,
+      ...(readTaskExtras(workDb(), projectId).get(task.id) ?? noExtras()),
     } });
   const bulk = ({ projectId, seq, tasks }: TaskBulkResult): TaskMethodResults['tasks.bulk'] =>
     ({ projectId, seq, tasks: tasks.map(({ id, version }) => ({ id, version })) });
@@ -83,8 +99,9 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
         const { tasks, orderVersions } = readTaskList(workDb(), id);
         const submitted = readSubmittedAt(workDb(), id);
         const states = readTaskMoveStates(workDb(), id);
+        const extras = readTaskExtras(workDb(), id);
         const rows = page(tasks.slice(offset, offset + PAGE_ROWS)
-          .map((task) => ({ ...task, submittedAt: submitted.get(task.id) ?? null, execution: states.get(task.id) ?? UNTOUCHED })));
+          .map((task) => ({ ...task, submittedAt: submitted.get(task.id) ?? null, execution: states.get(task.id) ?? UNTOUCHED, ...(extras.get(task.id) ?? noExtras()) })));
         const end = offset + rows.length;
         return { projectId: id, seq, tasks: rows, orderVersions, nextCursor: end < tasks.length ? `${position}${end}` : null };
       });
@@ -135,6 +152,46 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
       const result = await removeTask(workDb(), command({ projectId, commandId }), { taskId, version });
       return { projectId, seq: result.seq };
     },
+    'tasks.details': async ({ projectId, taskId }) => readTransaction(workDb(), () => {
+      const { seq, path: root } = storedProject(projectId);
+      if (!readTask(workDb(), projectId, taskId)) throw new TaskStoreError('task-not-found');
+      const { documents, ...details } = readTaskDetails(workDb(), taskId);
+      return { projectId, seq, ...details,
+        documents: documents.map((document) => ({ ...document, missing: missingFile(document.kind === 'project' ? root : null, document.path) })) };
+    }),
+    'tasks.item.add': async ({ projectId, commandId, taskId, version, text }) =>
+      card(await addTaskItem(workDb(), command({ projectId, commandId }), { taskId, version }, text)),
+    'tasks.item.update': async ({ projectId, commandId, taskId, version, itemId, text, done }) =>
+      card(await updateTaskItem(workDb(), command({ projectId, commandId }), { taskId, version }, itemId, { text, done })),
+    'tasks.item.move': async ({ projectId, commandId, taskId, version, itemId, afterItemId }) =>
+      card(await moveTaskItem(workDb(), command({ projectId, commandId }), { taskId, version }, itemId, afterItemId)),
+    'tasks.item.remove': async ({ projectId, commandId, taskId, version, itemId }) =>
+      card(await removeTaskItem(workDb(), command({ projectId, commandId }), { taskId, version }, itemId)),
+    'tasks.link.add': async ({ projectId, commandId, taskId, version, otherTaskId, kind }) =>
+      card(await addTaskLink(workDb(), command({ projectId, commandId }), { taskId, version }, otherTaskId, kind)),
+    'tasks.link.remove': async ({ projectId, commandId, taskId, version, otherTaskId, kind }) =>
+      card(await removeTaskLink(workDb(), command({ projectId, commandId }), { taskId, version }, otherTaskId, kind)),
+    'tasks.document.add': async ({ projectId, commandId, taskId, version, kind, path: source, label }) => {
+      const by = command({ projectId, commandId });
+      const add = (file: string): Promise<TaskResult> => addTaskDocument(workDb(), by, { taskId, version }, { kind, source: file, label });
+      if (kind === 'project') return card(await add(source));
+      if (!path.isAbsolute(source)) throw new TaskStoreError('task-invalid');
+      return card(await withTaskDocument(workDb(), by, taskId, source, add));
+    },
+    'tasks.document.move': async ({ projectId, commandId, taskId, version, documentId, afterDocumentId }) =>
+      card(await moveTaskDocument(workDb(), command({ projectId, commandId }), { taskId, version }, documentId, afterDocumentId)),
+    'tasks.document.remove': async ({ projectId, commandId, taskId, version, documentId }) =>
+      card(await removeTaskDocument(workDb(), command({ projectId, commandId }), { taskId, version }, documentId)),
+    'tasks.labels': async ({ projectId }) => readTransaction(workDb(), () => {
+      const { seq } = storedProject(projectId);
+      return { projectId, seq, labels: readLabels(workDb(), projectId) };
+    }),
+    'tasks.label.create': async ({ projectId, commandId, name, color }) => createLabel(workDb(), command({ projectId, commandId }), { name, color }),
+    'tasks.label.update': async ({ projectId, commandId, labelId, version, name, color }) =>
+      updateLabel(workDb(), command({ projectId, commandId }), { labelId, version }, { name, color }),
+    'tasks.label.remove': async ({ projectId, commandId, labelId, version }) => removeLabel(workDb(), command({ projectId, commandId }), { labelId, version }),
+    'tasks.labels.set': async ({ projectId, commandId, taskId, version, labelIds }) =>
+      card(await setTaskLabels(workDb(), command({ projectId, commandId }), { taskId, version }, labelIds)),
     'tasks.move': async ({ projectId, commandId, ...move }) => {
       // Переносом занят диспетчер: он останавливает запуск, рассылает письма и ставит правило колонки.
       if (!dispatcher) throw new HostError('internal', hostText('backlogFailed'), { code: 'backlog-operation-failed' });
@@ -169,6 +226,17 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
     'tasks.view.remove': async ({ projectId, commandId, viewId, version }) => removeTaskView(workDb(), command({ projectId, commandId }), { viewId, version }),
     'tasks.column.limit': async ({ projectId, commandId, column, limit, previous }) =>
       setColumnLimit(workDb(), command({ projectId, commandId }), column, { limit, previous }),
+    // Ни диспетчера, ни правил колонок: задачи остаются на своих местах, исполнители работают дальше.
+    'tasks.cycle.start': async ({ projectId, commandId, cycleId, version }) => startCycle(workDb(), command({ projectId, commandId }), { cycleId, version }),
+    'tasks.cycle.preview': async ({ projectId, cycleId }) => readTransaction(workDb(), () => {
+      storedProject(projectId);
+      return previewCycleFinish(workDb(), projectId, cycleId);
+    }),
+    'tasks.cycle.finish': async ({ projectId, commandId, ...finish }) => finishCycle(workDb(), command({ projectId, commandId }), finish),
+    'tasks.cycle.report': async ({ projectId, cycleId }) => readTransaction(workDb(), () => {
+      storedProject(projectId);
+      return readCycleReport(workDb(), projectId, cycleId);
+    }),
     'tasks.transfer': async ({ projectId, commandId, taskId, version, toProjectId }) => card(await transferTask(workDb(), command({ projectId, commandId }),
       { taskId, version }, { projectId: toProjectId, generation: readTaskProject(workDb(), toProjectId).generation })),
   };

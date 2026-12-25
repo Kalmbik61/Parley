@@ -113,7 +113,7 @@ export function SectionMenu({ sectionKey, onOpenBoard }: SectionMenuProps): JSX.
         {sectionKey !== 'pinned' && <DropdownMenuItem onSelect={() => useUiStore.getState().openProjectPanel(sectionKey)}
           data-section-action="capabilities">{S.actions.capabilities}</DropdownMenuItem>}
         {sectionKey !== 'pinned' && onOpenBoard !== undefined && <DropdownMenuItem onSelect={() => onOpenBoard(sectionKey)}
-          data-section-action="board">{S.board.title}</DropdownMenuItem>}
+          data-section-action="board">{S.flow.title}</DropdownMenuItem>}
         {sectionKey !== 'pinned' && <DropdownMenuItem disabled={exists === null}
           onSelect={() => { void openParley(); }} data-section-action="parley-md">
           {exists === false ? S.sidebar.createParleyMd : S.sidebar.openParleyMd}

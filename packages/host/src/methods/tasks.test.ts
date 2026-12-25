@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from
 import type { Server } from 'node:net';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FLOW_TASKS_FEATURE, METHODS, taskBulkResult, taskGetResult, taskHistoryResult, taskListResult, taskViewsResult } from '@parley/protocol';
+import { FLOW_TASKS_FEATURE, METHODS, taskBulkResult, taskCycleFinishResult, taskCyclePreviewResult, taskCycleReportResult, taskCycleResult, taskGetResult, taskHistoryResult, taskListResult, taskViewsResult } from '@parley/protocol';
 import type { TaskMethodResults } from '@parley/protocol';
 import { addBacklogItem, addSession, attachedFiles, closeWorkDb, createWork, moveTask, moveTasks, openTaskProject, prepareTaskImport, readTaskByNumber, sharedProjectPaths, suggestBacklog, takeTask, switchTasksToDb, undoTaskMove, undoTaskMoves, updateMap, withSharedProjectLock, workDb } from '@parley/core';
 import { connectRaw, hello, waitConnected } from '../../test/helpers.js';
@@ -142,6 +142,46 @@ describe('методы', () => {
     const history = await call('tasks.history', { projectId: id, taskId: task.id });
     expect(taskHistoryResult.parse(history).events.map((row) => row.kind)).toEqual(['created', 'updated', 'removed']);
     expect((await call('tasks.history', { projectId: id, after: 1 })).events[0]).toMatchObject({ seq: 2 });
+  });
+
+  it('цель и цикл проходят через создание, правку и набор; завершённый цикл — конфликт', async () => {
+    const { call, send } = await window();
+    const id = await stored();
+    workDb().prepare(`INSERT INTO goals (id, project_id, name, result, start_date, due_date, version, created_at, updated_at)
+      VALUES ('g', ?, 'G', 'R', '2026-12-01', '2026-12-31', 1, '', '')`).run(id);
+    for (const state of ['active', 'closed']) workDb().prepare(`INSERT INTO cycles (id, project_id, name, purpose, start_date, end_date, state, version, created_at, updated_at)
+      VALUES (?, ?, 'C', '', '2026-12-21', '2026-12-27', ?, 1, '', '')`).run(state, id, state);
+    const { task } = await call('tasks.create', { ...command(id), title: 'Card', goalId: 'g', cycleId: 'active' });
+    expect(task).toMatchObject({ goalId: 'g', cycleId: 'active' });
+    const out = await call('tasks.update', { ...command(id), taskId: task.id, version: task.version, patch: { goalId: null, cycleId: null } });
+    expect(out.task).toMatchObject({ goalId: null, cycleId: null, cycleEnteredAt: null });
+    const tasks = [{ taskId: task.id, version: out.task.version }];
+    expect((await send('tasks.bulk', { ...command(id), tasks, patch: { cycleId: 'closed' } })).error).toMatchObject({ code: 'conflict', data: { code: 'task-conflict' } });
+    await call('tasks.bulk', { ...command(id), tasks, patch: { cycleId: 'active' } });
+    expect((await call('tasks.get', { projectId: id, taskId: task.id })).task.cycleId).toBe('active');
+  });
+
+  it('цикл: старт, предпросмотр, завершение и отчёт; одно событие, диспетчер не вызван', async () => {
+    const { call, send, events } = await window();
+    const id = await stored();
+    workDb().prepare(`INSERT INTO cycles (id, project_id, name, purpose, start_date, end_date, state, version, created_at, updated_at)
+      VALUES ('one', ?, 'One', '', '2020-01-01', '2999-01-01', 'planned', 1, '', '')`).run(id);
+    const { task } = await call('tasks.create', { ...command(id), title: 'Card', cycleId: 'one' });
+    const started = taskCycleResult.parse(await call('tasks.cycle.start', { ...command(id), cycleId: 'one', version: 1 }));
+    const preview = taskCyclePreviewResult.parse(await call('tasks.cycle.preview', { projectId: id, cycleId: 'one' }));
+    expect(preview).toMatchObject({ cycle: started.cycle, planned: [], tasks: [{ taskId: task.id, version: 1, column: 'backlog', owner: null }] });
+    const finish = { cycleId: 'one', version: 2, next: null, startNext: false };
+    expect((await send('tasks.cycle.finish', { ...command(id), ...finish, tasks: [] })).error).toMatchObject({ code: 'conflict', data: { code: 'task-conflict', number: 'b-001' } });
+    await call('tasks.subscribe', { projectId: id });
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    cardChanged.mockReset();
+    const done = taskCycleFinishResult.parse(await call('tasks.cycle.finish', { ...command(id), ...finish, tasks: [{ taskId: task.id, version: 1, to: 'none' }] }));
+    await vi.waitFor(() => expect(events).toHaveLength(2));
+    await new Promise((resolve) => { setTimeout(resolve, 600); });
+    expect(events.slice(1)).toEqual([{ event: 'tasks.changed', data: { projectId: id, seq: done.seq } }]);
+    expect(cardChanged).not.toHaveBeenCalled();
+    expect(taskCycleReportResult.parse(await call('tasks.cycle.report', { projectId: id, cycleId: 'one' })))
+      .toMatchObject({ cycle: { state: 'closed' }, report: { totals: { total: 1, noCycle: 1 }, tasks: [{ number: 'b-001', outcome: 'no-cycle' }] } });
   });
 
   it('перенос: карточка отдаёт, из чего считаются последствия; неподтверждённые и устаревшие отклонены, повтор ключа — прежний ответ', async () => {
@@ -299,9 +339,18 @@ it('ни один записывающий метод задач не прохо
     'tasks.view.create': { projectId: id, name: 'Late', settings: { layout: 'board', rows: 'none', sort: 'manual', fields: { priority: true }, filters: { priorities: ['high'], labelIds: [], who: null, query: '' } } },
     'tasks.view.update': { projectId: id, viewId: 'x', version: 1, name: 'Late' }, 'tasks.view.remove': { projectId: id, viewId: 'x', version: 1 },
     'tasks.column.limit': { projectId: id, column: 'done', limit: 1, previous: null },
+    'tasks.cycle.start': { projectId: id, cycleId: 'x', version: 1 },
+    'tasks.cycle.finish': { projectId: id, cycleId: 'x', version: 1, tasks: [], next: null, startNext: false },
+    'tasks.item.add': { ...change, text: 'Late' }, 'tasks.item.update': { ...change, itemId: 'x', done: true },
+    'tasks.item.move': { ...change, itemId: 'x', afterItemId: null }, 'tasks.item.remove': { ...change, itemId: 'x' },
+    'tasks.link.add': { ...change, otherTaskId: 'x', kind: 'blocks' }, 'tasks.link.remove': { ...change, otherTaskId: 'x', kind: 'blocks' },
+    'tasks.document.add': { ...change, kind: 'project', path: '/x' }, 'tasks.document.move': { ...change, documentId: 'x', afterDocumentId: null },
+    'tasks.document.remove': { ...change, documentId: 'x' },
+    'tasks.label.create': { projectId: id, name: 'Late', color: 'teal' }, 'tasks.label.update': { projectId: id, labelId: 'x', version: 1, name: 'Late' },
+    'tasks.label.remove': { projectId: id, labelId: 'x', version: 1 }, 'tasks.labels.set': { ...change, labelIds: [] },
     'tasks.transition.check': { projectPath: project, to: 'files' }, 'tasks.transition.run': { projectId: id, checkId: 'x' },
   };
-  const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.transition.get', 'tasks.views'];
+  const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.transition.get', 'tasks.views', 'tasks.labels', 'tasks.details', 'tasks.cycle.preview', 'tasks.cycle.report'];
   const writers = Object.keys(METHODS).filter((name) => name.startsWith('tasks.') && !name.startsWith('tasks.flow.') && !reads.includes(name));
   // Появился новый пишущий метод — здесь нужен его ввод.
   expect(writers.sort()).toEqual(Object.keys(params).sort());
@@ -446,4 +495,22 @@ describe('прежние методы для проекта в базе', () => 
     // Выбор файла остаётся закрыт.
     expect((await send('backlog.file.set', { projectPath: project, file: 'todos' })).error).toMatchObject({ data: { code: 'backlog-moved' } });
   });
+});
+
+it('документ: вложение копируется один раз на ключ, пропавший файл остаётся в списке с пометкой', async () => {
+  const id = await stored();
+  const { call } = await window();
+  let { task } = await call('tasks.create', { ...command(id), title: 'Card' });
+  const source = path.join(root, 'report.txt');
+  await writeFile(source, 'r');
+  await writeFile(path.join(project, 'spec.md'), 's');
+  const add = { projectId: id, commandId: 'doc-1', taskId: task.id, version: task.version, kind: 'attachment' as const, path: source };
+  task = (await call('tasks.document.add', add)).task;
+  expect((await call('tasks.document.add', add)).task.version).toBe(task.version);
+  task = (await call('tasks.document.add', { ...command(id), taskId: task.id, version: task.version, kind: 'project', path: path.join(project, 'spec.md') })).task;
+  const list = async () => (await call('tasks.details', { projectId: id, taskId: task.id })).documents;
+  expect((await list()).map((item) => [item.kind, item.missing])).toEqual([['attachment', false], ['project', false]]);
+  await rm(path.join(project, 'spec.md'));
+  expect((await list()).map((item) => item.missing)).toEqual([false, true]);
+  expect(await readdir(path.dirname((await list())[0]!.path))).toHaveLength(1);
 });

@@ -16,6 +16,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { AGENT_MODES_READY } from '@parley/core';
 import type { AgentMode, DispatchRow, MemoryPressure, ParleyAgent, ParsedAgent } from '@parley/core';
 import type { Result } from '@parley/protocol';
+import { requireSeen, scheduleSeen } from '../agent/record-seen.js';
 import { HostError } from '../errors.js';
 import { hostText, type HostText } from '../host-text.js';
 import type { LimitsService } from '../limits/limits-service.js';
@@ -38,7 +39,7 @@ export interface Scheduler {
   stop(): void;
   /** Один обход сроков. Не бросает, не входит повторно. */
   tick(): Promise<void>;
-  runNow(id: string): Promise<Result<'agents.runNow'>>;
+  runNow(id: string, seen?: string | null): Promise<Result<'agents.runNow'>>;
   dispatchChanged(row: Pick<DispatchRow, 'trigger' | 'scheduleId' | 'state' | 'prompt'>): void;
   /** Расписания изменились: таймер пересчитывается, если срок стал ближе. */
   rearm(): void;
@@ -401,9 +402,11 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     }
   }
 
-  async function runNow(id: string): Promise<Result<'agents.runNow'>> {
+  async function runNow(id: string, seen?: string | null): Promise<Result<'agents.runNow'>> {
     const schedule = store.get(id);
     if (schedule === null) throw new HostError('not_found', hostText('scheduleNotFound'));
+    // Сверяется та самая запись, что уходит в запуск; её замену за время проверок поймает `current`.
+    requireSeen(seen, scheduleSeen(schedule));
     if (schedule.kind !== 'timer') throw new HostError('bad_request', hostText('scheduleTimerOnly'));
     const reservation = reserveStart(id);
     try {

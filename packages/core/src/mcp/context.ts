@@ -1,3 +1,4 @@
+import type { AgentChangeAction, AgentChangeObject, AgentChangeReason } from '../parley-agents/changes.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { SkillCatalog } from '../skills/catalog.js';
 import type { CapacityFacts } from '../work/capacity-report.js';
@@ -17,6 +18,25 @@ export type McpBrokerRequest =
   | { op: 'call'; server: string; tool: string; arguments: Record<string, unknown> }
   | { op: 'readResource'; server: string; uri: string }
   | { op: 'getPrompt'; server: string; name: string; arguments: Record<string, string> };
+
+export type ManageAgentsRequest =
+  | { do: 'list'; what: AgentChangeObject; id?: string }
+  | {
+    /** `execute` — человек прямо попросил; без подтверждённой просьбы хост всё равно создаст предложение. */
+    apply: 'execute' | 'propose';
+    do: AgentChangeAction;
+    what: AgentChangeObject;
+    id?: string;
+    /** Отпечаток из списка: правка и удаление без него не идут. */
+    seen?: string;
+    fields?: Record<string, unknown>;
+    why: string;
+  };
+export type ManageAgentsResult =
+  | { status: 'list'; items: Record<string, unknown>[] }
+  /** `id` — запись, `seen` — её отпечаток после действия. */
+  | { status: 'applied'; change: string; id: string | null; seen: string | null; result: Record<string, unknown> | null }
+  | { status: 'proposed'; change: string; reason: AgentChangeReason; duplicate: boolean };
 
 /**
  * Кто звонит и куда писать. Сервер живёт по одному процессу на сессию и узнаёт
@@ -68,8 +88,15 @@ export interface McpContext {
    * процесса MCP — в пакете состояния комнаты должны совпасть с ними. Выставляет только хост, из регистрации канала.
    */
   hasAgentChannel?: boolean;
+  /**
+   * Ответ инструмента несёт сессии чужой текст: письма, резюме или историю. Зовётся до ответа; хост снимает им подтверждение
+   * просьбы человека (`human-request.ts`). Только в хосте.
+   */
+  lettersDelivered?: () => void;
   /** Внутренний канал попыток для исполнителя в хосте; в окружении и протоколе его нет. */
   attempts?: (request: AttemptChannelRequest, signal?: AbortSignal) => Promise<unknown>;
+  /** Агенты, расписания и провайдеры человека: исполняет хост, он же решает, выполнить или предложить. Нет — вызов не в хосте. */
+  manage?: (request: ManageAgentsRequest) => Promise<ManageAgentsResult>;
   /** Сдача и вопрос этапа флоу: исполняет только хост, отказ — исключение с текстом для агента. В окружении его нет. */
   flow?: (request: FlowToolRequest) => Promise<unknown>;
   /** Как часто сверять версию работы в базе: карта перечитывается, только когда версия сменилась (спека хранилища 6.9). Тесты ускоряют. */

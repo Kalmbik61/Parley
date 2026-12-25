@@ -12,11 +12,11 @@ import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
 import { Checkbox } from '../ui/checkbox.js';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog.js';
-import { AgentAvatar } from '../parley-agents/AgentAvatar.js';
 import { ModelField } from '../parley-agents/ModelField.js';
 import { OneTurnNote } from '../parley-agents/OneTurnNote.js';
 import { useLayoutStore } from '../layout/store.js';
 import { useWorksStore } from '../store/works.js';
+import { AgentChoiceList } from './AgentChoiceList.js';
 import { ensureId } from './board-actions.js';
 import { dialogWorkOf } from './board-send.js';
 import type { BoardCard } from './board-model.js';
@@ -180,17 +180,7 @@ export function DelegateDialog({ bridge, card, open, onClose, agentsOnly = false
           ) : (
             <>
               {agents.length > 0 && (
-                <div role="group" aria-label={D.yourAgents} className="flex min-w-0 flex-col gap-1">
-                  <span className="text-xs font-medium text-muted-foreground">{D.yourAgents}</span>
-                  {agents.map(item => (
-                    <Button key={item.id} type="button" size="sm" variant={agentId === item.id ? 'default' : 'outline'}
-                      aria-pressed={agentId === item.id} className="justify-start gap-2" onClick={() => { setAgentId(item.id); setProviderId(item.provider ?? ''); setModel(null); }}>
-                      <AgentAvatar agent={item} size="xs" />
-                      <span className="min-w-0 flex-1 truncate text-left">{item.name}</span>
-                      <span className="shrink-0 text-xs">{S.parleyAgents.modes[item.mode]}</span>
-                    </Button>
-                  ))}
-                </div>
+                <AgentChoiceList agents={agents} selected={agentId} onSelect={item => { setAgentId(item.id); setProviderId(item.provider ?? ''); setModel(null); }} />
               )}
               {!agentsOnly && <label className="flex min-w-0 flex-col gap-1 text-xs font-medium text-muted-foreground">{D.roleField}
                 <select value={agent === undefined ? roleId : ''} data-delegate-field="role" className="h-8 min-w-0 rounded-md border bg-background px-2 text-sm text-foreground"

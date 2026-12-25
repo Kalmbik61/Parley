@@ -12,5 +12,5 @@ export function openBoard(work: { projectPath: string; id: string }, cardId?: st
   });
   const layout = useLayoutStore.getState();
   layout.setActiveWork(key);
-  layout.apply(key, current => openTab(current, { kind: 'board', id: tabId.board() }));
+  layout.apply(key, current => openTab(current, { kind: 'flow', id: tabId.flow() }));
 }

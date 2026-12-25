@@ -175,7 +175,14 @@ describe('служба', () => {
     const back = await check({ projectPath: project, to: 'files', decisions: { ownerless: 'backlog' } });
     expect(back.problems.map(({ code }) => code)).toEqual(['source-changed', 'source-changed', 'source-changed']);
     const replace = Object.fromEntries(back.problems.map((row) => [row.path!, row.detail!]));
-    expect(await check({ projectPath: project, to: 'files', decisions: { ownerless: 'backlog', replace } })).toMatchObject({ state: 'ready' });
+    const edited = await read('backlog.md');
+    const ready = await check({ projectPath: project, to: 'files', decisions: { ownerless: 'backlog', replace } });
+    expect(ready).toMatchObject({ state: 'ready' });
+    // Человек заранее видит, где останется его правка; после возврата она там и лежит.
+    const saved = ready.copies!.find((row) => row.path === file('backlog.md'))!.saved;
+    await expect(readFile(saved, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await run(projectId, ready.checkId!)).toMatchObject({ state: 'done' });
+    expect(await readFile(saved, 'utf8')).toBe(edited);
   });
 });
 

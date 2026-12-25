@@ -350,6 +350,8 @@ export interface FeedService {
    * `text` — точный `additionalContext`, `at` — время ответа хоста (то же, что в журнале почты). Не письмо — ничего.
    */
   delivered(ref: SessionRef, text: string, at: string): void;
+  /** Лента с дочитанным журналом вендора, пока ход открыт; `null` — хода нет. */
+  openTurn(ref: SessionRef): Promise<{ startedAt: string; items: readonly FeedItem[] } | null>;
   mcpCall(ref: SessionRef, item: FeedTool): void;
   /** Событие хука от приёмника: ответ — сразу или после решения человека. */
   /** Consume a scheduled request before it reaches the journal, feed and held hooks. */
@@ -4083,6 +4085,13 @@ export function createFeedService(
     },
     history: history.history,
     historyPage: history.page,
+
+    async openTurn(ref) {
+      sessionOf(ref);
+      await seedAside(ref);
+      const state = feeds.get(refKey(ref))?.state;
+      return state === undefined || state.turnStartedAt === null ? null : { startedAt: state.turnStartedAt, items: state.items };
+    },
 
     snapshot: async function readSnapshot(ref, agentId, scope, client) {
       const startedAt = performance.now();
