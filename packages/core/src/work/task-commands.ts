@@ -1,24 +1,27 @@
 /**
  * Команды задач в базе (спецификация 2026-12-25, §3; этап 5, задача 5.3б.2). Одна команда — одна транзакция: проверки,
  * изменение, события журнала, квитанция и задания доставки фиксируются вместе. Процессы и письма вызывающий запускает
- * после возврата. Смену колонки и резерв исполнения добавят 5.3г.1 и 5.3г.4.
+ * после возврата. Смену колонки человеком добавит 5.3г.4.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { validateBacklogInput } from './backlog.js';
 import { ALIVE_STATES } from './board-dispatch.js';
 import { sql } from './sql-statements.js';
-import { SharedStateError, writeLocked } from './store.js';
+import { isRoomArchived, isRoomClosed } from './rooms.js';
+import { SharedStateError, WorkNotFoundError, viewMap, writeLocked } from './store.js';
 import { appendTaskEvent, taskProjectPath, type TaskEventInput } from './task-events.js';
 import { TASK_PRIORITIES, newTask, type Task, type TaskColumn } from './task-model.js';
 import { placeTask } from './task-move.js';
 import {
-  TaskStoreError, allocateTaskNumber, bumpColumnOrder, columnOrderVersion, columnSlots, deleteTask, knownTaskProject, readTask,
-  readTaskProject, saveTask, type TaskProject,
+  TaskStoreError, allocateTaskNumber, bumpColumnOrder, columnOrderVersion, columnSlots, deleteTask, knownTaskProject, readOpenRun,
+  readTask, readTaskProject, saveTask, type TaskProject, type TaskRun,
 } from './task-store.js';
 
 /** Автор команд человека. Остальные авторы — агенты и правила. */
 export const TASK_HUMAN = 'human';
+/** Сам хост: диспетчер доски, расписания, восстановление. */
+export const TASK_SYSTEM = 'system';
 
 export interface TaskCommand {
   projectId: string;
@@ -199,8 +202,8 @@ const planLinkPaths = (db: DatabaseSync, number: string): string[] => sql(db, `S
     json_each(e.json, CASE e.kind WHEN 'plan' THEN '$.backlog' ELSE '$.proposal.plan.backlog' END) link
   WHERE link.value = ?`).all(number).map((row) => String(row['path']));
 
-/** Живая запись диспетчера на карточке, от очереди до захвата изменений. Открытый резерв добавит сюда 5.3г.1. */
-const isBusy = (db: DatabaseSync, project: TaskProject, task: Task): boolean => sql(db, `SELECT 1 FROM board_dispatch
+/** Открытый резерв или живая запись диспетчера на карточке, от очереди до захвата изменений. */
+const isBusy = (db: DatabaseSync, project: TaskProject, task: Task): boolean => readOpenRun(db, task.id) !== null || sql(db, `SELECT 1 FROM board_dispatch
   WHERE card_project_path = ? AND card_id = ? AND state IN (${[...ALIVE_STATES].map(() => '?').join(', ')}) LIMIT 1`)
   .get(project.path, task.number, ...ALIVE_STATES) !== undefined;
 
@@ -319,5 +322,93 @@ export async function acceptTaskSuggestion(db: DatabaseSync, command: TaskComman
     sql(db, "UPDATE task_suggestions SET status = 'accepted', title = ?, details = ?, task_id = ? WHERE project_id = ? AND id = ?")
       .run(title, description, result.task.id, projectId, suggestionId);
     return added(result.task.id, result.seq);
+  });
+}
+
+/** Сессия или комната работы, которой отдают карточку. */
+export type TaskOwner = { projectPath: string; workId: string } & ({ sessionId: string } | { roomId: string });
+export interface TaskRunResult extends TaskResult { run: TaskRun }
+
+/** Может ли адресат работать сейчас: читается под замком записи, поэтому закрыться между проверкой и резервом он не успеет. */
+function isLive(owner: TaskOwner): boolean {
+  try {
+    return viewMap(owner.projectPath, owner.workId, (map) => {
+      if (map.work.status !== 'active') return false;
+      if ('sessionId' in owner) return map.sessions.some((row) => row.id === owner.sessionId && row.lifecycle !== 'closed');
+      const room = map.rooms.find((row) => row.id === owner.roomId);
+      return room !== undefined && !isRoomClosed(map, room) && !isRoomArchived(room);
+    });
+  } catch (error) {
+    if (error instanceof WorkNotFoundError) return false;
+    throw error;
+  }
+}
+
+/** Карточка в другой колонке встаёт наверх; назначение и его снятие — рабочие события. */
+function reassigned(db: DatabaseSync, tx: TaskCommandTx, task: Task, column: TaskColumn): Task {
+  const moved = task.column !== column;
+  const next: Task = {
+    ...task, column, position: moved ? topPosition(db, task.projectId, column, task.id) : task.position,
+    lastWorkAt: tx.at, version: task.version + 1, updatedAt: tx.at,
+  };
+  saveTask(db, next);
+  if (moved) for (const changed of [task.column, column]) bumpColumnOrder(db, task.projectId, changed);
+  return next;
+}
+
+/**
+ * Отдаёт карточку живой сессии или комнате и ставит её в In progress. Повтор для того же адресата возвращает прежнее
+ * назначение, другой получает конфликт со ссылкой на владельца. Сессия может взять карточку только себе.
+ */
+export async function takeTask(db: DatabaseSync, command: TaskCommand, taskId: string, owner: TaskOwner): Promise<TaskRunResult> {
+  const { projectPath, workId } = owner;
+  const ref = `${workId}/${'sessionId' in owner ? owner.sessionId : owner.roomId}`;
+  if (![TASK_HUMAN, TASK_SYSTEM, ref].includes(command.actor)) throw new TaskStoreError('task-forbidden');
+  return runTaskCommand(db, command, { op: 'take', taskId, projectPath, owner: ref }, (tx) => {
+    const projectId = tx.project.id;
+    const task = readTask(db, projectId, taskId);
+    if (!task) throw new TaskStoreError('task-not-found');
+    const open = readOpenRun(db, taskId);
+    if (open) {
+      if (open.owner !== ref || open.workProjectPath !== projectPath) throw new TaskStoreError('task-conflict', undefined, open.owner ?? undefined);
+      return { projectId, seq: tx.project.seq, task, run: open };
+    }
+    if (task.column === 'done' || !isLive(owner)) throw conflict();
+
+    const last = sql(db, 'SELECT MAX(generation) AS generation, MAX(round) AS round FROM task_runs WHERE task_id = ?').get(taskId)!;
+    const run: TaskRun = {
+      id: randomUUID(), taskId, kind: 'sessionId' in owner ? 'session' : 'room', initiator: command.actor, workProjectPath: projectPath,
+      owner: ref, round: Number(last['round'] ?? 1), generation: Number(last['generation'] ?? 0) + 1, state: 'working', createdAt: tx.at, releasedAt: null,
+    };
+    sql(db, `INSERT INTO task_runs (id, project_id, task_id, kind, initiator, work_project_path, owner, round, generation, state, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(run.id, projectId, taskId, run.kind, run.initiator, projectPath, ref, run.round, run.generation, run.state, tx.at);
+    const next = reassigned(db, tx, task, 'in-progress');
+    const seq = tx.event({
+      kind: 'assigned', taskId, fromColumn: task.column, toColumn: next.column, runId: run.id, round: run.round, data: { taken: ref },
+    });
+    return { projectId, seq, task: next, run };
+  });
+}
+
+/**
+ * Снимает назначение и возвращает карточку в Backlog. `run` — назначение, которое видел вызывающий: ответ прежнего
+ * исполнителя с другим ID или поколением получает конфликт и нового владельца не трогает.
+ */
+export async function releaseTask(db: DatabaseSync, command: TaskCommand, run: Pick<TaskRun, 'id' | 'taskId' | 'generation'>): Promise<TaskResult> {
+  if (![TASK_HUMAN, TASK_SYSTEM].includes(command.actor)) throw new TaskStoreError('task-forbidden');
+  const { id, taskId, generation } = run;
+  return runTaskCommand(db, command, { op: 'release', id, taskId, generation }, (tx) => {
+    const projectId = tx.project.id;
+    const task = readTask(db, projectId, taskId);
+    if (!task) throw new TaskStoreError('task-not-found');
+    const open = readOpenRun(db, taskId);
+    if (open?.id !== id || open.generation !== generation) throw conflict();
+    sql(db, 'UPDATE task_runs SET released_at = ? WHERE id = ?').run(tx.at, id);
+    const next = reassigned(db, tx, task, 'backlog');
+    const seq = tx.event({
+      kind: 'column', taskId, fromColumn: task.column, toColumn: next.column, runId: id, round: open.round, data: { released: open.owner },
+    });
+    return { projectId, seq, task: next };
   });
 }

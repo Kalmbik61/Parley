@@ -17,8 +17,11 @@ import type { TaskSlot } from './task-move.js';
 export type TaskStoreErrorCode = 'task-conflict' | 'task-not-found' | 'task-invalid' | 'task-forbidden' | 'task-project-files';
 
 export class TaskStoreError extends Error {
-  /** `projectPath` есть у `task-project-files`: этот проект ещё хранит карточки в файлах. */
-  constructor(readonly code: TaskStoreErrorCode, readonly projectPath?: string) {
+  /**
+   * `projectPath` есть у `task-project-files`: этот проект ещё хранит карточки в файлах. `owner` — у конфликта с занятой
+   * карточкой: кто её держит (`w-NN/s-NN`, `w-NN/r-NN`).
+   */
+  constructor(readonly code: TaskStoreErrorCode, readonly projectPath?: string, readonly owner?: string) {
     super(code);
     this.name = 'TaskStoreError';
   }
@@ -109,6 +112,40 @@ const toRow = (task: Task): Record<string, SQLInputValue> => ({
 export function readTask(db: DatabaseSync, projectId: string, taskId: string): Task | null {
   const row = sql(db, 'SELECT * FROM tasks WHERE project_id = ? AND id = ?').get(projectId, taskId);
   return row ? taskOf(row) : null;
+}
+
+/** Карточка по номеру `b-NNN`. */
+export function readTaskByNumber(db: DatabaseSync, projectId: string, number: string): Task | null {
+  const row = sql(db, 'SELECT * FROM tasks WHERE project_id = ? AND number = ?').get(projectId, number);
+  return row ? taskOf(row) : null;
+}
+
+/** Назначение карточки: пока `releasedAt` пуст, другого исполнителя у неё быть не может. */
+export interface TaskRun {
+  id: string;
+  taskId: string;
+  kind: 'session' | 'room';
+  /** Кто назначил. */
+  initiator: string;
+  /** Папка работы исполнителя: у связанной копии она отличается от папки проекта карточки. */
+  workProjectPath: string | null;
+  /** `w-NN/s-NN` или `w-NN/r-NN`; null — в очереди, сессии ещё нет. */
+  owner: string | null;
+  round: number;
+  generation: number;
+  state: 'queued' | 'working';
+  createdAt: string;
+  releasedAt: string | null;
+}
+
+export function readOpenRun(db: DatabaseSync, taskId: string): TaskRun | null {
+  const row = sql(db, 'SELECT * FROM task_runs WHERE task_id = ? AND released_at IS NULL').get(taskId);
+  return row ? {
+    id: String(row['id']), taskId, kind: row['kind'] as TaskRun['kind'], initiator: String(row['initiator']),
+    workProjectPath: nullable(row['work_project_path']), owner: nullable(row['owner']), round: Number(row['round']),
+    generation: Number(row['generation']), state: row['state'] as TaskRun['state'], createdAt: String(row['created_at']),
+    releasedAt: null,
+  } : null;
 }
 
 export interface TaskList {

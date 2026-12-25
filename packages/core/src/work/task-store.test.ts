@@ -113,7 +113,7 @@ describe('карточки', () => {
     const last = await add(id, 'Last');
     await writeLocked(workDb(), () => deleteTask(workDb(), last));
 
-    expect((await add(id, 'Next')).number).toBe('b-003');
+    expect((await add(id, 'Next', 2048)).number).toBe('b-003');
     expect(workDb().prepare('SELECT number FROM task_numbers ORDER BY number').all().map((row) => row['number'])).toEqual(['b-001', 'b-002', 'b-003']);
     expect(readTaskList(workDb(), id)).toMatchObject({ tasks: [{ number: 'b-001' }, { number: 'b-003' }], orderVersions: { backlog: 3, done: 0 } });
   });

@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
-  SharedStateError, boardMove, boardTake, isRoomArchived, isRoomClosed, readBacklog, readMap, sharedProjectPaths, workVersion,
+  SharedStateError, TASK_SYSTEM, TaskStoreError, boardMove, boardTake, isRoomArchived, isRoomClosed, openTaskProject, readBacklog, readMap,
+  readOpenRun, readTaskByNumber, releaseTask, sharedProjectPaths, takeTask, workDb, workVersion,
 } from '@parley/core';
-import type { SharedDiagnostic } from '@parley/core';
+import type { SharedDiagnostic, TaskCommand, TaskProject } from '@parley/core';
 import { hostText } from '../host-text.js';
 import { HostError } from '../errors.js';
 
@@ -31,6 +33,25 @@ export async function knownMap(projectPath: string, workId: string) {
   return { map, project: projectPath, revision: `${workId}:${version}` };
 }
 
+const commandOf = (project: TaskProject, actor: string): TaskCommand =>
+  ({ projectId: project.id, commandId: randomUUID(), actor, generation: project.generation });
+
+/** Проект хранит карточки в базе: занята карточка или нет, решает только открытый резерв. */
+async function takeStoredCard(project: TaskProject, input: TakeCardInput): Promise<void> {
+  // Место в списке и версия относятся к снимку файла, который после перехода карточками не владеет.
+  if (input.id === undefined || input.version !== undefined) throw new SharedStateError('backlog-conflict');
+  const task = readTaskByNumber(workDb(), project.id, input.id);
+  if (!task) throw new HostError('not_found', hostText('backlogItemGone'));
+  try {
+    await takeTask(workDb(), commandOf(project, input.actor ?? TASK_SYSTEM), task.id, input.target);
+  } catch (error) {
+    if (error instanceof TaskStoreError && error.code === 'task-not-found') throw new HostError('not_found', hostText('backlogItemGone'));
+    // Диспетчер и окно узнают потерянную карточку по прежнему коду.
+    if (error instanceof TaskStoreError && error.code === 'task-conflict') throw new SharedStateError('backlog-conflict');
+    throw error;
+  }
+}
+
 /** Takes a board card into a live target; the same checks serve the window method and the host. */
 export async function takeCard(input: TakeCardInput): Promise<SharedDiagnostic[]> {
   const { target } = input;
@@ -53,6 +74,11 @@ export async function takeCard(input: TakeCardInput): Promise<SharedDiagnostic[]
     if (!session || session.lifecycle === 'closed') throw new HostError('not_found', hostText('liveTargetSession'));
     taken = `${target.workId}/${target.sessionId}`;
   }
+  const project = await openTaskProject(workDb(), input.projectPath);
+  if (project.mode === 'db') {
+    await takeStoredCard(project, input);
+    return [];
+  }
   const document = await readBacklog(input.projectPath);
   if (input.index !== undefined && document.version !== input.version) throw new SharedStateError('backlog-conflict');
   const item = input.id === undefined ? document.items[input.index!] : document.items.find(row => row.id === input.id);
@@ -68,9 +94,17 @@ export async function takeCard(input: TakeCardInput): Promise<SharedDiagnostic[]
  * Возврат карточки, взятой запуском доски (спека диспетчера, Р12): одна проверка-и-перенос. Карточки нет, она закрыта
  * или взята не `taken` — `true`, ничего не сделано (возвращать нечего, чужую не трогаем). Иначе — в Backlog с той версией
  * документа, что только что прочитана: если между чтением и записью карточку переотправили, `boardMove` бросает
- * конфликт, и возврат повторит следующий тик. Ошибка ввода-вывода тоже бросается.
+ * конфликт, и возврат повторит следующий тик. Ошибка ввода-вывода тоже бросается. В базе ту же роль играет поколение
+ * прочитанного назначения.
  */
 export async function returnTakenCard(input: { projectPath: string; id: string; taken: string }): Promise<boolean> {
+  const project = await openTaskProject(workDb(), input.projectPath);
+  if (project.mode === 'db') {
+    const task = readTaskByNumber(workDb(), project.id, input.id);
+    const run = task && readOpenRun(workDb(), task.id);
+    if (run?.owner === input.taken) await releaseTask(workDb(), commandOf(project, TASK_SYSTEM), run);
+    return true;
+  }
   const document = await readBacklog(input.projectPath);
   const item = document.items.find(row => row.id === input.id);
   if (!item || item.checked || item.taken !== input.taken) return true;
