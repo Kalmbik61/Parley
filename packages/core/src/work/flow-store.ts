@@ -1,0 +1,387 @@
+/**
+ * Чтение таблиц флоу (спецификация движка 2026-12-25, §2; задача 7.2б). Только чтение: пишут команды (7.2г). Разбор
+ * строгий — битое поле даёт `FlowDataError` с таблицей, строкой и столбцом, а не пустое значение. Функции синхронные и
+ * принимают базу вызывающего, поэтому живут и внутри его транзакции.
+ */
+import type { DatabaseSync } from 'node:sqlite';
+import { sql } from './sql-statements.js';
+import { readRun, type TaskRun } from './task-store.js';
+
+export const FLOW_STAGES = ['develop', 'test', 'review'] as const;
+export type FlowStage = (typeof FLOW_STAGES)[number];
+/** `parse` — разбор запроса до Start: этап попытки, но не этап команды. */
+export const FLOW_ATTEMPT_STAGES = ['parse', ...FLOW_STAGES] as const;
+export type FlowAttemptStage = (typeof FLOW_ATTEMPT_STAGES)[number];
+
+export const FLOW_RUN_STATES = ['working', 'waiting', 'paused', 'stopping', 'review'] as const;
+export const FLOW_WAIT_REASONS = ['question', 'permission', 'limit', 'not-submitted', 'criterion', 'setup', 'capture'] as const;
+export const FLOW_PAUSE_REASONS = ['unknown', 'interrupted'] as const;
+export type FlowWaitReason = (typeof FLOW_WAIT_REASONS)[number] | (typeof FLOW_PAUSE_REASONS)[number];
+
+export const FLOW_ATTEMPT_STATES = ['reserved', 'starting', 'running', 'submitted', 'finished', 'not-submitted', 'interrupted',
+  'unknown', 'cancelled', 'refused'] as const;
+export type FlowAttemptState = (typeof FLOW_ATTEMPT_STATES)[number];
+
+export const FLOW_PROPOSAL_STATES = ['parsing', 'ready', 'failed', 'dismissed'] as const;
+export type FlowProposalState = (typeof FLOW_PROPOSAL_STATES)[number];
+
+export const FLOW_VERDICTS = ['pass', 'fail', 'not-checked'] as const;
+export type FlowVerdict = (typeof FLOW_VERDICTS)[number];
+
+export class FlowDataError extends Error {
+  constructor(readonly table: string, readonly row: string, readonly column: string, problem: string) {
+    super(`Broken flow data in ${table} ${row}, ${column}: ${problem}.`);
+    this.name = 'FlowDataError';
+  }
+}
+
+export interface FlowStagePlan {
+  kind: FlowStage;
+  agent: string;
+  backups: string[];
+  why: string;
+}
+
+/** Ответ разбора: он же содержимое предложения. */
+export interface FlowProposalContent {
+  title: string;
+  route: string;
+  criteria: { text: string; from: 'human' | 'team' }[];
+  stages: FlowStagePlan[];
+}
+
+export interface FlowReviewOutput {
+  verdict: 'approved' | 'changes';
+  notes: string[];
+}
+
+export type FlowJson = Record<string, unknown>;
+
+export interface FlowRun extends TaskRun {
+  route: string | null;
+  waitReason: FlowWaitReason | null;
+  wait: FlowJson | null;
+  queueSeq: number | null;
+  headSha: string | null;
+  branch: string | null;
+  branchSha: string | null;
+  stages: FlowStagePlan[];
+  previousRunId: string | null;
+}
+
+export interface FlowProposal {
+  taskId: string;
+  projectId: string;
+  version: number;
+  /** Действующий разбор: поздний ответ другой попытки предложение не меняет. */
+  attemptId: string | null;
+  state: FlowProposalState;
+  reason: string | null;
+  action: string | null;
+  content: FlowProposalContent | null;
+  workId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FlowAttempt {
+  id: string;
+  projectId: string;
+  taskId: string;
+  /** null только у разбора. */
+  runId: string | null;
+  round: number;
+  stage: FlowAttemptStage;
+  part: string;
+  number: number;
+  parentId: string | null;
+  startKey: string;
+  brief: string;
+  input: FlowJson | null;
+  criteriaVersion: number;
+  agent: string;
+  agentHash: string | null;
+  provider: string;
+  model: string | null;
+  permissionMode: string;
+  workId: string | null;
+  sessionId: string | null;
+  baseSha: string | null;
+  copyPath: string | null;
+  branch: string | null;
+  conversationId: string | null;
+  turnId: string | null;
+  state: FlowAttemptState;
+  reason: string | null;
+  createdAt: string;
+  queuedAt: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  updatedAt: string;
+}
+
+export interface FlowResult {
+  attemptId: string;
+  projectId: string;
+  taskId: string;
+  text: string | null;
+  artifacts: { path: string; sha256: string }[];
+  /** Ответ разбора или ревью; у прочих этапов null. */
+  output: FlowProposalContent | FlowReviewOutput | null;
+  codeSha: string | null;
+  source: string;
+  submittedAt: string;
+}
+
+export interface FlowCriterion {
+  id: string;
+  projectId: string;
+  taskId: string;
+  position: number;
+  text: string;
+  author: string;
+  /** С какой версии условий действует этот текст. */
+  sinceVersion: number;
+  createdAt: string;
+  updatedAt: string;
+  removedAt: string | null;
+}
+
+export interface FlowCheck {
+  attemptId: string;
+  criterionId: string;
+  projectId: string;
+  taskId: string;
+  stage: FlowStage;
+  codeSha: string;
+  criteriaVersion: number;
+  verdict: FlowVerdict;
+  expected: string | null;
+  actual: string | null;
+  reason: string | null;
+  evidence: FlowJson | null;
+  at: string;
+}
+
+export interface FlowQuestion {
+  id: string;
+  projectId: string;
+  taskId: string;
+  runId: string | null;
+  round: number | null;
+  attemptId: string | null;
+  recipient: string;
+  key: string;
+  text: string;
+  options: string[];
+  state: 'open' | 'answered' | 'withdrawn';
+  answer: string | null;
+  answeredBy: string | null;
+  answeredAt: string | null;
+  withdrawnReason: string | null;
+  createdAt: string;
+}
+
+export interface FlowDecision {
+  id: string;
+  projectId: string;
+  taskId: string;
+  runId: string | null;
+  round: number | null;
+  attemptId: string | null;
+  kind: string;
+  codeSha: string | null;
+  criteriaVersion: number | null;
+  note: string | null;
+  undoesId: string | null;
+  undoUntil: string | null;
+  actor: string;
+  at: string;
+}
+
+type Fail = (problem: string) => never;
+type Read<T> = (value: unknown, at: string, fail: Fail) => T;
+
+const string: Read<string> = (value, at, fail) => (typeof value === 'string' ? value : fail(`${at} is not a string`));
+const text: Read<string> = (value, at, fail) => (typeof value === 'string' && value !== '' ? value : fail(`${at} is not a non-empty string`));
+const oneOf = <T extends string>(values: readonly T[]): Read<T> => (value, at, fail) =>
+  (values.includes(value as T) ? (value as T) : fail(`${at} is not one of ${values.join(', ')}`));
+const list = <T>(item: Read<T>): Read<T[]> => (value, at, fail) =>
+  (Array.isArray(value) ? value.map((entry, i) => item(entry, `${at}[${i}]`, fail)) : fail(`${at} is not a list`));
+const json: Read<FlowJson> = (value, at, fail) =>
+  (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as FlowJson) : fail(`${at} is not an object`));
+/** Объект ровно с этими полями: лишнее поле — тоже порча. */
+const object = <T extends object>(fields: { [K in keyof T]: Read<T[K]> }): Read<T> => (value, at, fail) => {
+  const source = json(value, at, fail);
+  const unknown = Object.keys(source).find((key) => !Object.hasOwn(fields, key));
+  if (unknown !== undefined) fail(`${at} has an unknown field ${unknown}`);
+  return Object.fromEntries(Object.entries<Read<unknown>>(fields).map(([key, read]) => [key, read(source[key], `${at}.${key}`, fail)])) as T;
+};
+
+const stagePlan = object<FlowStagePlan>({ kind: oneOf(FLOW_STAGES), agent: text, backups: list(text), why: string });
+const proposalContent = object<FlowProposalContent>({
+  title: text, route: text,
+  criteria: list(object<FlowProposalContent['criteria'][number]>({ text, from: oneOf(['human', 'team']) })),
+  stages: list(stagePlan),
+});
+const reviewOutput = object<FlowReviewOutput>({ verdict: oneOf(['approved', 'changes']), notes: list(text) });
+const artifacts = list(object<{ path: string; sha256: string }>({ path: text, sha256: text }));
+
+/** Читает столбцы одной строки; `key` называет строку в ошибке. */
+function columns(table: string, source: Record<string, unknown>, key: string) {
+  const failAt = (column: string): Fail => (problem) => { throw new FlowDataError(table, String(source[key]), column, problem); };
+  const read = <T>(column: string, check: Read<T>): T => check(source[column], 'value', failAt(column));
+  const orNull = <T>(column: string, check: Read<T>): T | null => (source[column] === null ? null : read(column, check));
+  const integer: Read<number> = (value, at, fail) => (Number.isSafeInteger(value) ? (value as number) : fail(`${at} is not an integer`));
+  const parsed = <T>(column: string, check: Read<T>): T => {
+    let value: unknown;
+    try {
+      value = JSON.parse(read(column, string));
+    } catch (error) {
+      if (error instanceof FlowDataError) throw error;
+      return failAt(column)('value is not JSON');
+    }
+    return check(value, 'value', failAt(column));
+  };
+  return {
+    fail: failAt,
+    text: (column: string) => read(column, text),
+    string: (column: string) => read(column, string),
+    textOrNull: (column: string) => orNull(column, string),
+    int: (column: string) => read(column, integer),
+    intOrNull: (column: string) => orNull(column, integer),
+    oneOf: <T extends string>(column: string, values: readonly T[]) => read(column, oneOf(values)),
+    oneOfOrNull: <T extends string>(column: string, values: readonly T[]) => orNull(column, oneOf(values)),
+    json: parsed,
+    jsonOrNull: <T>(column: string, check: Read<T>): T | null => (source[column] === null ? null : parsed(column, check)),
+  };
+}
+
+type Row = Record<string, unknown>;
+
+/** Назначение флоу; `null` — такого запуска нет или карточку держит не флоу. */
+export function readFlowRun(db: DatabaseSync, runId: string): FlowRun | null {
+  const run = readRun(db, runId);
+  if (run?.kind !== 'flow') return null;
+  const c = columns('task_runs', sql(db, 'SELECT * FROM task_runs WHERE id = ?').get(runId) as Row, 'id');
+  return {
+    ...run,
+    state: c.oneOf('state', FLOW_RUN_STATES),
+    route: c.textOrNull('route'),
+    waitReason: c.oneOfOrNull('wait_reason', [...FLOW_WAIT_REASONS, ...FLOW_PAUSE_REASONS]),
+    wait: c.jsonOrNull('wait_json', json),
+    queueSeq: c.intOrNull('queue_seq'),
+    headSha: c.textOrNull('head_sha'),
+    branch: c.textOrNull('branch'),
+    branchSha: c.textOrNull('branch_sha'),
+    stages: c.jsonOrNull('stages_json', list(stagePlan)) ?? [],
+    previousRunId: c.textOrNull('previous_run_id'),
+  };
+}
+
+export function readFlowProposal(db: DatabaseSync, taskId: string): FlowProposal | null {
+  const found = sql(db, 'SELECT * FROM flow_proposals WHERE task_id = ?').get(taskId) as Row | undefined;
+  if (!found) return null;
+  const c = columns('flow_proposals', found, 'task_id');
+  const state = c.oneOf('state', FLOW_PROPOSAL_STATES);
+  const content = c.jsonOrNull('content_json', proposalContent);
+  if (state === 'ready' && content === null) c.fail('content_json')('a ready proposal has no content');
+  return {
+    taskId: c.text('task_id'), projectId: c.text('project_id'), version: c.int('version'), attemptId: c.textOrNull('attempt_id'),
+    state, reason: c.textOrNull('reason'), action: c.textOrNull('action'), content, workId: c.textOrNull('work_id'),
+    createdAt: c.text('created_at'), updatedAt: c.text('updated_at'),
+  };
+}
+
+function attemptOf(source: Row): FlowAttempt {
+  const c = columns('task_attempts', source, 'id');
+  return {
+    id: c.text('id'), projectId: c.text('project_id'), taskId: c.text('task_id'), runId: c.textOrNull('run_id'),
+    round: c.int('round'), stage: c.oneOf('stage', FLOW_ATTEMPT_STAGES), part: c.string('part'), number: c.int('number'),
+    parentId: c.textOrNull('parent_id'), startKey: c.text('start_key'), brief: c.string('brief'), input: c.jsonOrNull('input_json', json),
+    criteriaVersion: c.int('criteria_version'), agent: c.text('agent'), agentHash: c.textOrNull('agent_hash'),
+    provider: c.text('provider'), model: c.textOrNull('model'), permissionMode: c.text('permission_mode'),
+    workId: c.textOrNull('work_id'), sessionId: c.textOrNull('session_id'), baseSha: c.textOrNull('base_sha'),
+    copyPath: c.textOrNull('copy_path'), branch: c.textOrNull('branch'), conversationId: c.textOrNull('conversation_id'),
+    turnId: c.textOrNull('turn_id'), state: c.oneOf('state', FLOW_ATTEMPT_STATES), reason: c.textOrNull('reason'),
+    createdAt: c.text('created_at'), queuedAt: c.textOrNull('queued_at'), startedAt: c.textOrNull('started_at'),
+    endedAt: c.textOrNull('ended_at'), updatedAt: c.text('updated_at'),
+  };
+}
+
+export function readFlowAttempt(db: DatabaseSync, attemptId: string): FlowAttempt | null {
+  const found = sql(db, 'SELECT * FROM task_attempts WHERE id = ?').get(attemptId) as Row | undefined;
+  return found ? attemptOf(found) : null;
+}
+
+/** Все попытки задачи, включая разборы, в порядке создания. */
+export function readFlowAttempts(db: DatabaseSync, taskId: string): FlowAttempt[] {
+  return (sql(db, 'SELECT * FROM task_attempts WHERE task_id = ? ORDER BY created_at, rowid').all(taskId) as Row[]).map(attemptOf);
+}
+
+export function readFlowResult(db: DatabaseSync, attemptId: string): FlowResult | null {
+  const found = sql(db, `SELECT r.*, a.stage FROM task_results r JOIN task_attempts a ON a.id = r.attempt_id
+    WHERE r.attempt_id = ?`).get(attemptId) as Row | undefined;
+  if (!found) return null;
+  const c = columns('task_results', found, 'attempt_id');
+  const stage = c.oneOf('stage', FLOW_ATTEMPT_STAGES);
+  const output = stage === 'parse' ? c.jsonOrNull<FlowProposalContent>('output_json', proposalContent)
+    : stage === 'review' ? c.jsonOrNull<FlowReviewOutput>('output_json', reviewOutput)
+      : found['output_json'] === null ? null : c.fail('output_json')(`stage ${stage} has no output`);
+  return {
+    attemptId: c.text('attempt_id'), projectId: c.text('project_id'), taskId: c.text('task_id'), text: c.textOrNull('text'),
+    artifacts: c.json('artifacts_json', artifacts), output, codeSha: c.textOrNull('code_sha'), source: c.text('source'),
+    submittedAt: c.text('submitted_at'),
+  };
+}
+
+/** Критерии задачи по порядку, вместе с убранными. */
+export function readFlowCriteria(db: DatabaseSync, taskId: string): FlowCriterion[] {
+  return (sql(db, 'SELECT * FROM task_criteria WHERE task_id = ? ORDER BY position, id').all(taskId) as Row[]).map((found) => {
+    const c = columns('task_criteria', found, 'id');
+    return {
+      id: c.text('id'), projectId: c.text('project_id'), taskId: c.text('task_id'), position: c.int('position'), text: c.text('text'),
+      author: c.text('author'), sinceVersion: c.int('since_version'), createdAt: c.text('created_at'), updatedAt: c.text('updated_at'),
+      removedAt: c.textOrNull('removed_at'),
+    };
+  });
+}
+
+/** Вердикты задачи по времени. */
+export function readFlowChecks(db: DatabaseSync, taskId: string): FlowCheck[] {
+  return (sql(db, 'SELECT * FROM task_checks WHERE task_id = ? ORDER BY at, rowid').all(taskId) as Row[]).map((found) => {
+    const c = columns('task_checks', found, 'attempt_id');
+    return {
+      attemptId: c.text('attempt_id'), criterionId: c.text('criterion_id'), projectId: c.text('project_id'), taskId: c.text('task_id'),
+      stage: c.oneOf('stage', FLOW_STAGES), codeSha: c.text('code_sha'), criteriaVersion: c.int('criteria_version'),
+      verdict: c.oneOf('verdict', FLOW_VERDICTS), expected: c.textOrNull('expected'), actual: c.textOrNull('actual'),
+      reason: c.textOrNull('reason'), evidence: c.jsonOrNull('evidence_json', json), at: c.text('at'),
+    };
+  });
+}
+
+export function readFlowQuestions(db: DatabaseSync, taskId: string): FlowQuestion[] {
+  return (sql(db, 'SELECT * FROM task_questions WHERE task_id = ? ORDER BY created_at, rowid').all(taskId) as Row[]).map((found) => {
+    const c = columns('task_questions', found, 'id');
+    return {
+      id: c.text('id'), projectId: c.text('project_id'), taskId: c.text('task_id'), runId: c.textOrNull('run_id'),
+      round: c.intOrNull('round'), attemptId: c.textOrNull('attempt_id'), recipient: c.text('recipient'), key: c.text('question_key'),
+      text: c.text('text'), options: c.jsonOrNull('options_json', list(text)) ?? [],
+      state: c.oneOf('state', ['open', 'answered', 'withdrawn']), answer: c.textOrNull('answer'),
+      answeredBy: c.textOrNull('answered_by'), answeredAt: c.textOrNull('answered_at'),
+      withdrawnReason: c.textOrNull('withdrawn_reason'), createdAt: c.text('created_at'),
+    };
+  });
+}
+
+export function readFlowDecisions(db: DatabaseSync, taskId: string): FlowDecision[] {
+  return (sql(db, 'SELECT * FROM task_decisions WHERE task_id = ? ORDER BY at, rowid').all(taskId) as Row[]).map((found) => {
+    const c = columns('task_decisions', found, 'id');
+    return {
+      id: c.text('id'), projectId: c.text('project_id'), taskId: c.text('task_id'), runId: c.textOrNull('run_id'),
+      round: c.intOrNull('round'), attemptId: c.textOrNull('attempt_id'), kind: c.text('kind'), codeSha: c.textOrNull('code_sha'),
+      criteriaVersion: c.intOrNull('criteria_version'), note: c.textOrNull('note'), undoesId: c.textOrNull('undoes_id'),
+      undoUntil: c.textOrNull('undo_until'), actor: c.text('actor'), at: c.text('at'),
+    };
+  });
+}
