@@ -1,10 +1,11 @@
 /** Команды задач, которыми пользуются агенты через инструменты Parley (этап 5, задача 5.3д.4). Выполняет их только хост. */
 import type { DatabaseSync } from 'node:sqlite';
+import type { BoardSkipReason } from './board.js';
 import { checkSuggestion, type BacklogSuggestionInput } from './backlog-suggestions.js';
 import type { BacklogRule } from './project-preferences.js';
 import { sql } from './sql-statements.js';
-import { addTask, checkedFields, normalizedTitle, runTaskCommand, type TaskCommand } from './task-commands.js';
-import { TaskStoreError } from './task-store.js';
+import { addTask, checkedFields, normalizedTitle, runTaskCommand, submitTaskRun, type TaskCommand } from './task-commands.js';
+import { TaskStoreError, readOpenRun, readTaskByNumber } from './task-store.js';
 
 export interface TaskSuggested { projectId: string; seq: number; status: 'added' | 'pending' | 'duplicate'; id: string }
 /** `repeated` — ответ по прежней квитанции: сообщать о предложении второй раз не нужно. */
@@ -39,4 +40,29 @@ export async function suggestTask(db: DatabaseSync, command: TaskCommand, input:
     return added ? { projectId, seq: added.seq, status: 'added', id: added.task.number } : { projectId, seq: tx.project.seq, status: 'pending', id };
   });
   return { ...result, repeated };
+}
+
+export interface TasksSubmitted { review: string[]; skipped: { id: string; reason: BoardSkipReason }[]; reviewAt?: string }
+
+/**
+ * Сдача карточек по номерам, правила — как у `markBoardReview`: чужие, закрытые, уже сданные и те, что держит план,
+ * пропускаются с причиной, остальные уходят в Review одной записью. `owners` — сессия и её комнаты.
+ */
+export function submitTasks(db: DatabaseSync, command: TaskCommand, numbers: readonly string[], owners: readonly string[]): Promise<TasksSubmitted> {
+  // Комнаты в отпечаток не входят: повтор вызова после их изменения возвращает прежний ответ.
+  return runTaskCommand(db, command, { op: 'submit-tasks', numbers }, (tx): TasksSubmitted => {
+    const review: string[] = [];
+    const skipped: TasksSubmitted['skipped'] = [];
+    for (const number of numbers) {
+      const task = readTaskByNumber(db, tx.project.id, number);
+      const run = task && readOpenRun(db, task.id);
+      if (!task) skipped.push({ id: number, reason: 'missing' });
+      else if (task.column === 'done') skipped.push({ id: number, reason: 'done' });
+      else if (run?.kind === 'plan') skipped.push({ id: number, reason: 'plan' });
+      else if (!run || run.owner === null || !owners.includes(run.owner) || task.column === 'backlog') skipped.push({ id: number, reason: 'not-yours' });
+      else if (task.column === 'review') skipped.push({ id: number, reason: 'already' });
+      else { submitTaskRun(db, tx, run, owners); review.push(number); }
+    }
+    return { review, skipped, ...(review.length === 0 ? {} : { reviewAt: tx.at }) };
+  });
 }

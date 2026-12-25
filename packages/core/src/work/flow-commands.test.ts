@@ -20,10 +20,10 @@ import {
 } from './flow-store.js';
 import { addSession, transitionSession } from './map.js';
 import { resetProjectContextCache } from './project-context.js';
-import { createWork, updateMap } from './store.js';
-import { createTask, moveTask, readTaskMoveStates, releaseTask, removeTask, takeTask, type TaskCommand, type TaskOwner } from './task-commands.js';
+import { createWork, updateMap, writeLocked } from './store.js';
+import { createTask, moveTask, readTaskMoveStates, releaseTask, reservePlanTasks, removeTask, takeTask, type TaskCommand, type TaskOwner } from './task-commands.js';
 import type { Task } from './task-model.js';
-import { openTaskProject, readOpenRun, readTask, readTaskList } from './task-store.js';
+import { openTaskProject, readOpenRun, readTask, readTaskList, readTaskProject } from './task-store.js';
 
 const { DatabaseSync: Database } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
 
@@ -596,6 +596,19 @@ describe('Return и Stop', () => {
     await moveTask(db, command(), change(taskId), { toColumn: 'backlog', orderVersion: orderVersions.backlog, nextTaskId: tasks.find((one) => one.column === 'backlog')?.id }, { rule: false });
     expect(readFlowProposal(db, taskId)?.state).toBe('dismissed');
     await removeTask(db, command(), change(taskId));
+  });
+
+  it('план комнаты берёт карточку с готовым предложением и снимает его, а карточку идущего флоу не берёт', async () => {
+    const offered = await proposed();
+    const running = await started();
+    const reserve = (...taskIds: string[]) => writeLocked(db, () => reservePlanTasks(db, readTaskProject(db, projectId), {
+      projectPath: folder, workId, plan: { id: 'p-01', rev: 1, roomId: 'r-01', backlog: taskIds.map((id) => now(id).number) },
+    }));
+    await expect(reserve(offered.taskId, running.taskId)).rejects.toMatchObject(conflict);
+    expect(readFlowProposal(db, offered.taskId)!.state).toBe('ready');
+    await reserve(offered.taskId);
+    expect(readOpenRun(db, offered.taskId)!.kind).toBe('plan');
+    expect(readFlowProposal(db, offered.taskId)!.state).toBe('dismissed');
   });
 
   it('действия движка закрыты человеку и агенту, решения человека — всем остальным', async () => {

@@ -17,8 +17,9 @@ import { TASK_PRIORITIES, newTask, type Task, type TaskColumn } from './task-mod
 import { decideTaskMove, placeTask, type TaskMoveDecision, type TaskMoveRequirement, type TaskPlacement } from './task-move.js';
 import {
   TaskStoreError, allocateTaskNumber, bumpColumnOrder, columnOrderVersion, columnSlots, deleteTask, knownTaskProject, readLastRun, readOpenRun, readOpenRuns,
-  readTask, readTaskProject, saveTask, type TaskProject, type TaskRun,
+  readTask, readTaskByNumber, readTaskProject, saveTask, type TaskProject, type TaskRun,
 } from './task-store.js';
+import type { RoomPlan } from './types.js';
 
 /** Автор команд человека. Остальные авторы — агенты и правила. */
 export const TASK_HUMAN = 'human';
@@ -87,47 +88,50 @@ function requireWritable(project: TaskProject, generation: number): void {
  * поколение уже ушли вперёд; другой ввод — конфликт. Исключение тела откатывает всё. После возврата тела `tx` закрыт.
  */
 export function runTaskCommand<T>(db: DatabaseSync, command: TaskCommand, input: object, body: TaskCommandBody<T>): Promise<T> {
+  return writeLocked(db, () => applyTaskCommand(db, command, input, body));
+}
+
+/** Та же команда внутри уже открытой транзакции записи: фиксируется или откатывается вместе с ней (приём плана в `updateMap`). */
+export function applyTaskCommand<T>(db: DatabaseSync, command: TaskCommand, input: object, body: TaskCommandBody<T>): T {
   const { projectId, commandId, actor } = command;
-  return writeLocked(db, () => {
-    const project = readTaskProject(db, projectId);
-    const print = fingerprint(input);
-    const receipt = sql(db, 'SELECT fingerprint, result_json FROM task_commands WHERE project_id = ? AND caller = ? AND command_id = ?')
-      .get(projectId, actor, commandId);
-    if (receipt) {
-      if (receipt['fingerprint'] !== print) throw conflict();
-      return JSON.parse(String(receipt['result_json'])) as T;
-    }
-    requireWritable(project, command.generation);
-    // Свой ID, а не ключ автора: журнал различает команды только в пределах проекта, а перенос пишет и в чужой.
-    const id = randomUUID();
-    const at = new Date().toISOString();
-    let commandIndex = 0;
-    let open = true;
-    const requireOpen = (): void => {
-      if (!open) throw new Error('The task command has already finished');
-    };
-    const result = body({
-      project, at, actor,
-      event: (event) => {
-        requireOpen();
-        return appendTaskEvent(db, { projectId, ...event, commandId: id, commandIndex: commandIndex++, actor, at });
-      },
-      deliver: ({ key, target, payload }) => {
-        requireOpen();
-        sql(db, 'INSERT INTO task_outbox (project_id, effect_key, command_id, target, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-          .run(projectId, key, id, target, JSON.stringify(payload), at);
-      },
-    });
-    open = false;
-    if (typeof (result as { then?: unknown } | null | undefined)?.then === 'function') {
-      // Продолжение тела упрётся в закрытый `tx`; его отказ уже никто не ждёт.
-      void Promise.resolve(result).catch(() => undefined);
-      throw new Error('A task command body must be synchronous');
-    }
-    sql(db, 'INSERT INTO task_commands (id, project_id, caller, command_id, fingerprint, result_json, at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(id, projectId, actor, commandId, print, JSON.stringify(result), at);
-    return result;
+  const project = readTaskProject(db, projectId);
+  const print = fingerprint(input);
+  const receipt = sql(db, 'SELECT fingerprint, result_json FROM task_commands WHERE project_id = ? AND caller = ? AND command_id = ?')
+    .get(projectId, actor, commandId);
+  if (receipt) {
+    if (receipt['fingerprint'] !== print) throw conflict();
+    return JSON.parse(String(receipt['result_json'])) as T;
+  }
+  requireWritable(project, command.generation);
+  // Свой ID, а не ключ автора: журнал различает команды только в пределах проекта, а перенос пишет и в чужой.
+  const id = randomUUID();
+  const at = new Date().toISOString();
+  let commandIndex = 0;
+  let open = true;
+  const requireOpen = (): void => {
+    if (!open) throw new Error('The task command has already finished');
+  };
+  const result = body({
+    project, at, actor,
+    event: (event) => {
+      requireOpen();
+      return appendTaskEvent(db, { projectId, ...event, commandId: id, commandIndex: commandIndex++, actor, at });
+    },
+    deliver: ({ key, target, payload }) => {
+      requireOpen();
+      sql(db, 'INSERT INTO task_outbox (project_id, effect_key, command_id, target, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(projectId, key, id, target, JSON.stringify(payload), at);
+    },
   });
+  open = false;
+  if (typeof (result as { then?: unknown } | null | undefined)?.then === 'function') {
+    // Продолжение тела упрётся в закрытый `tx`; его отказ уже никто не ждёт.
+    void Promise.resolve(result).catch(() => undefined);
+    throw new Error('A task command body must be synchronous');
+  }
+  sql(db, 'INSERT INTO task_commands (id, project_id, caller, command_id, fingerprint, result_json, at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(id, projectId, actor, commandId, print, JSON.stringify(result), at);
+  return result;
 }
 
 /** Карточками напрямую управляет только человек; у агентов свои команды: предложить, взять, сдать. */
@@ -416,6 +420,7 @@ export function reassigned(db: DatabaseSync, tx: TaskCommandTx, task: Task, colu
 /**
  * Закрытая сессия и архивная комната карточку больше не держат. Сон, уход одного участника комнаты и архив всей работы
  * назначение сохраняют. Пока запуск ведёт диспетчер, его конец разбирает он сам: сначала сохраняет изменения.
+ * Карточку плана отпускает только план: отменённый, удалённый или принятый заново уже без неё.
  */
 function hasEnded(db: DatabaseSync, project: TaskProject, run: TaskRun): boolean {
   if (run.owner === null || run.workProjectPath === null) return false;
@@ -423,6 +428,10 @@ function hasEnded(db: DatabaseSync, project: TaskProject, run: TaskRun): boolean
   let ended: boolean;
   try {
     ended = viewMap(run.workProjectPath, workId, (map) => {
+      if (run.kind === 'plan') {
+        const plan = map.plans?.find((row) => row.id === run.initiator);
+        return !plan || plan.status === 'cancelled' || !plan.backlog.includes(readTask(db, project.id, run.taskId)!.number);
+      }
       if (!target.startsWith('r-')) return !map.sessions.some((row) => row.id === target && row.lifecycle !== 'closed');
       const room = map.rooms.find((row) => row.id === target);
       return room === undefined || isRoomArchived(room) || isRoomClosed(map, room);
@@ -437,7 +446,7 @@ function hasEnded(db: DatabaseSync, project: TaskProject, run: TaskRun): boolean
 }
 
 /** Запуск, выделенный под карточку: её перенос его останавливает. Общая сессия и комната карточку только отдают. */
-const isExclusive = ({ kind }: TaskRun): boolean => kind !== 'session' && kind !== 'room';
+const isExclusive = ({ kind }: TaskRun): boolean => kind !== 'session' && kind !== 'room' && kind !== 'plan';
 
 const setReleased = (db: DatabaseSync, runId: string, at: string): unknown =>
   sql(db, 'UPDATE task_runs SET released_at = ? WHERE id = ? AND released_at IS NULL').run(at, runId);
@@ -447,7 +456,7 @@ export function currentRun(db: DatabaseSync, tx: TaskCommandTx, taskId: string):
   const run = readOpenRun(db, taskId);
   if (!run || !hasEnded(db, tx.project, run)) return run;
   setReleased(db, run.id, tx.at);
-  tx.event({ kind: 'updated', taskId, runId: run.id, round: run.round, data: { released: run.owner, reason: 'owner-closed' } });
+  tx.event({ kind: 'updated', taskId, runId: run.id, round: run.round, data: { released: run.owner, reason: run.kind === 'plan' ? 'plan-ended' : 'owner-closed' } });
   return null;
 }
 
@@ -700,50 +709,109 @@ export async function moveTask(db: DatabaseSync, command: TaskCommand, change: T
   const note = move.note?.trim();
   if (note !== undefined && (note === '' || note.length > 65536 || note.includes('\0'))) throw invalid();
   const input = { op: 'move', taskId, version, toColumn, orderVersion, previousTaskId, nextTaskId, requires: [...requires].sort(), note };
-  return humanCommand(db, command, input, (tx) => {
-    const projectId = tx.project.id;
-    const { task, run, decision, work } = planMove(db, tx.project, change, move, context);
-    const from = task.column;
-    if (from === toColumn) return { ...reorder(db, tx, task, move), from };
-    const { closeAs } = decision;
-    const needs = (name: TaskMoveRequirement): boolean => decision.requires.includes(name);
-    if (needs('stop-run') && context.stopped !== run!.id) throw conflict();
-    const last = readLastRun(db, taskId);
-    if (!run) currentRun(db, tx, taskId);
-    revokeFlowProposal(db, tx, taskId);
+  return humanCommand(db, command, input, (tx) => applyMove(db, tx, change, { ...move, note }, context));
+}
 
-    const column = columnSlots(db, projectId, from);
-    const at = column.findIndex((slot) => slot.id === taskId);
-    const { position, closed, archivedAt, lastWorkAt } = task;
-    const before = { position, previousTaskId: column[at - 1]?.id ?? null, nextTaskId: column[at + 1]?.id ?? null, closed, archivedAt, lastWorkAt };
-    const placement = requirePlacement(db, projectId, toColumn, taskId, move);
-    renumber(db, placement);
-    const next: Task = {
-      ...task, column: toColumn, position: placement.position, closed: closeAs && { at: tx.at, kind: closeAs }, archivedAt: null,
-      lastWorkAt: tx.at, version: task.version + 1, updatedAt: tx.at,
-    };
-    saveTask(db, next);
-    for (const changed of [from, toColumn]) bumpColumnOrder(db, projectId, changed);
+function applyMove(db: DatabaseSync, tx: TaskCommandTx, change: TaskChange, move: TaskMove, context: TaskMoveContext): TaskMoveResult {
+  const { taskId } = change;
+  const { toColumn, note } = move;
+  const projectId = tx.project.id;
+  const { task, run, decision, work } = planMove(db, tx.project, change, move, context);
+  const from = task.column;
+  if (from === toColumn) return { ...reorder(db, tx, task, move), from };
+  const { closeAs } = decision;
+  const needs = (name: TaskMoveRequirement): boolean => decision.requires.includes(name);
+  if (needs('stop-run') && context.stopped !== run!.id) throw conflict();
+  const last = readLastRun(db, taskId);
+  if (!run) currentRun(db, tx, taskId);
+  revokeFlowProposal(db, tx, taskId);
 
-    const returned = needs('return-note');
-    const released = run !== null && (toColumn === 'backlog' || toColumn === 'done');
-    if (released) setReleased(db, run.id, tx.at);
-    const round = run && returned ? run.round + 1 : run?.round;
-    if (run && returned) sql(db, 'UPDATE task_runs SET round = ? WHERE id = ?').run(run.round + 1, run.id);
+  const column = columnSlots(db, projectId, from);
+  const at = column.findIndex((slot) => slot.id === taskId);
+  const { position, closed, archivedAt, lastWorkAt } = task;
+  const before = { position, previousTaskId: column[at - 1]?.id ?? null, nextTaskId: column[at + 1]?.id ?? null, closed, archivedAt, lastWorkAt };
+  const placement = requirePlacement(db, projectId, toColumn, taskId, move);
+  renumber(db, placement);
+  const next: Task = {
+    ...task, column: toColumn, position: placement.position, closed: closeAs && { at: tx.at, kind: closeAs }, archivedAt: null,
+    lastWorkAt: tx.at, version: task.version + 1, updatedAt: tx.at,
+  };
+  saveTask(db, next);
+  for (const changed of [from, toColumn]) bumpColumnOrder(db, projectId, changed);
 
-    const submission = work.submitted && last ? { runId: last.id, owner: last.owner } : null;
-    const seq = tx.event({
-      kind: toColumn === 'done' ? 'closed' : 'column', taskId, fromColumn: from, toColumn, ...(run ? { runId: run.id } : {}), ...(round === undefined ? {} : { round }),
-      data: {
-        before, ...(closeAs ? { closeAs } : {}),
-        ...(needs('accept') ? { decision: 'accept', acceptedBy: tx.actor, submission } : {}),
-        ...(returned ? { decision: 'return', note, submission } : {}),
-        ...(released ? { released: run.owner, reason: needs('stop-run') ? 'stopped' : needs('withdraw') ? 'withdrawn' : 'accepted' } : {}),
-      },
-    });
-    const text = returned ? `The human returned card ${task.number} "${task.title}" to you with a note:\n\n${note}\n\nContinue the work and report the card again when it is done.`
-      : needs('withdraw') ? `The human took card ${task.number} "${task.title}" back. Stop working on it: a later report will not move the card. Your session stays open.` : null;
-    if (text !== null && run?.owner) tx.deliver({ key: `move:${seq}`, target: run.owner, payload: { projectPath: run.workProjectPath, text } });
-    return { projectId, seq, task: next, from };
+  const returned = needs('return-note');
+  const released = run !== null && (toColumn === 'backlog' || toColumn === 'done');
+  if (released) setReleased(db, run.id, tx.at);
+  const round = run && returned ? run.round + 1 : run?.round;
+  if (run && returned) sql(db, 'UPDATE task_runs SET round = ? WHERE id = ?').run(run.round + 1, run.id);
+
+  const submission = work.submitted && last ? { runId: last.id, owner: last.owner } : null;
+  const seq = tx.event({
+    kind: toColumn === 'done' ? 'closed' : 'column', taskId, fromColumn: from, toColumn, ...(run ? { runId: run.id } : {}), ...(round === undefined ? {} : { round }),
+    data: {
+      before, ...(closeAs ? { closeAs } : {}),
+      ...(needs('accept') ? { decision: 'accept', acceptedBy: tx.actor, submission } : {}),
+      ...(returned ? { decision: 'return', note, submission } : {}),
+      ...(released ? { released: run.owner, reason: needs('stop-run') ? 'stopped' : needs('withdraw') ? 'withdrawn' : 'accepted' } : {}),
+    },
   });
+  const text = returned ? `The human returned card ${task.number} "${task.title}" to you with a note:\n\n${note}\n\nContinue the work and report the card again when it is done.`
+    : needs('withdraw') ? `The human took card ${task.number} "${task.title}" back. Stop working on it: a later report will not move the card. Your session stays open.` : null;
+  if (text !== null && run?.owner) tx.deliver({ key: `move:${seq}`, target: run.owner, payload: { projectPath: run.workProjectPath, text } });
+  return { projectId, seq, task: next, from };
+}
+
+/** Принятый план и работа, где он живёт. Карточками плана владеет его комната. */
+export interface TaskPlan { projectPath: string; workId: string; plan: Pick<RoomPlan, 'id' | 'rev' | 'roomId' | 'backlog'> }
+const planOwner = ({ workId, plan }: TaskPlan): string => `${workId}/${plan.roomId}`;
+const heldBy = (run: TaskRun, held: TaskPlan): boolean => run.kind === 'plan' && run.initiator === held.plan.id
+  && run.owner === planOwner(held) && run.workProjectPath === held.projectPath;
+
+/**
+ * Резервирует карточки принятого плана внутри транзакции приёма: недоступная карточка отклоняет весь набор вместе с приёмом.
+ * Свои карточки прежней ревизии остаются за планом, выбывшие отпускает `hasEnded`.
+ */
+export function reservePlanTasks(db: DatabaseSync, project: TaskProject, held: TaskPlan): void {
+  const { id: planId, rev, backlog } = held.plan;
+  const command = { projectId: project.id, commandId: randomUUID(), actor: TASK_HUMAN, generation: project.generation };
+  applyTaskCommand(db, command, { op: 'reserve-plan', planId, rev, backlog }, (tx) => {
+    for (const number of backlog) {
+      const task = readTaskByNumber(db, project.id, number);
+      const open = task && currentRun(db, tx, task.id);
+      if (open && heldBy(open, held)) continue;
+      if (!task || open || task.column === 'done' || (task.column === 'review' && readTaskWork(db, task).submitted)) {
+        throw new TaskStoreError('task-conflict', undefined, open?.owner, number);
+      }
+      revokeFlowProposal(db, tx, task.id);
+      const owner = planOwner(held);
+      const run = addRun(db, tx, task.id, planId, { kind: 'plan', workProjectPath: held.projectPath, owner, state: 'working' });
+      const next = reassigned(db, tx, task, 'in-progress');
+      tx.event({
+        kind: 'assigned', taskId: task.id, fromColumn: task.column, toColumn: next.column, runId: run.id, round: run.round, data: { taken: owner, planId, rev },
+      });
+    }
+    return null;
+  });
+}
+
+/**
+ * Итог завершённого плана для одной его карточки, внутри чужой транзакции. Карточка сдаётся в Review; если завершение
+ * подтвердил человек (`accepted`), той же транзакцией она принята. Без решения человека её дальше ведёт комната плана, и
+ * назначение становится обычным. Карточка, которую план уже не держит, — конфликт: новый круг не закрывается.
+ */
+export function finishPlanTask(db: DatabaseSync, project: TaskProject, held: TaskPlan, number: string, accepted: boolean): void {
+  const { id: planId, rev } = held.plan;
+  const command = (actor: string): TaskCommand => ({ projectId: project.id, commandId: randomUUID(), actor, generation: project.generation });
+  const input = { planId, rev, number };
+  const submitted = applyTaskCommand(db, command(TASK_SYSTEM), { op: 'submit-plan', ...input }, (tx) => {
+    const task = readTaskByNumber(db, project.id, number);
+    const run = task && readOpenRun(db, task.id);
+    if (!run || !heldBy(run, held)) throw new TaskStoreError('task-conflict', undefined, run?.owner, number);
+    if (!accepted) sql(db, "UPDATE task_runs SET kind = 'room' WHERE id = ?").run(run.id);
+    return submitTaskRun(db, tx, run).task;
+  });
+  if (!accepted) return;
+  applyTaskCommand(db, command(TASK_HUMAN), { op: 'accept-plan', ...input }, (tx) => applyMove(db, tx, { taskId: submitted.id, version: submitted.version }, {
+    toColumn: 'done', orderVersion: columnOrderVersion(db, project.id, 'done'), nextTaskId: columnSlots(db, project.id, 'done')[0]?.id, requires: ['accept'],
+  }, { rule: false }));
 }

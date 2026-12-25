@@ -68,7 +68,7 @@ import { readProjectMemory } from '../work/project-memory.js';
 import type { MemoryKind } from '../work/project-memory.js';
 import { readProjectPreferences } from '../work/project-preferences.js';
 import { workDb } from '../work/db.js';
-import { suggestTask } from '../work/task-agent-commands.js';
+import { submitTasks, suggestTask } from '../work/task-agent-commands.js';
 import { dbTaskProject, readTaskBacklog } from '../work/task-backlog-view.js';
 import { takeTask, type TaskCommand } from '../work/task-commands.js';
 import { TaskStoreError, readTaskByNumber, type TaskProject } from '../work/task-store.js';
@@ -1038,6 +1038,7 @@ async function report(
   context: McpContext,
   sessionId: string,
   args: Record<string, unknown>,
+  callId: string | undefined,
 ): Promise<unknown> {
   const status = enumArg(args, 'status', ['done', 'failed', 'progress'] as const);
   const summary = stringArg(args, 'summary');
@@ -1088,17 +1089,24 @@ async function report(
   const hint = status === 'done' ? closeFinishedHint(map, sessionId) : null;
   const next = [notice, hint].filter((part): part is string => part !== null).join(' ');
   // Карточки доски: только при done; при progress и failed номера молча не учитываются.
-  let board: { review: string[]; skipped: { id: string; reason: BoardSkipReason }[] } | undefined;
+  let board: { review: string[]; skipped: { id: string; reason: BoardSkipReason | 'host-required' }[] } | undefined;
   let backlogHint: string | undefined;
   if (status === 'done') {
     const takenBy = boardTakenBy(map, context.workId, sessionId);
     if (backlogIds.length > 0) {
-      const { review, skipped, reviewAt } = await markBoardReview(context.projectPath, backlogIds, takenBy, planBacklogIds(map));
+      const stored = dbTaskProject(workDb(), (await sharedProjectPaths(context.projectPath)).context.projectPath);
+      // Карточки проекта в базе сдаёт только хост. Итог к этому месту уже записан, поэтому без хоста это пропуск, а не ошибка.
+      const { review, skipped, reviewAt }: NonNullable<typeof board> & { reviewAt?: string } =
+        stored === null ? await markBoardReview(context.projectPath, backlogIds, takenBy, planBacklogIds(map))
+          : callId === undefined ? { review: [], skipped: backlogIds.map((id) => ({ id, reason: 'host-required' })) }
+            : await submitTasks(workDb(), hostCommand(stored, `${context.workId}/${sessionId}`, callId), backlogIds, takenBy);
       board = { review, skipped };
       if (reviewAt !== undefined) {
         try {
           await updateMap(context.projectPath, context.workId, (current) => {
             const author = requireSession(current, sessionId);
+            // Повтор вызова вернул прежнюю сдачу: её снимок уже записан.
+            if (author.boardReports?.some((row) => row.reviewAt === reviewAt && row.cardIds.join() === review.join())) return;
             const snapshot = { cardIds: review, reviewAt, summary, artifacts };
             author.boardReports = [...(author.boardReports ?? []), snapshot];
           }, { touch: false });
@@ -1222,7 +1230,8 @@ function boardTakenBy(map: WorkMap, workId: string, sessionId: string): string[]
 async function boardCardsHint(projectPath: string, takenBy: readonly string[]): Promise<string | undefined> {
   let ids: string[];
   try {
-    ids = (await readBoardItems(projectPath)).items
+    const stored = dbTaskProject(workDb(), (await sharedProjectPaths(projectPath)).context.projectPath);
+    ids = (stored === null ? await readBoardItems(projectPath) : readTaskBacklog(workDb(), stored.id)).items
       .filter((item) => item.state === 'in-progress' && item.taken !== undefined && takenBy.includes(item.taken))
       .flatMap((item) => item.id === null ? [] : [item.id]);
   } catch { return undefined; }
@@ -2121,7 +2130,7 @@ async function dispatch(
 
   if (name === 'publish_agent_plan') return publishAgentPlan(context, args);
   if (name === 'plan_tasks') return planTasks(context, sessionId, args);
-  if (name === 'report') return report(context, sessionId, args);
+  if (name === 'report') return report(context, sessionId, args, callId);
   if (name === 'wait_for') return waitFor(context, sessionId, args, signal);
   if (name === 'send_message') return sendMessage(context, sessionId, args);
   if (name === 'check_inbox') return checkInbox(context, sessionId);

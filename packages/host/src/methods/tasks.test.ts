@@ -5,25 +5,33 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FLOW_TASKS_FEATURE, METHODS, taskGetResult, taskHistoryResult, taskListResult } from '@parley/protocol';
 import type { TaskMethodResults } from '@parley/protocol';
-import { addBacklogItem, addSession, closeWorkDb, createWork, openTaskProject, sharedProjectPaths, suggestBacklog, updateMap, workDb } from '@parley/core';
+import { addBacklogItem, addSession, closeWorkDb, createWork, moveTask, openTaskProject, prepareTaskImport, readTaskByNumber, sharedProjectPaths, suggestBacklog, takeTask, switchTasksToDb, updateMap, withSharedProjectLock, workDb } from '@parley/core';
 import { connectRaw, hello, waitConnected } from '../../test/helpers.js';
 import type { RawMessage, TestClient } from '../../test/helpers.js';
 import { createBacklogService } from '../backlog/backlog-service.js';
 import type { BacklogService } from '../backlog/backlog-service.js';
 import { createTasksService } from '../backlog/tasks-service.js';
 import type { TasksService } from '../backlog/tasks-service.js';
+import type { TaskTransitions } from '../backlog/task-transition.js';
 import { createHostContext } from '../context.js';
 import type { AnyHandler } from '../context.js';
 import { hostPaths } from '../paths.js';
 import { createHostServer } from '../server.js';
 import { createBacklogHandlers } from './backlog.js';
+import { createTaskTransitionHandlers } from './task-transition.js';
 import { createTaskHandlers } from './tasks.js';
 
+/** Перевод проверен в `task-transition.test.ts`; здесь важно, что без признака до него не доходит. */
+const transitions: TaskTransitions = { get: vi.fn(), check: vi.fn(), run: vi.fn(), recover: vi.fn() };
 let root: string;
 let project: string;
 let server: Server;
 let services: { tasks: TasksService; backlog: BacklogService };
 const cardChanged = vi.fn();
+/** Диспетчер без запусков: сам переход настоящий, остановка и правила колонок проверены в его тестах. */
+const dispatcher: NonNullable<Parameters<typeof createTaskHandlers>[1]> = { cardChanged,
+  moveTask: ({ projectId, commandId, generation, taskId, version, ...move }) =>
+    moveTask(workDb(), { projectId, commandId, generation, actor: 'human' }, { taskId, version }, move, { rule: false }) };
 const clients: TestClient[] = [];
 
 beforeEach(async () => {
@@ -36,7 +44,7 @@ beforeEach(async () => {
   const handle = createHostContext({ version: 'fixture', paths: hostPaths(root), log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } as never,
     onIdleChange: vi.fn(), registerShutdownHook: vi.fn(), requestShutdown: async () => {} });
   server = createHostServer({ context: handle.context, token: 'token', helloTimeoutMs: 1000, notificationHandlers: {},
-    methodHandlers: { ...createBacklogHandlers(services.backlog), ...createTaskHandlers(services.tasks, { cardChanged }) } as Record<string, AnyHandler>,
+    methodHandlers: { ...createBacklogHandlers(services.backlog), ...createTaskHandlers(services.tasks, dispatcher), ...createTaskTransitionHandlers(transitions) } as Record<string, AnyHandler>,
     registerClient: handle.addClient, unregisterClient: (client) => { handle.removeClient(client); services.tasks.removeClient(client.id); services.backlog.removeClient(client.id); } });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(`${root}/s`, resolve); });
 });
@@ -132,6 +140,33 @@ describe('методы', () => {
     expect((await call('tasks.history', { projectId: id, after: 1 })).events[0]).toMatchObject({ seq: 2 });
   });
 
+  it('перенос: карточка отдаёт, из чего считаются последствия; неподтверждённые и устаревшие отклонены, повтор ключа — прежний ответ', async () => {
+    const { call, send } = await window();
+    const id = await stored();
+    const { work } = await createWork(project, { title: 'Work' });
+    await updateMap(project, work.id, (map) => { addSession(map, { provider: 'claude', label: 'Agent', task: '' }); });
+    const { task } = await call('tasks.create', { ...command(id), title: 'Card' });
+    expect(task.execution).toEqual({ owner: null, submitted: false, unaccepted: false, analysis: false });
+    await takeTask(workDb(), { ...command(id), actor: 'human', generation: 1 }, task.id, { projectPath: project, workId: work.id, sessionId: 's-01' });
+    const list = taskListResult.parse(await call('tasks.list', { projectPath: project }));
+    const card = list.tasks[0]!;
+    expect(card).toMatchObject({ column: 'in-progress', execution: { owner: { ref: `${work.id}/s-01`, exclusive: false }, submitted: false, unaccepted: true, analysis: false } });
+    expect((await call('tasks.get', { projectId: id, taskId: task.id })).task).toEqual(card);
+    const move = { projectId: id, taskId: task.id, version: card.version, toColumn: 'backlog', orderVersion: list.orderVersions.backlog };
+    const refused = { code: 'conflict', data: { code: 'task-conflict' } };
+    // Снять исполнителя без подтверждения нельзя; лишнее подтверждение — тоже расхождение.
+    const requires = ['confirm', 'withdraw'];
+    for (const extra of [{}, { requires: ['confirm'] }, { requires: ['confirm', 'stop-run'] }, { requires, version: 1 }, { requires, orderVersion: move.orderVersion + 1 }]) {
+      expect((await send('tasks.move', { ...move, ...command(id), ...extra })).error, JSON.stringify(extra)).toMatchObject(refused);
+    }
+    expect((await call('tasks.get', { projectId: id, taskId: task.id })).task).toEqual(card);
+    const confirmed = { ...move, ...command(id), requires };
+    const moved = await call('tasks.move', confirmed);
+    expect(taskGetResult.parse(moved).task).toMatchObject({ column: 'backlog', execution: { owner: null } });
+    expect(await call('tasks.move', confirmed)).toEqual(moved);
+    expect(readTaskByNumber(workDb(), id, 'b-001')!.version).toBe(moved.task.version);
+  });
+
   it('страницы списка читаются на одной позиции журнала; изменение между ними требует нового чтения', async () => {
     const { call, send } = await window();
     const id = await stored();
@@ -173,17 +208,18 @@ it('ни один записывающий метод задач не прохо
   const change = { projectId: id, taskId: task.id, version: 1 };
   const params: Record<string, object> = {
     'tasks.create': { projectId: id, title: 'Late' }, 'tasks.update': { ...change, patch: { title: 'Late' } }, 'tasks.remove': change,
-    'tasks.transfer': { ...change, toProjectId: otherId },
+    'tasks.transfer': { ...change, toProjectId: otherId }, 'tasks.move': { ...change, toColumn: 'done', orderVersion: 0 },
+    'tasks.transition.check': { projectPath: project, to: 'files' }, 'tasks.transition.run': { projectId: id, checkId: 'x' },
   };
-  const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe'];
+  const reads = ['tasks.list', 'tasks.get', 'tasks.history', 'tasks.subscribe', 'tasks.unsubscribe', 'tasks.transition.get'];
   const writers = Object.keys(METHODS).filter((name) => name.startsWith('tasks.') && !reads.includes(name));
   // Появился новый пишущий метод — здесь нужен его ввод.
   expect(writers.sort()).toEqual(Object.keys(params).sort());
   const old = await window([]);
-  const handlers = createTaskHandlers(services.tasks) as unknown as Record<string, (params: object, request?: unknown) => Promise<unknown>>;
+  const handlers = { ...createTaskHandlers(services.tasks, dispatcher), ...createTaskTransitionHandlers(transitions) } as unknown as Record<string, (params: object, request?: unknown) => Promise<unknown>>;
   const denied = { code: 'bad_request', data: { code: 'task-forbidden' } };
   for (const name of writers) {
-    const input = { ...params[name], commandId: `denied-${name}` };
+    const input = { ...params[name], ...(name.startsWith('tasks.transition.') ? {} : { commandId: `denied-${name}` }) };
     expect((await old.send(name, input)).error, name).toMatchObject(denied);
     await expect(handlers[name]!(input), name).rejects.toMatchObject(denied);
     await expect(handlers[name]!(input, { client: { features: new Set() } }), name).rejects.toMatchObject(denied);
@@ -191,6 +227,7 @@ it('ни один записывающий метод задач не прохо
   expect(await call('tasks.list', { projectPath: project })).toEqual(before);
   expect((await call('tasks.list', { projectPath: other })).tasks).toEqual([]);
   expect((await old.call('tasks.list', { projectPath: project })).tasks).toHaveLength(1);
+  expect([transitions.check, transitions.run].flatMap((method) => vi.mocked(method).mock.calls)).toEqual([]);
 });
 
 describe('подписки', () => {
@@ -210,6 +247,21 @@ describe('подписки', () => {
     await vi.waitFor(() => expect(one.events).toHaveLength(3));
     expect(two.events).toHaveLength(count);
     expect((await one.send('tasks.subscribe', { projectId: 'unknown' })).error).toMatchObject({ data: { code: 'task-not-found' } });
+  });
+
+  it('правка файла переведённого проекта мимо Parley приходит тем же событием', async () => {
+    const { call, events } = await window();
+    await addBacklogItem(project, { title: 'Card' });
+    const plan = await prepareTaskImport(project);
+    if (plan.state !== 'staged') throw new Error(JSON.stringify(plan));
+    const { id } = await openTaskProject(workDb(), project);
+    const paths = await sharedProjectPaths(project);
+    expect(await withSharedProjectLock(paths, () => switchTasksToDb(paths, plan.importId))).toEqual({ state: 'done' });
+    await call('tasks.subscribe', { projectId: id });
+    const count = events.length;
+    await writeFile(path.join(project, '.parley', 'board.json'), '{"version":1,"items":{}}');
+    await vi.waitFor(() => expect(events.length).toBeGreaterThan(count));
+    expect(events.at(-1)).toMatchObject({ event: 'tasks.changed', data: { projectId: id } });
   });
 
   it('прежняя подписка backlog.changed узнаёт об изменениях базы, в том числе о предложениях', async () => {

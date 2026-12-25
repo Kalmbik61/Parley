@@ -9,6 +9,8 @@ import { listBacklogSuggestions, suggestBacklog } from './backlog-suggestions.js
 import { addBacklogItem, readBacklogLocal, updateBacklogItem } from './backlog.js';
 import { boardMove, boardTake, readBoardItems } from './board.js';
 import { WORK_DB_FILE, closeWorkDb, workDb } from './db.js';
+import { dismissFlowProposal, recordFlowAttempt, requestFlow } from './flow-commands.js';
+import { readFlowProposal } from './flow-store.js';
 import { addSession, transitionSession } from './map.js';
 import { createWork, sharedProjectPaths, updateMap, writeLocked } from './store.js';
 import { acceptTaskSuggestion, createTask, orderTask, releaseTask, removeTask, takeTask, updateTask, type TaskCommand } from './task-commands.js';
@@ -195,6 +197,20 @@ describe('выгрузка', () => {
     if (plan.state !== 'blocked') throw new Error(plan.state);
     expect(plan.problems.map((row) => `${row.code} ${row.number}`)).toEqual(expect.arrayContaining(['card-busy b-006', 'card-busy b-002', 'card-unrepresentable b-001']));
     expect(db().mode).toBe('db');
+  });
+
+  it('карточка идущего флоу и разбора останавливает возврат к файлам, пока флоу не кончился', async () => {
+    await seed();
+    await convert();
+    const start = { attemptId: 'a-1', agent: 'lead', agentHash: null, provider: 'any', model: null, brief: 'Do it' };
+    await requestFlow(workDb(), command(), see('b-001'), start, 'sha-0');
+    expect(await prepareTaskExport(project)).toMatchObject({ state: 'blocked', problems: [{ code: 'card-busy', number: 'b-001' }] });
+    const { taskId, version } = readFlowProposal(workDb(), task('b-001').id)!;
+    await dismissFlowProposal(workDb(), command(), { taskId, version });
+    // Процесс разбора ещё может быть жив: карточка свободна после доказанной отмены.
+    expect(await prepareTaskExport(project)).toMatchObject({ state: 'blocked' });
+    await recordFlowAttempt(workDb(), { ...command(), actor: 'system' }, 'a-1', 'cancel');
+    expect(await prepareTaskExport(project)).toMatchObject({ state: 'prepared' });
   });
 });
 

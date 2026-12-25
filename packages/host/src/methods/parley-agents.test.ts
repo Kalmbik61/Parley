@@ -1,15 +1,15 @@
 import { chmod, mkdir, readdir, rm, symlink, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { activityOf, addBacklogItem, addSession, boardTake, createWork, markBoardReview, updateMap, AGENT_COLORS, agentColor, agentFileText, AGENT_FILE_STEM, AGENTS_MAX, BOARD_START_DELAY_MS, BOARD_WAIT_MAX_MS, listAgentProposals, openMemoryDb, PROVIDERS, proposeAgent, readParleyAgent } from '@parley/core';
+import { activityOf, addBacklogItem, addSession, boardTake, createWork, markBoardReview, openTaskProject, updateMap, AGENT_COLORS, agentColor, agentFileText, AGENT_FILE_STEM, AGENTS_MAX, BOARD_START_DELAY_MS, BOARD_WAIT_MAX_MS, listAgentProposals, openMemoryDb, PROVIDERS, proposeAgent, readParleyAgent, workDb } from '@parley/core';
 import type { AgentColor, DispatchRow } from '@parley/core';
 import type { ProviderEntry } from '@parley/core';
-import { METHODS, parleyAgentsMethodSchemas, refKey } from '@parley/protocol';
+import { FLOW_TASKS_FEATURE, METHODS, parleyAgentsMethodSchemas, refKey } from '@parley/protocol';
 import { isRemoteForbidden } from '@parley/protocol/remote';
 import type { Params, Result, SessionRef } from '@parley/protocol';
 import { removeHome, tempHome } from '../../test/helpers.js';
 import { createDispatchStore } from '../board/dispatch-store.js';
-import type { RequestInfo } from '../context.js';
+import type { AnyHandler, RequestInfo } from '../context.js';
 import { hostText, type HostText } from '../host-text.js';
 import { RUN_MINUTES_DEFAULT } from '../parley-agents/run-executor.js';
 import type { RunHandle, RunRequest, RunResult } from '../parley-agents/run-executor.js';
@@ -617,7 +617,7 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
       notify: vi.fn(), changed: vi.fn(), now: () => clock.at,
     });
     const methods = createParleyAgentsHandlers(home, {
-      runs, providers, ready: readsReady, projectKnown: (projectPath) => projectPath === PROJECT, activity: { db, dispatch },
+      runs, providers, ready: readsReady, projectKnown: (projectPath) => projectPath === PROJECT || projectPath === home, activity: { db, dispatch },
       session: { readiness: async () => ({ ok: true }), scheduledProblem, dispatcher: { checkAgentRun: vi.fn(), checkWaiting: vi.fn(), delegate: vi.fn() } },
       schedules: { store, rearm, runNow: scheduler.runNow, now: () => clock.at },
     });
@@ -895,6 +895,25 @@ describe('agents.schedules, agents.saveSchedule, agents.setSchedule, agents.dele
     expect(t.fakes[0]?.request).toMatchObject({ agent: 'reviewer', projectPath: PROJECT, task: 'Saved task', provider: 'claude', model: 'opus' });
     expect(t.runs.list({ scheduleId: id })[0]).toMatchObject({ trigger: 'schedule', scheduleId: id, agentHash: before?.agentHash });
     expect(t.store.get(id)).toEqual(before);
+  });
+
+  it('проект с карточками в базе: окно без flowTasksV1 не запускает агента, которому нужна карточка; Reads запускает', async () => {
+    const t = setup();
+    t.addWork('w-1', home);
+    await seed('fixer', agentFileText({ name: 'Fixer', description: 'Fixes', tools: [], instructions: 'Fix.', mode: 'session' }));
+    await seed();
+    const card = await t.run('agents.saveSchedule', sched({ projectPath: home, agent: 'fixer', workId: 'w-1', sessionAccess: 'full', startWithoutMe: true }));
+    const reads = await t.run('agents.saveSchedule', sched({ projectPath: home }));
+    const { id: projectId } = await openTaskProject(workDb(), home);
+    workDb().prepare("UPDATE task_projects SET mode = 'db', generation = 1 WHERE id = ?").run(projectId);
+    const params = { stem: 'fixer', projectPath: home, provider: 'claude', task: 'Fix', workId: 'w-1', accept: ['run', 'card'] } as Params<'agents.runNow'>;
+    const moved = { code: 'conflict', data: { code: 'backlog-moved' } };
+    await expect(t.run('agents.runNow', params)).rejects.toMatchObject(moved);
+    await expect(t.run('agents.runScheduleNow', { id: card.id })).rejects.toMatchObject(moved);
+    expect(workDb().prepare('SELECT COUNT(*) AS n FROM tasks').get()).toEqual({ n: 0 });
+    expect(await t.run('agents.runScheduleNow', { id: reads.id })).toMatchObject({ kind: 'run' });
+    const flow = { ...request(), client: { features: new Set([FLOW_TASKS_FEATURE]) } as unknown as RequestInfo['client'] };
+    await expect((t.methods['agents.runNow'] as AnyHandler)(params as never, flow)).rejects.not.toMatchObject(moved);
   });
 
   it.each([
