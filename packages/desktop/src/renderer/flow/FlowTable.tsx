@@ -38,7 +38,7 @@ const NO_ACTIONS: TaskCardActions = {};
 
 /** С какого момента задача в нынешней колонке; где хост этого не отдаёт, времени нет. */
 const since = (task: FlowTask): string | null =>
-  task.column === 'review' ? task.submittedAt ?? null : task.column === 'done' ? task.closed?.at ?? null : null;
+  task.column === 'review' ? task.submittedAt ?? null : task.column === 'done' ? task.closed?.at ?? null : task.column === 'in-progress' ? task.lastWorkAt : null;
 
 const Row = memo(function Row({ bridge, projectPath, task, today, actions, rule, index, measure, selected }: {
   bridge: BoardBridge; projectPath: string; task: FlowTask; today: string; actions: TaskCardActions; rule: string | undefined;

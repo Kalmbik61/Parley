@@ -303,7 +303,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
           </div>
         </div>
       )}
-      {card.item.review !== undefined && <div className={muted}>{S.board.reported(relativeTimeAgo(card.item.review, now))}</div>}
+      {card.item.review !== undefined && !byHand && <div className={muted}>{S.board.reported(relativeTimeAgo(card.item.review, now))}</div>}
       {reviewFailure !== null && (
         <div className="line-clamp-3 min-w-0 text-xs text-destructive [overflow-wrap:anywhere]" data-task-review-failed="">
           {S.board.reviewRunFailed(reviewFailure.detail || (reviewFailure.reason === null ? S.board.failed : S.board.dispatch.reason[reviewFailure.reason]))}

@@ -100,7 +100,7 @@ test('вопрос на разборе, пауза с Continue, приёмка �
   await form.locator('[data-new-task-box] textarea').press('Enter');
   await expect(window.getByRole('dialog')).toHaveCount(0, { timeout: 20_000 });
   await window.locator('article[data-task]').click();
-  const panel = window.locator('[data-task-panel]');
+  const panel = window.locator('[data-task-panel]:visible');
 
   // Ж1: вопрос разбора виден с вариантами, ответ уходит.
   const parse = await attemptOf('parse');
@@ -120,10 +120,14 @@ test('вопрос на разборе, пауза с Continue, приёмка �
   const develop = await attemptOf('develop');
   await window.evaluate(ref => (globalThis as unknown as { parley: { call(m: string, p: unknown): Promise<unknown> } }).parley.call('sessions.stop', { ref }),
     { projectPath: project, workId: develop.workId, sessionId: develop.sessionId });
+  // Ж3: «Open session» открывает вкладку скрытого рабочего пространства, а в сайдбаре его нет.
+  await panel.locator('[data-flow-action="open-session"]').click({ timeout: 40_000 });
+  await expect(window.locator(`[data-testid="terminal"], .xterm`).first()).toBeVisible({ timeout: 20_000 });
+  await expect(window.locator('[data-work-key]:not([role="tab"])')).toHaveCount(1);
+  await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
+  await window.locator('article[data-task]:visible').click();
   await panel.locator('[data-flow-action="continue"]').click({ timeout: 40_000 });
   await expect(panel.getByRole('alert')).toHaveCount(0);
-  // Ж3: служебные рабочие пространства команды в сайдбар не попадают.
-  await expect(window.locator('[data-work-key]:not([role="tab"])')).toHaveCount(1);
   const resumed = await attemptOf('develop');
   await writeFile(path.join(resumed.copyPath!, 'b.txt'), 'blue\n');
   await submitFlow(workDb(), command(actor(resumed)), { taskId: resumed.taskId, attemptId: resumed.id, criteriaVersion: resumed.criteriaVersion, summary: 'Painted it', artifacts: [] });
@@ -132,7 +136,7 @@ test('вопрос на разборе, пауза с Continue, приёмка �
   const accept = panel.getByRole('button', { name: 'Accept', exact: true });
   await expect(accept).toHaveCount(1, { timeout: 60_000 });
   await accept.click();
-  await expect(window.locator('section[data-flow-column][aria-label="Done"] article[data-task]')).toHaveCount(1, { timeout: 60_000 });
+  await expect(window.locator('section[data-flow-column][aria-label="Done"] article[data-task]:visible')).toHaveCount(1, { timeout: 60_000 });
   await expect(panel.locator('[data-proposal-start]')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
