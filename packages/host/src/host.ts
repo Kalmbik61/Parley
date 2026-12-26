@@ -885,7 +885,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       attempts: (ref, request) => attemptsEndpoint.perform(ref, request, () => browserEndpoint.isRegistered(ref)),
       // Собирается ниже, вместе с обработчиками методов.
       manage: (ref, request) => manageAgents(ref, request),
-      flow: createFlowEndpoint(workDb, log, (...proposal) => flowEngine!.proposalProblems(...proposal)),
+      flow: createFlowEndpoint(workDb, log, () => flowEngine!),
       turnBoundary: turnBoundarySource(worksService, activityService),
       // Лента ёмкости заведена ниже по файлу; вызов поздний, как у `sessionsService`. Сбой снимка не должен ронять
       // инструмент: `null` — в ответе `machine: null`.

@@ -22,6 +22,10 @@ type Problem = { problem: HostText | string };
 
 export const english = (text: HostText | string): string => (typeof text === 'string' ? text : text.english);
 
+/** Назван ли агент в тексте: ID или имя целым словом. */
+const names = (text: string, { stem, name }: Pick<ParleyAgent, 'stem' | 'name'>): boolean => [stem, name]
+  .some((word) => new RegExp(`(?<![\\p{L}\\p{N}_-])${word.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}(?![\\p{L}\\p{N}_-])`, 'iu').test(text));
+
 export function createFlowOrchestrator(deps: FlowOrchestratorDeps) {
   const settle = async (projectPath: string, agent: ParleyAgent, ready: FlowOrchestratorDeps['ready']): Promise<{ agent: FlowAgent } | Problem> => {
     if (agent.provider === undefined) return { problem: hostText('flowAgentProvider', { agent: agent.name }) };
@@ -91,6 +95,16 @@ export function createFlowOrchestrator(deps: FlowOrchestratorDeps) {
         });
       });
       return errors;
+    },
+    /**
+     * Почему вопрос разбора не для человека: он предлагает выбрать агента, а выбирает сам разбор. Спросить можно, если агент
+     * не готов или человек сам назвал его в `said`.
+     */
+    async questionProblems(projectPath: string, question: string, said: string): Promise<string[]> {
+      const asked = (await deps.listAgents()).agents.filter((agent) => names(question, agent));
+      if (asked.length === 0 || asked.some((agent) => names(said, agent))) return [];
+      if ((await Promise.all(asked.map(({ stem }) => choose(projectPath, stem)))).some((one) => 'problem' in one)) return [];
+      return ['The person does not choose between the agents, you do. Take the one whose description fits best, say in `why` what is not ideal about it, for example the same vendor as the developer, and hand in your proposal. If your question is about something else, ask it again without naming agents.'];
     },
   };
 }

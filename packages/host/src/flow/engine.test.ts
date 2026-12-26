@@ -270,6 +270,8 @@ describe('Оркестратор', () => {
     expect(await engine.proposalProblems(project, fresh, output)).toEqual([expect.stringContaining('"Fast"')]);
     expect(await engine.proposalProblems(project, known, output)).toEqual([expect.stringContaining('"It is blue"')]);
     expect(await engine.proposalProblems(project, fresh, { ...output, criteria: [{ text: 'Fast', author: 'human' }] })).toEqual([]);
+    expect(await engine.questionProblems(project, fresh, 'May dev test it?')).toHaveLength(1);
+    expect(await engine.questionProblems(project, { ...fresh, input: { wishes: 'Let dev build it' } }, 'May dev test it?')).toEqual([]);
   });
 });
 

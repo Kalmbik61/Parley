@@ -114,3 +114,22 @@ describe('что принять', () => {
 it('имён вендоров в файле нет', () => {
   expect(readFileSync(new URL('./orchestrator.ts', import.meta.url), 'utf8')).not.toMatch(/claude|codex|qwen|kimi|grok|opencode|\bglm\b|openai|anthropic|gemini/i);
 });
+
+describe('вопрос разбора', () => {
+  const ask = (question: string, said = 'Keep the filters') => orchestrator.questionProblems('/project', question, said);
+
+  it('выбирать готового агента человека не просят', async () => {
+    library = [agent('builder', 'one', { name: 'Разработчик' }), agent('checker', 'one', { name: 'Проверяющий' })];
+    const refused = [expect.stringContaining('you do')];
+    expect(await ask('Можно назначить checker (One) на test, если builder того же вендора?')).toEqual(refused);
+    expect(await ask('Кто проверит: проверяющий?')).toEqual(refused);
+  });
+
+  it('спросить можно о деле, о неготовом агенте и о том, кого назвал человек', async () => {
+    expect(await ask('Which filters: all or only the saved ones?')).toEqual([]);
+    expect(await ask('Should the device idle?')).toEqual([]);
+    expect(await ask('May tester check it instead of dev?', 'Let dev check it')).toEqual([]);
+    busy = { large: { reason: 'setup', text: 'Sign in first' } };
+    expect(await ask('tester is not available. Take dev?')).toEqual([]);
+  });
+});

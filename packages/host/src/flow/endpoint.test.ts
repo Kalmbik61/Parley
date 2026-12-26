@@ -32,6 +32,8 @@ let registry: ReturnType<typeof createBrowserEndpoint>;
 let endpoint: ReturnType<typeof createToolsEndpoint>;
 const warn = vi.fn();
 const proposals = vi.fn<(project: string, attempt: unknown, output: unknown) => Promise<string[]>>(async () => []);
+const questions = vi.fn<(project: string, attempt: unknown, question: string) => Promise<string[]>>(async () => []);
+const checks = () => ({ proposalProblems: proposals, questionProblems: questions });
 
 const db = () => workDb();
 const command = (actor = 'human'): TaskCommand => ({ projectId, commandId: `c-${++key}`, actor, generation: 1 });
@@ -121,11 +123,12 @@ beforeEach(async () => {
   await saveConfig({ worktreeRoot: path.join(root, 'copies') });
   warn.mockClear();
   proposals.mockClear();
+  questions.mockClear();
   const log = { info() {}, warn, error() {} };
   registry = createBrowserEndpoint({ log, clients: () => [], roomsOf: () => [] });
   endpoint = createToolsEndpoint({
     log, authenticate: (req) => registry.authenticate(req),
-    contextFor: (ref, snapshot) => hostToolContext(ref, snapshot, { providerRows: async () => [], onWorksChange: () => () => {}, flow: createFlowEndpoint(workDb, log, proposals) }),
+    contextFor: (ref, snapshot) => hostToolContext(ref, snapshot, { providerRows: async () => [], onWorksChange: () => () => {}, flow: createFlowEndpoint(workDb, log, checks) }),
   });
 });
 afterEach(async () => {
@@ -278,13 +281,27 @@ describe('вопрос', () => {
     expect(await call(dev, 'task_ask', { ...args, text: 'Other?' })).toMatch(/^conflict/);
     expect(readFlowQuestions(db(), dev.taskId)).toMatchObject([{ text: 'Which blue?', options: ['Sky', 'Navy'], state: 'open' }]);
     expect(await call(dev, 'task_submit')).toMatch(/^invalid.*still open/);
+    expect(questions).not.toHaveBeenCalled();
+  });
+
+  it('вопрос разбора, который не для человека, возвращается автору и человека не зовёт', async () => {
+    const parse = await parsing();
+    questions.mockResolvedValueOnce(['Choose the agent yourself.']);
+    const args = { commandId: 'q-1', text: 'May dev test it?', options: ['Yes', 'No'] };
+    expect(await call(parse, 'task_ask', args)).toMatch(/^invalid: Choose the agent yourself/);
+    expect(questions).toHaveBeenCalledWith(project, expect.objectContaining({ id: parse.attemptId }), 'May dev test it?\nYes\nNo');
+    expect(readFlowQuestions(db(), parse.taskId)).toEqual([]);
+    const asked = await call(parse, 'task_ask', { commandId: 'q-1', text: 'Which blue?' });
+    expect(asked).toMatchObject({ state: 'open' });
+    questions.mockResolvedValueOnce(['Late']);
+    expect(await call(parse, 'task_ask', { commandId: 'q-1', text: 'Which blue?' })).toEqual(asked);
   });
 });
 
 describe('сбой', () => {
   it('причина идёт в журнал, агенту — повторить тем же ключом', async () => {
     const dev = await developing();
-    const perform = createFlowEndpoint(() => { throw new Error('disk I/O error at /private/db'); }, { warn }, proposals);
+    const perform = createFlowEndpoint(() => { throw new Error('disk I/O error at /private/db'); }, { warn }, checks);
     const failed = await perform(dev.ref, { tool: 'task_ask', taskId: dev.taskId, attemptId: dev.attemptId, commandId: 'k', text: 'Which?' }).catch((error: unknown) => String(error));
     expect(failed).toMatch(/unavailable.*same commandId/);
     expect(failed).not.toContain('disk');

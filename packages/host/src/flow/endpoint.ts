@@ -59,8 +59,13 @@ function refusal(error: unknown): Error {
   return new Error('unavailable: the tasks of this project cannot be changed now. Ask the person.');
 }
 
-/** `proposalProblems` — почему предложение команды принять нельзя. */
-export function createFlowEndpoint(database: () => DatabaseSync, log: Pick<Log, 'warn'>, proposalProblems: (projectPath: string, attempt: FlowAttempt, output: unknown) => Promise<string[]>): (ref: SessionRef, request: FlowToolRequest) => Promise<object> {
+/** Что хост проверяет у разбора сам: почему нельзя принять его предложение и почему его вопрос не для человека. */
+export interface FlowParseChecks {
+  proposalProblems(projectPath: string, attempt: FlowAttempt, output: unknown): Promise<string[]>;
+  questionProblems(projectPath: string, attempt: FlowAttempt, question: string): Promise<string[]>;
+}
+
+export function createFlowEndpoint(database: () => DatabaseSync, log: Pick<Log, 'warn'>, parse: () => FlowParseChecks): (ref: SessionRef, request: FlowToolRequest) => Promise<object> {
   async function perform(ref: SessionRef, request: FlowToolRequest): Promise<object> {
     const db = database();
     const project = knownTaskProject(db, ref.projectPath);
@@ -68,6 +73,11 @@ export function createFlowEndpoint(database: () => DatabaseSync, log: Pick<Log, 
     const { taskId, attemptId, commandId } = request;
     const command: TaskCommand = { projectId: project.id, commandId, actor: `${ref.workId}/${ref.sessionId}`, generation: project.generation };
     if (request.tool === 'task_ask') {
+      if (!isTaskCommandDone(db, command)) {
+        const { attempt } = ownFlowAttempt(db, command, request);
+        const problems = attempt.stage === 'parse' ? await parse().questionProblems(project.path, attempt, [request.text, ...request.options ?? []].join('\n')) : [];
+        if (problems.length > 0) throw invalid(problems);
+      }
       const { questionId, state } = await askFlow(db, command, { taskId, attemptId, text: request.text, options: request.options });
       return { questionId, state, next: 'End your turn now. The answer comes back to you.' };
     }
@@ -76,7 +86,7 @@ export function createFlowEndpoint(database: () => DatabaseSync, log: Pick<Log, 
     let artifacts: FlowSubmit['artifacts'] = names.map((name) => ({ path: name, sha256: '', file: '' }));
     if (!isTaskCommandDone(db, command)) {
       const { attempt } = ownFlowAttempt(db, command, request);
-      const problems = attempt.stage === 'parse' ? await proposalProblems(project.path, attempt, output) : [];
+      const problems = attempt.stage === 'parse' ? await parse().proposalProblems(project.path, attempt, output) : [];
       if (problems.length > 0) throw invalid(problems);
       artifacts = await inspect(project.path, attempt, names);
     }

@@ -61,6 +61,8 @@ export interface RunningFlowEngine extends FlowEngine {
   settled(projectPath: string): Promise<void>;
   /** Почему предложение разбора принять нельзя: словами для его автора. */
   proposalProblems(projectPath: string, attempt: FlowAttempt, output: unknown): Promise<string[]>;
+  /** Почему вопрос разбора человеку задавать не надо. */
+  questionProblems(projectPath: string, attempt: FlowAttempt, question: string): Promise<string[]>;
 }
 
 /** Через сколько повторить поручение, которое терминал не принял, и сколько терпеть неудачный снимок. */
@@ -583,6 +585,12 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     proposalProblems(projectPath, attempt, output) {
       const criteria = readFlowCriteria(db(), attempt.taskId).filter(({ author, removedAt }) => author === 'human' && removedAt === null).map(({ text }) => text);
       return orchestrator.problems(projectPath, output, [...new Set([...attempt.input?.criteria ?? [], ...criteria])]);
+    },
+    questionProblems(projectPath, attempt, question) {
+      const task = readTask(db(), attempt.projectId, attempt.taskId);
+      const said = [task?.title, task?.description, attempt.input?.wishes, ...attempt.input?.criteria ?? [],
+        ...readFlowQuestions(db(), attempt.taskId).map(({ answer }) => answer)];
+      return orchestrator.questionProblems(projectPath, question, said.join('\n'));
     },
     async startCheck(projectPath, stages) {
       const head = await requireHead(projectPath);

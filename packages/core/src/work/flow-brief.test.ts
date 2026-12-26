@@ -20,6 +20,11 @@ describe('задание этапа', () => {
     expect(FLOW_ROLE_DRAFTS[stage]).not.toBe('');
   });
 
+  it('разбор сам выбирает агентов: один вендор — не повод спрашивать', () => {
+    expect(FLOW_ROLE_DRAFTS.parse).toContain('not a condition of the person');
+    expect(FLOW_ROLE_DRAFTS.parse).toContain('or which agent to take: that is your decision');
+  });
+
   it('проверяющему сказано не править код, запускать простые команды и писать «ожидали / получили»', () => {
     for (const stage of ['test', 'review'] as const) {
       expect(buildFlowBrief({ ...input, stage })).toContain('do not fix the code');
