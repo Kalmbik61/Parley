@@ -202,6 +202,17 @@ describe('снимок', () => {
     expect(kept).toMatchObject({ removed: false, reason: 'excluded', files: expect.arrayContaining(files) });
   });
 
+  it('сборку и журналы пропускает, только если их называет само правило', async () => {
+    appendFileSync(path.join(project, '.gitignore'), '\ndata/*\n*.csv\n/packages/*/dist/*\n[Bb]in/\nnpm-debug.log*\nbuild/\n');
+    git(project, 'commit', '-qam', 'rules');
+    copy = await newCopy('s-02');
+    for (const name of ['packages/a/dist/x.js', 'bin/app', 'npm-debug.log', 'lib/build/x.js']) write(copy.path, name, 'x');
+    expect(await copyLeftovers(project, copy, null)).toEqual([]);
+    const files = ['data/a.csv', 'data/out/result.csv', 'data/report.log', 'reports/out/a.csv'];
+    for (const name of files) write(copy.path, name, 'x');
+    expect(await copyLeftovers(project, copy, null)).toEqual(files);
+  });
+
   it('повтор берёт ту же ссылку и копию не читает; без изменений снимок — сама база', async () => {
     write(copy.path, 'a.txt', 'one\n');
     const { head } = input();
