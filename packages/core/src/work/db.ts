@@ -1036,9 +1036,9 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   { version: 43, up: (db) => addColumns(db, [['task_runs', 'waiting_since', 'TEXT']]) },
   // 44: части, на которые команда поделила задачу (этап 7, задача 7.9а.1).
   { version: 44, up: (db) => addColumns(db, [['task_runs', 'parts_json', 'TEXT']]) },
-  // 46: части задачи делают одновременно — попытка одна на часть, а не на запуск; размер копии нужен, чтобы хватило диска
+  // 45: части задачи делают одновременно — попытка одна на часть, а не на запуск; размер копии нужен, чтобы хватило диска
   // (этап 7, задача 7.9в).
-  { version: 46, up: (db) => {
+  { version: 45, up: (db) => {
     addColumns(db, [['task_attempts', 'copy_bytes', 'INTEGER']]);
     db.exec(`DROP INDEX IF EXISTS task_attempts_active;
 CREATE UNIQUE INDEX task_attempts_active ON task_attempts (run_id, part) WHERE ended_at IS NULL AND run_id IS NOT NULL;`);
