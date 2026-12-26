@@ -23,7 +23,7 @@ import type { Log } from '../log.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
 import type { FlowEngine } from './actions.js';
-import { inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, readProjectHead, removeFlowCopy, sessionBranches, takeSnapshot } from './git.js';
+import { inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, readProjectHead, removeFlowCopy, removeUnclaimedCopy, sessionBranches, takeSnapshot } from './git.js';
 import type { FlowLaunches } from './launch.js';
 import { createFlowOrchestrator, english, type FlowAgent } from './orchestrator.js';
 import { closeFlowProcess, closeLostProcess, copyProcesses } from './processes.js';
@@ -60,6 +60,8 @@ export interface RunningFlowEngine extends FlowEngine {
   proposalProblems(projectPath: string, attempt: FlowAttempt, output: unknown): Promise<string[]>;
 }
 
+/** Через сколько повторить поручение, которое терминал не принял. */
+const RESEND_MS = 5_000;
 const copyOf = (attempt: FlowAttempt): WorktreeInfo | null =>
   (attempt.copyPath === null || attempt.branch === null || attempt.baseSha === null ? null : { path: attempt.copyPath, branch: attempt.branch, base: attempt.baseSha, createdAt: null } as WorktreeInfo);
 
@@ -107,6 +109,8 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
 
   // --- Поручения агенту ---
 
+  const refusedAt = new Map<string, number>();
+
   async function deliver(projectPath: string, step: FlowPendingStep, attempt: FlowAttempt): Promise<void> {
     const { key } = step;
     if (flowAttemptEnded(attempt.state)) return void await settle(attempt, key, 'dropped');
@@ -129,7 +133,8 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     const handle = pty.get(ref);
     if (handle !== undefined) {
       if (attempt.state !== 'running') return void await halt(ref, attempt);
-      if (!turnOver(ref, attempt, activity.get(ref)?.activity)) return;
+      // О чужом черновике человеку скажет `observe`; отклонённую вставку повторяем не сразу.
+      if (!turnOver(ref, attempt, activity.get(ref)?.activity) || handle.hasDraft() || (refusedAt.get(key) ?? 0) + RESEND_MS > Date.now()) return;
       const admission = await launches.check(ref, session, key);
       await launches.begin(ref, admission);
       const { process } = readFlowProcess(db(), attempt);
@@ -137,7 +142,11 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       const sent = await deps.send({ ref, text: admission.prompt!, submit: true }).catch((error: unknown) => error as Error);
       if (sent instanceof Error || (sent.inserted && !sent.submitted)) await record(attempt, 'lose', { reason: 'the message may not have reached the agent' });
       // Ничего не напечатано: терминал занят или на нём вопрос. Напечатанное доставлено, только когда агент начал ход.
-      else if (!sent.submitted) await settle(attempt, key, 'retry');
+      else if (!sent.submitted) {
+        refusedAt.set(key, Date.now());
+        setTimeout(() => wake(projectPath), RESEND_MS + 50).unref();
+        await settle(attempt, key, 'retry');
+      }
       return;
     }
     try {
@@ -180,12 +189,26 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     }
   }
 
+  /** Сколько раз подряд не удалось сохранить работу попытки. */
+  const unsaved = new Map<string, number>();
+
   async function complete(projectPath: string, attempt: FlowAttempt): Promise<void> {
     const run = attempt.runId === null ? null : readFlowRun(db(), attempt.runId);
     if (run !== null && run.state !== 'working') return;
     let done: { sha: string; key: string } | null = null;
     if (attempt.stage === 'develop') {
-      const saved = await capture(projectPath, attempt);
+      const saved = await capture(projectPath, attempt).catch(async (error: unknown) => {
+        // Мимолётный сбой пройдёт на следующем проходе; повторившийся сам не пройдёт, и человек должен его увидеть.
+        const failures = (unsaved.get(attempt.id) ?? 0) + 1;
+        unsaved.set(attempt.id, failures % 3);
+        if (failures === 3) {
+          // Команду git целиком человеку не показываем: причина — в строках после неё.
+          const said = (error as Error).message.split('\n').filter((line) => line.trim() !== '' && !line.startsWith('Command failed:')).slice(0, 3).join(' ').slice(0, 500);
+          await wait(attempt, { reason: 'setup', stage: attempt.stage, agent: attempt.agent, detail: hostText('flowSaveFailed', { error: said }).english });
+        }
+        throw error;
+      });
+      unsaved.delete(attempt.id);
       if (!('sha' in saved)) {
         await settle(attempt, saved.key, 'done');
         return void await wait(attempt, { reason: 'capture', attemptId: attempt.id, number: saved.number, items: saved.items });
@@ -218,17 +241,25 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     }
   }
 
+  /** Новый этап убирает нетронутые копии, которые прошлые отказы запуска оставили без метки. С правками — остаются. */
+  async function tidy(projectPath: string, taskId: string): Promise<void> {
+    for (const attempt of readFlowAttempts(db(), taskId)) {
+      const copy = attempt.state === 'refused' ? copyOf(attempt) : null;
+      if (copy !== null && existsSync(copy.path) && await removeUnclaimedCopy(projectPath, copy)) await keepFlowCopy(db(), commandOf(attempt.projectId), attempt.id, 'unused copy removed');
+    }
+  }
+
   // --- Что с попыткой ---
 
-  /** Лимит и запрос к человеку: открыть причину, а прошла — закрыть. */
-  async function waits(attempt: FlowAttempt, need: SessionNeed | null): Promise<void> {
+  /** Лимит, запрос к человеку и его черновик: открыть причину, а прошла — закрыть. */
+  async function waits(attempt: FlowAttempt, need: SessionNeed | null, draft = false): Promise<void> {
     const run = attempt.runId === null ? null : readFlowRun(db(), attempt.runId);
     if (run?.state === 'stopping') return;
     const proposal = run === null ? readFlowProposal(db(), attempt.taskId) : null;
     const known = run?.waits.filter((one) => 'attemptId' in one && one.attemptId === attempt.id).map(({ reason }) => reason as string) ?? (proposal?.attemptId === attempt.id ? [proposal.reason] : []);
-    const wanted: FlowEngineWait | null = need === null ? null
+    const wanted: FlowEngineWait | null = draft ? { reason: 'draft', attemptId: attempt.id } : need === null ? null
       : need.kind === 'limit' ? { reason: 'limit', attemptId: attempt.id, resetAt: need.resetsAt } : { reason: 'permission', attemptId: attempt.id };
-    for (const past of [{ reason: 'limit', attemptId: attempt.id, resetAt: null }, { reason: 'permission', attemptId: attempt.id }] as const) {
+    for (const past of [{ reason: 'limit', attemptId: attempt.id, resetAt: null }, { reason: 'permission', attemptId: attempt.id }, { reason: 'draft', attemptId: attempt.id }] as const) {
       if (known.includes(past.reason) && wanted?.reason !== past.reason) await wait(attempt, past, false);
     }
     if (wanted !== null && !known.includes(wanted.reason) && run?.state !== 'paused') await wait(attempt, wanted);
@@ -239,6 +270,14 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     await waits(attempt, null);
     for (const { key, begun } of stepsOf(attempt)) if (begun) await settle(attempt, key, 'dropped');
     await record(attempt, 'die', { reason });
+  }
+
+  /** Процесс вышел. Поручение, которое напечатали в терминал, а ход по нему не начался, получит поднятая сессия; без него — остановка. */
+  async function exited(attempt: FlowAttempt, pending: readonly FlowPendingStep[]): Promise<void> {
+    const unread = pending.find(({ receipt }) => receipt?.['sentAt'] != null);
+    if (unread === undefined) return died(attempt, 'the process has stopped');
+    if (attempt.state === 'unknown') await record(attempt, 'started');
+    await settle(attempt, unread.key, 'retry');
   }
 
   /** Ход кончился без сдачи: один раз просим сдать, потом останавливаемся и зовём человека. */
@@ -263,7 +302,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     if (attempt.state === 'unknown') {
       // Доказать можно два исхода: поручение дошло до живого процесса или процесс вышел вместе с группой.
       const handedIn = readFlowResult(db(), id) !== null;
-      if (!live) { if (await gone(ref, attempt, handedIn)) await died(attempt, 'the process has stopped'); }
+      if (!live) { if (await gone(ref, attempt, handedIn)) await exited(attempt, handedIn ? [] : pending); }
       else if (!pending.some(({ begun }) => begun) && !handedIn) await record(attempt, 'started');
       return;
     }
@@ -280,7 +319,8 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       // Прежнее ожидание не мешает поручению, которое вот-вот уйдёт или только что ушло.
       const need = now.need !== null && !pending.some(({ begun }) => !begun) && Date.parse(now.need.since) >= since(ref, attempt) ? now.need : null;
       const signIn = need?.kind === 'sign-in';
-      await waits(attempt, signIn ? null : need);
+      const draft = pending.some(({ begun }) => !begun) && turnOver(ref, attempt, now) && pty.get(ref)?.hasDraft() === true;
+      await waits(attempt, signIn ? null : need, draft);
       if ((need !== null && !signIn) || asked || pending.length > 0 || !turnOver(ref, attempt, now)) return;
       // Ошибка вендора — не «не сдано»: повторять за человека нельзя, он продолжит ту же сессию.
       const broken = signIn ? need.detail ?? 'sign in to the provider again' : now.failure && (now.failure.text || (now.failure.error ?? 'the provider reported an error'));
@@ -292,10 +332,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     if (asked || pending.some(({ begun }) => !begun)) return;
     if (!await gone(ref, attempt)) return void await record(attempt, 'lose', { reason: 'the process outlived its host' });
     if (pending.length === 0 && turnOver(ref, attempt, now)) return unsubmitted(projectPath, ref, attempt);
-    // Поручение напечатали в терминал, а агент вышел, не начав ход: то же поручение получит поднятая сессия.
-    const unread = pending.find(({ receipt }) => receipt?.['sentAt'] != null);
-    if (unread !== undefined) return void await settle(attempt, unread.key, 'retry');
-    await died(attempt, 'the process has stopped');
+    await exited(attempt, pending);
   }
 
   /** Останавливает попытку, которая больше не нужна. `false` — выход не доказан, резерв держим. */
@@ -385,6 +422,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     for (const stem of [plan.agent, ...(plan.namedByHuman ? [] : plan.spares)]) {
       const choice = await orchestrator.choose(projectPath, stem);
       if ('problem' in choice) { first ??= choice.problem; continue; }
+      await tidy(projectPath, task.id);
       const { remarks, hint } = feedback(run);
       const launch = launchOf(randomUUID(), stage, choice.agent, {
         taskId: task.id, criteriaVersion: task.criteriaVersion, title: task.title, request: task.description,
@@ -398,6 +436,8 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
 
   // --- Проход ---
 
+  /** Попытки, о которых человек уже прочёл, что проверить их процесс нечем. */
+  const unchecked = new Set<string>();
   const passes = new Map<string, Promise<void>>();
   const again = new Set<string>();
   const swept = new Set<string>();
@@ -467,7 +507,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       /** Есть ли у сессии открытая попытка: события остальных сессий движку не нужны. */
       const projectFlow = ({ workId, sessionId }: SessionRef): boolean =>
         db().prepare('SELECT 1 FROM task_attempts WHERE work_id = ? AND session_id = ? AND ended_at IS NULL').get(workId, sessionId) !== undefined;
-      unsubscribe.push(activity.onChange(changed), pty.on('start', changed), pty.on('exit', changed));
+      unsubscribe.push(activity.onChange(changed), pty.on('start', changed), pty.on('exit', changed), pty.on('draft', changed), pty.on('host-draft', changed));
       timer = setInterval(() => { for (const id of open()) void run(id); }, deps.tickMs ?? TICK_MS);
       timer.unref();
       for (const id of open(true)) void run(id);
@@ -490,6 +530,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       if (task === null) throw new HostError('not_found', 'The task no longer exists.');
       const lead = await orchestrator.lead(projectPath, agent);
       if ('problem' in lead) throw new HostError('conflict', lead.problem);
+      await tidy(projectPath, taskId);
       const request = [task.description,
         ...(ask.criteria.length ? [`The person will accept it when:\n${ask.criteria.map((one) => `- ${one}`).join('\n')}`] : []),
         ...(ask.wishes.trim() ? [`Wishes of the person about the team:\n${ask.wishes.trim()}`] : [])].join('\n\n');
@@ -522,8 +563,11 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       if (!attempt || !ref || attempt.projectId !== projectOf(projectPath) || flowAttemptEnded(attempt.state)) throw new HostError('conflict', hostText('flowStepStale'));
       if (!await halt(ref, attempt)) {
         const { process, lost } = readFlowProcess(db(), attempt);
-        const left = lost === null || attempt.copyPath === null ? [process?.pid ?? []].flat() : await copyProcesses(attempt.copyPath) ?? [];
-        throw new HostError('conflict', left.length === 0 ? hostText('flowStopUnproven') : hostText('flowStopForeign', { pid: left.join(', '), path: attempt.copyPath ?? '' }));
+        const left = lost === null || attempt.copyPath === null ? [process?.pid ?? []].flat() : await copyProcesses(attempt.copyPath);
+        // Запуск начинали, следов процесса нет, а проверить папку нечем: решает человек, вторым нажатием.
+        const sure = left === null && !busy(ref) && (process === null || await closeFlowProcess(process, true)) && unchecked.has(attemptId);
+        if (left === null) unchecked.add(attemptId);
+        if (!sure) throw new HostError('conflict', left === null ? hostText('flowStopUnchecked', { path: attempt.copyPath ?? '' }) : left.length === 0 ? hostText('flowStopUnproven') : hostText('flowStopForeign', { pid: left.join(', '), path: attempt.copyPath ?? '' }));
       }
       // Сданной попытке выход процесса нужен, чтобы закончить. Выход остальных мог уже записать проход.
       const going = (): boolean => ['starting', 'running', 'unknown'].includes(readFlowAttempt(db(), attemptId)!.state);

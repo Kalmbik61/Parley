@@ -1,6 +1,6 @@
 /** Процессы попыток, которые пережили хост или его ручку (спецификация движка 2026-12-25, §6, граница 8). */
 import { execFile } from 'node:child_process';
-import { realpath } from 'node:fs/promises';
+import { readdir, readlink, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { isAlive, processStartedAt, START_TOLERANCE_MS, type FlowProcess } from '@parley/core';
 
@@ -27,11 +27,21 @@ async function empty(pid: number, ms: number): Promise<boolean> {
   }
 }
 
-/** Кто работает в копии: рабочую папку процессов знает `lsof`. `null` — его нет или он не видит даже нас. */
+/** Рабочие папки процессов Linux: `lsof` там может не быть. Чужие процессы ядро не показывает, как и `lsof`. */
+async function linuxProcesses(within: (cwd: string) => boolean): Promise<number[] | null> {
+  const pids = (await readdir('/proc').catch(() => [])).filter((name) => /^\d+$/.test(name)).map(Number);
+  const found = await Promise.all(pids.map(async (pid) => ({ pid, cwd: await readlink(`/proc/${pid}/cwd`).catch(() => null) })));
+  return found.some(({ pid, cwd }) => pid === process.pid && cwd !== null) ? found.flatMap(({ pid, cwd }) => (cwd !== null && within(cwd) ? [pid] : [])) : null;
+}
+
+/** Кто работает в копии. `null` — узнать нечем: система другая или не показывает даже нас. */
 export async function copyProcesses(copy: string): Promise<number[] | null> {
   const dir = await realpath(copy).catch(() => path.resolve(copy));
+  const within = (cwd: string): boolean => cwd === dir || cwd.startsWith(`${dir}${path.sep}`);
+  if (process.platform === 'linux') return linuxProcesses(within);
+  if (process.platform !== 'darwin') return null;
   // Код 1 `lsof` возвращает и из-за чужих процессов, в которые ему не заглянуть.
-  const output = await new Promise<string>((resolve) => { execFile('lsof', ['-w', '-a', '-d', 'cwd', '-Fpn'], { encoding: 'latin1', maxBuffer: 1 << 26, timeout: 10_000 }, (_error, stdout) => resolve(stdout)); });
+  const output = await new Promise<string>((resolve) => { execFile('/usr/sbin/lsof', ['-w', '-a', '-d', 'cwd', '-Fpn'], { encoding: 'latin1', maxBuffer: 1 << 26, timeout: 10_000 }, (_error, stdout) => resolve(stdout)); });
   const lines = output.split('\n');
   if (!lines.includes(`p${process.pid}`)) return null;
   // Не-ASCII байты имени `lsof` печатает как `\\xHH`.
@@ -41,7 +51,7 @@ export async function copyProcesses(copy: string): Promise<number[] | null> {
   let pid = 0;
   for (const line of lines) {
     if (line.startsWith('p')) pid = Number(line.slice(1));
-    else if (line.startsWith('n') && (nameOf(line) === dir || nameOf(line).startsWith(`${dir}${path.sep}`))) inside.add(pid);
+    else if (line.startsWith('n') && within(nameOf(line))) inside.add(pid);
   }
   return [...inside];
 }

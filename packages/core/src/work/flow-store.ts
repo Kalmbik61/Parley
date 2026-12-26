@@ -14,7 +14,7 @@ export const FLOW_ATTEMPT_STAGES = ['parse', ...FLOW_STAGES] as const;
 export type FlowAttemptStage = (typeof FLOW_ATTEMPT_STAGES)[number];
 
 export const FLOW_RUN_STATES = ['working', 'waiting', 'paused', 'stopping', 'review'] as const;
-export const FLOW_WAIT_REASONS = ['question', 'permission', 'limit', 'not-submitted', 'criterion', 'rework', 'setup', 'capture'] as const;
+export const FLOW_WAIT_REASONS = ['question', 'permission', 'limit', 'not-submitted', 'criterion', 'rework', 'setup', 'capture', 'draft'] as const;
 export const FLOW_PAUSE_REASONS = ['unknown', 'interrupted'] as const;
 export type FlowWaitReason = (typeof FLOW_WAIT_REASONS)[number] | (typeof FLOW_PAUSE_REASONS)[number];
 
@@ -90,7 +90,9 @@ export type FlowWait =
   /** Предел возвратов в разработку за круг. */
   | { reason: 'rework'; reworks: number }
   | { reason: 'setup'; stage: FlowAttemptStage; agent: string; detail: string }
-  | { reason: 'capture'; attemptId: string; number: number; items: FlowContested[] };
+  | { reason: 'capture'; attemptId: string; number: number; items: FlowContested[] }
+  /** В терминале агента чужой неотправленный текст: поручение ждёт, пока его не отправят или не сотрут. */
+  | { reason: 'draft'; attemptId: string };
 
 /** Чем запущена попытка, кроме текста задания. */
 export interface FlowAttemptInput {
@@ -310,6 +312,7 @@ const WAITS: { [R in FlowWait['reason']]: Read<WaitOf<R>> } = {
   rework: object<WaitOf<'rework'>>({ reason: oneOf(['rework']), reworks: integer }),
   setup: object<WaitOf<'setup'>>({ reason: oneOf(['setup']), stage: oneOf(FLOW_ATTEMPT_STAGES), agent: text, detail: string }),
   capture: object<WaitOf<'capture'>>({ reason: oneOf(['capture']), attemptId: text, number: integer, items: list(contested) }),
+  draft: object<WaitOf<'draft'>>({ reason: oneOf(['draft']), attemptId: text }),
 };
 const waitEntry: Read<FlowWait> = (value, at, fail) =>
   (WAITS[oneOf(FLOW_WAIT_REASONS)(json(value, at, fail)['reason'], `${at}.reason`, fail)] as Read<FlowWait>)(value, at, fail);

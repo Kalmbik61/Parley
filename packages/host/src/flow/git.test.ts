@@ -1,13 +1,13 @@
 /** Git флоу (7.3в): только настоящие временные репозитории. */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createWorktree, plannedWorktree, type WorktreeInfo } from '@parley/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { claimCopy, inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, removeFlowCopy, saveArtifacts, takeSnapshot, trackedChanges, type SnapshotInput } from './git.js';
+import { claimCopy, inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, removeFlowCopy, removeUnclaimedCopy, saveArtifacts, takeSnapshot, trackedChanges, type SnapshotInput } from './git.js';
 
 // Каждый тест запускает десятки процессов git.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -103,6 +103,9 @@ describe('снимок', () => {
 
   it('файлы хуков человека снимок не берёт и уборка не считает работой, а закоммиченное исполнителем остаётся', async () => {
     write(copy.path, '.omc/project-memory.json', '{}');
+    write(copy.path, '.nx/workspace-data/cache.db', 'cache');
+    appendFileSync(path.join(project, '.git/info/exclude'), '\n.omx/\n');
+    write(copy.path, '.omx/state.json', '{}');
     expect(await taken()).toBe(copy.base);
     write(copy.path, 'a.txt', 'one\n');
     write(copy.path, '.claude/commands/check.md', 'check\n');
@@ -540,6 +543,24 @@ describe('уборка', () => {
     await claimCopy(project, info);
     await claimCopy(project, info);
     expect(await inspectCopy(project, info)).toMatchObject({ state: 'present', head: copy.base });
+  });
+
+  it('копию без метки убирает, только если она на базе и в ней ничего не меняли', async () => {
+    const info = plannedWorktree(project, 'w-01', 's-10', copy.base, path.join(root, 'copies'));
+    await createWorktree(project, info);
+    appendFileSync(path.join(project, '.git/info/exclude'), '\nignored.txt\n');
+    for (const name of ['new.txt', 'ignored.txt']) {
+      write(info.path, name, 'x\n');
+      expect(await removeUnclaimedCopy(project, info)).toBe(false);
+      rmSync(path.join(info.path, name));
+    }
+    git(info.path, 'commit', '-q', '--allow-empty', '-m', 'someone');
+    expect(await removeUnclaimedCopy(project, info)).toBe(false);
+    git(info.path, 'reset', '-q', '--hard', copy.base);
+    expect(await removeUnclaimedCopy(project, info)).toBe(true);
+    expect([existsSync(info.path), await readCommit(project, `refs/heads/${info.branch}`)]).toEqual([false, null]);
+    // Помеченную уборка ведёт сама: в ней мог работать агент.
+    expect(await removeUnclaimedCopy(project, copy)).toBe(false);
   });
 
   it('проверочная копия с новым коммитом остаётся', async () => {

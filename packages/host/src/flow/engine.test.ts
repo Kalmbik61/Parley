@@ -1,7 +1,7 @@
 /** Движок флоу (7.3г): настоящие база, git, карта и процессы-заглушки; обрыв хоста до и после каждой границы. */
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -42,6 +42,13 @@ vi.mock('@parley/core', async (original) => mortal([
 ], await original()));
 vi.mock('./git.js', async (original) => mortal(['claimCopy', 'takeSnapshot', 'moveFlowHead', 'issueBranch', 'removeFlowCopy'], await original()));
 
+/** Система, где не узнать, кто работает в папке. */
+const blind = vi.hoisted(() => ({ on: false }));
+vi.mock('./processes.js', async (original) => {
+  const real = await original<typeof import('./processes.js')>();
+  return { ...real, copyProcesses: async (copy: string) => (blind.on ? null : real.copyProcesses(copy)), closeLostProcess: async (copy: string, since: string) => !blind.on && real.closeLostProcess(copy, since) };
+});
+
 const STUB = fileURLToPath(new URL('../../test/stub-agent.mjs', import.meta.url));
 let root = '';
 let project = '';
@@ -57,6 +64,7 @@ let launched: string[] = [];
 let logged: unknown[] = [];
 let problems: Record<string, FlowAgentProblem> = {};
 let slow: (() => Promise<unknown>) | null = null;
+let typing: ((ref: SessionRef) => Promise<{ inserted: boolean; submitted: boolean; reason: null }>) | null = null;
 
 const db = () => workDb();
 const command = (actor = 'human'): TaskCommand => ({ projectId, commandId: `c-${++key}`, actor, generation: 1 });
@@ -88,7 +96,7 @@ async function boot(): Promise<void> {
   engine = createFlowEngine({
     database: workDb, launches: { ...launches, prepare: async (...at) => { await slow?.(); return launches.prepare(...at); } }, pty, activity,
     sessions: { ...sessions, launch: async (ref, ...rest) => { if (crash.dead) throw new Error('the host is dead'); launched.push(ref.sessionId); return sessions.launch(ref, ...rest); } },
-    send: async ({ text }) => { sent.push(text); return { inserted: true, submitted: true, reason: null }; },
+    send: async ({ ref, text }) => { sent.push(text); return typing === null ? { inserted: true, submitted: true, reason: null } : typing(ref); },
     ready: async (_project, { provider, model }) => problems[model ?? provider] ?? null,
     readAgent: async (stem) => (stem === 'gone' ? null : { status: 'valid', agent: { ...agent(stem), model: stem } }),
     listAgents: async () => ({ agents: [agent('dev')] }), lastReply: async () => 'I think it is done',
@@ -172,7 +180,8 @@ const stageOf = async (runId: string, stage: FlowStage, number = 1): Promise<Flo
 beforeEach(async () => {
   root = await realpath(await mkdtemp(path.join(tmpdir(), 'parley-flow-engine-')));
   project = path.join(root, 'project');
-  [sent, launched, logged, problems, slow] = [[], [], [], {}, null];
+  blind.on = false;
+  [sent, launched, logged, problems, slow, typing] = [[], [], [], {}, null, null];
   for (const [name, value] of Object.entries({ HOME: root, PARLEY_HOME: path.join(root, 'home'), PARLEY_CLAUDE_BIN: STUB, PARLEY_SKILL_NAVIGATOR: '0', CLAUDE_CONFIG_DIR: undefined })) vi.stubEnv(name, value);
   execFileSync('git', ['init', '-q', '-b', 'main', project]);
   await writeFile(path.join(project, 'a.txt'), 'a\n');
@@ -299,7 +308,7 @@ describe('обрыв хоста', () => {
     expect(readFlowSteps(db(), projectId)).toEqual([]);
   });
 
-  it('копию создали, а пометить не успели: чужой её считаем и мы, агента в ней не запускаем, человек продолжает новой попыткой', async () => {
+  it.each([['нетронутую убираем', false], ['с правкой оставляем', true]])('копию создали, а пометить не успели: агента в ней не запускаем, человек продолжает новой попыткой, %s', async (_, edited) => {
     const runId = await start([plan('develop')]);
     Object.assign(crash, { at: 'claimCopy', when: 'before' });
     engine.wake(project);
@@ -309,10 +318,13 @@ describe('обрыв хоста', () => {
     expect(waitsOf(runId)).toEqual(['setup']);
     expect(readFlowProcess(db(), last(runId))).toEqual({ process: null, lost: null });
     expect([last(runId).state, last(runId).reason, existsSync(last(runId).copyPath!)]).toEqual(['refused', 'copy kept: replaced', true]);
+    const { copyPath } = last(runId);
+    if (edited) writeFileSync(path.join(copyPath!, 'mine.txt'), 'mine\n');
     await continueFlow(db(), command(), { taskId: last(runId).taskId, kind: 'continue', reason: 'setup', attemptId: null });
     engine.wake(project);
     await finish(await stageOf(runId, 'develop', 2));
     await until(() => runOf(runId).state === 'review');
+    expect([existsSync(copyPath!), attemptsOf(runId)[0]!.reason]).toEqual(edited ? [true, 'copy kept: replaced'] : [false, 'unused copy removed']);
   });
 
   it.each([['takeSnapshot', 'after'], ['moveFlowHead', 'after'], ['finishFlowStop', 'after'], ['finishFlowStop', 'before']])('Stop вокруг границы %s (%s): работа сохранена, следующий этап не начат', async (at, when) => {
@@ -467,6 +479,42 @@ describe('конец хода', () => {
     expect(sent).toHaveLength(1);
   });
 
+  it('чужой черновик в терминале: ответ ждёт, человек видит причину, а отклонённая вставка повторяется с паузой', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    const { questionId } = await askFlow(db(), command(`${attempt.workId}/${attempt.sessionId}`), { taskId: attempt.taskId, attemptId: attempt.id, text: 'Which blue?' });
+    await turn(attempt);
+    pty.input(refOf(attempt), 'wait, I');
+    await answerFlow(db(), command(), attempt.taskId, questionId, 'Navy');
+    engine.wake(project);
+    await until(() => waitsOf(runId).length > 0);
+    expect([waitsOf(runId), sent]).toEqual([['draft'], []]);
+    typing = async () => { typing = null; return { inserted: false, submitted: false, reason: null }; };
+    pty.input(refOf(attempt), '\x15');
+    await until(() => waitsOf(runId).length === 0 && sent.length === 1);
+    for (let i = 0; i < 5; i += 1) { engine.wake(project); await engine.settled(project); }
+    expect(sent).toHaveLength(1);
+    await until(() => sent.length === 2, 8_000);
+    expect(sent[1]).toContain('Navy');
+  });
+
+  it('агент вышел, пока ответ печатали: отправка не удалась, но ответ получает поднятая сессия', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    const { questionId } = await askFlow(db(), command(`${attempt.workId}/${attempt.sessionId}`), { taskId: attempt.taskId, attemptId: attempt.id, text: 'Which blue?' });
+    await turn(attempt);
+    typing = async (ref) => {
+      typing = null;
+      process.kill(pty.get(ref)!.pid, 'SIGKILL');
+      while (pty.get(ref) !== undefined) await sleep(5);
+      throw new Error('The session is not running.');
+    };
+    await answerFlow(db(), command(), attempt.taskId, questionId, 'Navy');
+    engine.wake(project);
+    await until(() => launched.length === 3 && pty.get(refOf(attempt)) !== undefined);
+    expect([runOf(runId).state, waitsOf(runId), last(runId).state]).toEqual(['working', [], 'running']);
+  });
+
   it('агент вышел, не прочитав ответ: его получает поднятая сессия, а потом и каждое следующее поручение', async () => {
     const runId = await start([plan('develop'), plan('review')]);
     const attempt = await stageOf(runId, 'develop');
@@ -490,6 +538,23 @@ describe('конец хода', () => {
     await until(() => pty.get(refOf(attempt)) !== undefined);
     await finish(attempt);
     expect((await stageOf(runId, 'review')).brief).toContain('## Answers from the person\nQuestion: Which blue?\nAnswer: Navy');
+  });
+
+  it('работу не удаётся сохранить: после трёх попыток человек видит причину, а Continue сохраняет её', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    await appendFile(path.join(project, '.git/info/attributes'), 'b.txt filter=broken\n');
+    git('config', 'filter.broken.clean', 'false');
+    git('config', 'filter.broken.required', 'true');
+    await finish(attempt);
+    await until(() => { engine.wake(project); return waitsOf(runId).length > 0; });
+    expect(runOf(runId).waits).toMatchObject([{ reason: 'setup', stage: 'develop', detail: expect.stringMatching(/could not save the work.*in its copy\. (error|fatal).*broken/s) }]);
+    expect(logged).toHaveLength(3);
+    git('config', 'filter.broken.required', 'false');
+    await continueFlow(db(), command(), { taskId: attempt.taskId, kind: 'continue', reason: 'setup', attemptId: null });
+    engine.wake(project);
+    await until(() => last(runId).state === 'finished');
+    expect(git('show', `${runOf(runId).headSha}:b.txt`)).toContain('blue');
   });
 
   it('ошибка вендора останавливает этап с её текстом, движок сам не повторяет', async () => {
@@ -642,6 +707,24 @@ process.stdin.resume();
     } finally {
       agentLeft.kill('SIGKILL');
     }
+  });
+
+  it('PID записать не успели, а проверить папку нечем: отказ говорит об этом, второе нажатие отпускает', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    await engine.stop();
+    await sessions.stopAll();
+    db().prepare("UPDATE task_outbox SET receipt_json = NULL, state = 'pending' WHERE effect_key = ?").run(`flow:${attempt.id}:launch:1`);
+    blind.on = true;
+    await boot();
+    expect(last(runId).state).toBe('unknown');
+    await stopFlow(db(), command(), runId, 'backlog');
+    await engine.settled(project);
+    expect(runOf(runId).state).toBe('stopping');
+    await expect(engine.stopProcess(project, attempt.id)).rejects.toThrow(/cannot check which programs work in/);
+    await engine.stopProcess(project, attempt.id);
+    engine.wake(project);
+    await until(() => runOf(runId).releasedAt !== null);
   });
 
   it('кто работает в копии, видно и по пути с кириллицей', async () => {

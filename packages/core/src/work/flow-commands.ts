@@ -706,7 +706,7 @@ export const projectFlowAttempts = (db: DatabaseSync, projectId: string, which: 
     .all(projectId).map((row) => readFlowAttempt(db, String(row['id']))!);
 
 /** Причины, которые открывает и закрывает сам движок. */
-export type FlowEngineWait = Extract<FlowWait, { reason: 'permission' | 'limit' | 'setup' | 'capture' }>;
+export type FlowEngineWait = Extract<FlowWait, { reason: 'permission' | 'limit' | 'setup' | 'capture' | 'draft' }>;
 
 /** Открывает причину (`open`) или закрывает её: лимит сброшен, на запрос разрешения ответили. */
 export async function waitFlow(db: DatabaseSync, command: TaskCommand, subject: { taskId: string; runId: string | null }, wait: FlowEngineWait, open = true): Promise<FlowSeq> {
