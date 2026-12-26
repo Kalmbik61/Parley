@@ -511,6 +511,85 @@ describe('части одновременно (7.9в)', () => {
     expect(files(runOf(run.id).headSha!)).toBe('a.txt\na2.txt\nbase.txt\nc2.txt\nhalf.txt');
   });
 
+  it('обрыв сразу после сдвига головы, а рядом сдана часть, начатая раньше: сливаются обе', async () => {
+    const runId = await parallel('a', 'b');
+    const [a, b] = [await partOf(runId, 'a'), await partOf(runId, 'b')];
+    await write(a, 'a2.txt', 'a\n');
+    await write(b, 'b2.txt', 'b\n');
+    await submit(a);
+    await submit(b);
+    Object.assign(crash, { at: 'moveFlowHead', when: 'after' });
+    await turn(b);
+    await until(() => crash.dead);
+    await reboot();
+    expect(files((await stageOf(runId, 'test')).baseSha!)).toBe('a.txt\na2.txt\nb2.txt\nbase.txt');
+  });
+
+  it('прерванная часть продолжает со своего снимка: готовыми в её папке названы только те, что там есть', async () => {
+    const runId = await parallel('a', 'b');
+    const [a, b] = [await partOf(runId, 'a'), await partOf(runId, 'b')];
+    await write(b, 'half.txt', 'half\n');
+    await engine.stopProcess(project, b.id);
+    await write(a, 'a2.txt', 'a\n');
+    await done(a);
+    await until(() => attemptsOf(runId).find(({ id }) => id === a.id)!.state === 'finished');
+    await changeFlowStages(db(), command(), { taskId: b.taskId, runId, attemptId: b.id }, [{ stage: 'develop', was: 'develop', agent: 'other' }]);
+    engine.wake(project);
+    const again = await partOf(runId, 'b', 2);
+    expect(existsSync(path.join(again.copyPath!, 'half.txt'))).toBe(true);
+    expect(/Already in your folder: .*Part a/.test(again.brief)).toBe(existsSync(path.join(again.copyPath!, 'a2.txt')));
+  });
+
+  it('снимок прерванной не сходится со слитыми: папка от снимка, а готовые части названы отдельно', async () => {
+    const runId = await parallel('a', 'b');
+    const [a, b] = [await partOf(runId, 'a'), await partOf(runId, 'b')];
+    await write(b, 'a.txt', 'half\n');
+    await engine.stopProcess(project, b.id);
+    await write(a, 'a.txt', 'other\n');
+    await done(a);
+    await until(() => attemptsOf(runId).find(({ id }) => id === a.id)!.state === 'finished');
+    await changeFlowStages(db(), command(), { taskId: b.taskId, runId, attemptId: b.id }, [{ stage: 'develop', was: 'develop', agent: 'other' }]);
+    engine.wake(project);
+    const again = await partOf(runId, 'b', 2);
+    expect(readFileSync(path.join(again.copyPath!, 'a.txt'), 'utf8')).toBe('half\n');
+    expect(again.brief).toContain('Already in your folder: Part base.\nAlready done, but not in your folder: Part a.');
+    const [, range] = /git diff (\S+)`/.exec(again.brief)!;
+    expect(execFileSync('git', ['-C', again.copyPath!, 'diff', '--name-only', range!], { encoding: 'utf8' })).toBe('a.txt\n');
+  });
+
+  it('голову сдвинул не Parley: ждёт только сданная часть, после «Продолжить» она сливается', async () => {
+    const runId = await parallel('a', 'b');
+    const [a, b] = [await partOf(runId, 'a'), await partOf(runId, 'b')];
+    await write(b, 'b2.txt', 'b\n');
+    const head = runOf(runId).headSha!;
+    git('update-ref', `refs/parley/flow/${runId}/head`, git('commit-tree', `${head}^{tree}`, '-p', head, '-m', 'stranger'));
+    await done(b);
+    await until(() => waitsOf(runId).includes('setup'));
+    expect([runOf(runId).waits, runOf(runId).headSha]).toEqual([[expect.objectContaining({ reason: 'setup', saving: b.id })], head]);
+    git('update-ref', `refs/parley/flow/${runId}/head`, head);
+    await done(a);
+    await until(() => attemptsOf(runId).find(({ id }) => id === a.id)!.state === 'finished');
+    expect(attemptsOf(runId).find(({ id }) => id === b.id)!.state).toBe('submitted');
+    await continueFlow(db(), command(), { taskId: b.taskId, kind: 'continue', reason: 'setup', attemptId: null });
+    engine.wake(project);
+    await stageOf(runId, 'test');
+  });
+
+  it('агент новой части не готов: сданная соседняя всё равно сливается', async () => {
+    free = 10e9;
+    const runId = await parallel('a', 'b');
+    const a = await partOf(runId, 'a');
+    await engine.settled(project);
+    problems = { develop: { reason: 'setup', text: 'Sign in first' } as unknown as FlowAgentProblem };
+    free = 1e12;
+    engine.wake(project);
+    await until(() => waitsOf(runId).includes('setup'));
+    await write(a, 'a2.txt', 'a\n');
+    await done(a);
+    await until(() => attemptsOf(runId).find(({ id }) => id === a.id)!.state === 'finished');
+    expect(files(runOf(runId).headSha!)).toBe('a.txt\na2.txt\nbase.txt');
+  });
+
   it.each([['mergePart', 'after'], ['moveFlowHead', 'after'], ['finishFlowStage', 'after'], ['redoFlowPart', 'after']])('обрыв посреди слияния (%s, %s): работа обеих частей цела и слита один раз', async (at, when) => {
     const runId = await parallel('a', 'b');
     const [a, b] = [await partOf(runId, 'a'), await partOf(runId, 'b')];
