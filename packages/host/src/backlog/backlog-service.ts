@@ -6,6 +6,7 @@ import { SharedStateError, sharedProjectPaths } from '@parley/core';
 import type { BacklogChanged, BacklogSnapshot } from '@parley/protocol';
 import { HostError } from '../errors.js';
 import type { Log } from '../log.js';
+import { createSettler } from '../watch-settle.js';
 import { readBacklogSnapshot } from '../methods/backlog.js';
 
 interface WatchHandle { close(): void; on(event: 'error', listener: () => void): unknown }
@@ -21,6 +22,8 @@ export interface BacklogServiceOptions {
   debounceMs?: number;
   /** Минимум между началами двух чтений снимка; по умолчанию 1000. */
   minIntervalMs?: number;
+  /** Пауза до контрольного перечитывания после нового слежения; по умолчанию 1000. */
+  settleMs?: number;
   watchDirectory?: (directory: string, changed: (filename?: string | null) => void) => WatchHandle;
   snapshot?: typeof readBacklogSnapshot;
   log?: Pick<Log, 'warn'>;
@@ -29,6 +32,8 @@ export interface BacklogService {
   subscribe(projectPath: string, clientId: string, notify: Notify): Promise<BacklogSnapshot>;
   unsubscribe(projectPath: string, clientId: string): void;
   removeClient(clientId: string): void;
+  /** В процессе включилось другое слежение: запись этого мига могла не дойти, доски перечитываются один раз. */
+  watchersChanged(): void;
   close(): void;
 }
 /** Запись карточки меняет несколько файлов подряд: снимок, прочитанный посреди неё, перечитывается после паузы. */
@@ -103,6 +108,9 @@ export function createBacklogService(options: BacklogServiceOptions = {}): Backl
     entry.timer = setTimeout(() => { entry.timer = null; void refresh(entry); }, wait);
     entry.timer.unref?.();
   };
+  // На macOS все наблюдатели процесса делят один поток FSEvents, и каждый новый его пересоздаёт: событие этого мига
+  // теряют все (подробно — `catchUp` в activity-service.ts).
+  const settle = createSettler(() => { for (const entry of entries.values()) schedule(entry); }, [options.settleMs ?? 1000]);
   const arm = async (entry: Entry): Promise<void> => {
     if (entry.arming) return entry.arming;
     const task = (async () => {
@@ -121,6 +129,7 @@ export function createBacklogService(options: BacklogServiceOptions = {}): Backl
       if (identity !== null) {
         entry.directory = watchDirectory(entry.dir, () => schedule(entry));
         entry.directory.on('error', () => fail(entry));
+        settle.schedule();
       }
     })();
     entry.arming = task;
@@ -179,6 +188,7 @@ export function createBacklogService(options: BacklogServiceOptions = {}): Backl
             entry = { key: paths.context.projectPath, projectPath: paths.context.projectPath, dir: paths.dir, root, directory: null, directoryIdentity: null,
               subscribers: new Map(), timer: null, arming: null, rootIdentity: `${rootInfo.dev}:${rootInfo.ino}`, reading: false, dirty: false, closed: false, version: '', lastReadAt: Date.now(), fallback: null };
             entries.set(entry.key, entry); root.on('error', () => { if (entry) fail(entry); });
+            settle.schedule();
           }
         }
         const selected = entry;
@@ -202,6 +212,7 @@ export function createBacklogService(options: BacklogServiceOptions = {}): Backl
     },
     unsubscribe(projectPath, clientId) { const key = subscriptionKey(projectPath, clientId); pending.delete(key); remove(key); },
     removeClient(clientId) { for (const [key, token] of pending) if (token.clientId === clientId) pending.delete(key); for (const [key, entry] of [...subscribers]) if (entry.subscribers.get(key)?.clientId === clientId) remove(key); },
-    close() { closed = true; pending.clear(); for (const entry of [...entries.values()]) dispose(entry); },
+    watchersChanged() { settle.schedule(); },
+    close() { closed = true; settle.cancel(); pending.clear(); for (const entry of [...entries.values()]) dispose(entry); },
   };
 }

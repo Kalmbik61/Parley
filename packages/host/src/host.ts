@@ -593,7 +593,11 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const failScheduledStartup = (ref: SessionRef, problem: HostText): void => {
     if (scheduledPromptDispatch.current?.failScheduledStartup(ref, problem) !== true) closeScheduled(ref);
   };
+  const backlogService = createBacklogService({ log: handle.context.log });
+  handle.context.onShutdown(async () => backlogService.close());
+
   const activityService = createActivityService(handle.context, worksService, {
+    onWatchersChanged: () => backlogService.watchersChanged(),
     refuseScheduledPrompt,
     isScheduledSession,
     onScheduledStartupTimeout: (ref, waitMs) => {
@@ -2005,9 +2009,6 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
 
   const glmCheck = createGlmCheckService(handle.context, options.glmCheck);
   const customCheck = createCustomCheckService(handle.context, options.customCheck);
-
-  const backlogService = createBacklogService({ log: handle.context.log });
-  handle.context.onShutdown(async () => backlogService.close());
 
   // Профиль CPU по запросу: файлы в `~/.parley/host/diagnostics`; идущая запись на остановке хоста дописывается.
   const profiler = createProfiler({ dir: path.join(paths.dir, 'diagnostics'), log: handle.context.log });

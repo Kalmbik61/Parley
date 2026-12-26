@@ -118,6 +118,8 @@ export interface ActivityServiceOptions extends MetricsRoots {
   timelineReader?: TimelineReader;
   /** Счётчики окна строки состояния: каждый `recompute` сессии — одна запись. */
   windowCounters?: WindowCounters;
+  /** Включился новый fs-наблюдатель: записи этого мига могли потерять и чужие наблюдатели процесса (`catchUp`). */
+  onWatchersChanged?: () => void;
   silenceThresholdMs?: number;
   /** Предел удержания фоновыми субагентами и ожиданием `wait_for` (`activityOf`); по умолчанию — час. */
   backgroundHoldMs?: number;
@@ -1753,6 +1755,7 @@ export function createActivityService(
     // Хук, дописанный в окно включения наблюдателя, теряет и он, и наблюдатели других работ: журналы
     // перечитываются ещё несколько раз.
     catchUp.schedule();
+    options.onWatchersChanged?.();
     return { watch, renewed: true };
   }
 
@@ -2020,6 +2023,7 @@ export function createActivityService(
       initialLogIndex = logIndex.start().then((stats) => {
         if (stats !== null) host.log.info('индекс логов провайдера построен', stats);
         catchUp.schedule();
+        options.onWatchersChanged?.();
       }, (error: unknown) => {
         host.log.error('индекс логов провайдера не построился', { error: String(error) });
       });

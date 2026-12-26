@@ -26,7 +26,7 @@ function service(options: BacklogServiceOptions = {}) {
     handles.push(handle);
     return { close: handle.close, on: (_event: 'error', listener: () => void) => { handle.error = listener; } };
   });
-  const result = createBacklogService({ debounceMs: 0, minIntervalMs: 0, snapshot: read, watchDirectory, ...options }); services.push(result);
+  const result = createBacklogService({ debounceMs: 0, minIntervalMs: 0, settleMs: 60_000, snapshot: read, watchDirectory, ...options }); services.push(result);
   return { result, read, watchDirectory };
 }
 describe('bounded project backlog subscriptions', () => {
@@ -100,6 +100,14 @@ describe('bounded project backlog subscriptions', () => {
     expect(notify).not.toHaveBeenCalled(); expect(handles[0]!.close).not.toHaveBeenCalled();
     read.mockImplementation(async projectPath => ({ ...value, projectPath })); callbacks.get(root)!();
     await vi.waitFor(() => expect(notify).toHaveBeenCalledWith({ projectPath: root }));
+  });
+  it('a write whose event was lost while a watcher was starting is found by one check read', async () => {
+    const { result, read } = service({ settleMs: 100 }); const notify = vi.fn(); await result.subscribe(root, 'one', notify);
+    value = { ...value, version: 'v2' };
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1)); expect(read).toHaveBeenCalledTimes(2);
+    value = { ...value, version: 'v3' }; result.watchersChanged(); result.watchersChanged();
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(2)); await new Promise(resolve => setTimeout(resolve, 250));
+    expect(read).toHaveBeenCalledTimes(3);
   });
   it('any other read failure is logged by its code only and ends the subscription', async () => {
     const warn = vi.fn(); const { result, read } = service({ log: { warn } }); const notify = vi.fn(); await result.subscribe(root, 'one', notify);

@@ -9,6 +9,7 @@ All notable changes to Parley are documented in this file.
 ### Fixed
 
 - The board keeps updating by itself when an agent writes a card while the board is being read. Before, Parley could take this for a failure and stop live updates of that project until you pressed Refresh.
+- On macOS, a card written at the moment Parley starts watching another folder shows up on the board about a second later. Before, it could stay hidden until the next change.
 
 ## 0.48.0
 
