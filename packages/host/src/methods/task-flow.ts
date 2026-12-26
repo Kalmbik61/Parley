@@ -34,8 +34,8 @@ function explained(error: unknown): unknown {
 /** Процесс есть или мог остаться: его и просят остановить. */
 const STOPPABLE: readonly FlowAttemptState[] = ['running', 'submitted', 'unknown'];
 
-const attemptView = ({ id, stage, state, agent, model, copyPath, workId, sessionId }: FlowAttempt): TaskFlowAttemptView =>
-  ({ id, stage, state, agent, model, copyPath, workId, sessionId });
+const attemptView = ({ id, stage, state, agent, model, copyPath, workId, sessionId, input }: FlowAttempt): TaskFlowAttemptView =>
+  ({ id, stage, state, agent, model, copyPath, workId, sessionId, ...(input?.remarks?.length ? { remarks: input.remarks } : {}) });
 
 async function agentViews(candidates: readonly FlowCandidate[], attempts: readonly FlowAttempt[]): Promise<TaskFlowAgentView[]> {
   const registry = await loadProviders();

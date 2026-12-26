@@ -217,6 +217,19 @@ describe('предложение и Start', () => {
 });
 
 describe('остановки', () => {
+  it('возвращённая в разработку работа несёт причину возврата', async () => {
+    const open = await window();
+    const { taskId, runId } = await started(open);
+    await submit(await stage(runId, 'develop'), {}, DONE);
+    const { criteria } = await open.call('tasks.flow.get', { projectId, taskId });
+    await submit(await stage(runId, 'test'), { checks: criteria.map(({ id }) => ({ criterionId: id, verdict: 'pass', evidence: 'Seen' })) });
+    const review = await stage(runId, 'review');
+    await submit(review, { output: { verdict: 'changes', notes: ['Rename it'] } });
+    await beginFlowStage(workDb(), system(), { runId, stage: 'develop', headSha: DONE }, { ...launch(), input: { remarks: ['Rename it'] } });
+    const { attempts } = await open.call('tasks.flow.get', { projectId, taskId });
+    expect(attempts.map((attempt) => attempt.remarks)).toEqual([undefined, undefined, undefined, ['Rename it']]);
+  });
+
   it('состояние несёт этапы текущего круга с сессиями, вердикты, итог разработчика и агентов', async () => {
     const open = await window();
     const { taskId, runId } = await started(open);

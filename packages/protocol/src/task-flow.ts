@@ -87,7 +87,8 @@ export interface TaskFlowAgentView {
   /** Показывает ли вендор помощников агента. */
   reportsHelpers: boolean;
 }
-export type TaskFlowAttemptView = Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath' | 'workId' | 'sessionId'>;
+/** `remarks` — из-за чего работу вернули в эту разработку: замечания ревью и непройденные проверки. Нет — её не возвращали. */
+export type TaskFlowAttemptView = Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath' | 'workId' | 'sessionId'> & { remarks?: string[] };
 export interface TaskFlowView {
   projectId: string;
   seq: number;
