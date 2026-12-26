@@ -57,12 +57,14 @@ const CACHE_DIRS = new Set([
 ]);
 const CACHE_FILE = /\.(?:pyc|tsbuildinfo)$|(?:^|\/)(?:\.DS_Store|\.eslintcache)$/;
 const isCache = (name: string): boolean => name.split('/').some((part) => CACHE_DIRS.has(part)) || CACHE_FILE.test(name);
-/** Сборка и журналы — только когда их закрыло само правило `.gitignore`: внутри закрытой папки данных такое же имя носят и данные. */
+/** Сборка и журналы — только когда так названо само правило `.gitignore`: под `data/` или `*.csv` такое же имя носят и данные. */
 const OUTPUT_DIRS = new Set(['dist', 'obj', 'out-tsc', 'coverage', 'test-results', 'playwright-report', 'logs', 'tmp']);
 /** Так называют и папку исходников: под `src` она не обычная. */
 const BUILD_DIRS = new Set(['build', 'bin', 'out', 'target', 'vendor']);
 const isOutput = (name: string): boolean => name.endsWith('.log')
   || name.split('/').some((part, i, parts) => OUTPUT_DIRS.has(part) || (BUILD_DIRS.has(part) && !parts.slice(0, i).includes('src')));
+/** Правило называет сборку или журналы: `out/`, `/dist/*`, `[Bb]in/`, `npm-debug.log*`. */
+const namesOutput = (rule: string): boolean => isOutput(rule.replace(/\*+$/, '').replace(/\[([a-z])[a-z]\]/gi, (_, letter: string) => letter.toLowerCase()));
 /** То, что пишет себе Claude Code. */
 const CLAUDE_FILE = /^\.claude\/(?:settings\.local\.json|scheduled_tasks\.(?:lock|json)|agent-registry\.json|assistant-daemon-state\.json|first-run|routines|worktrees|checkpoints|mailbox|agent-memory-local)(?:\/|$)/;
 
@@ -759,8 +761,13 @@ export async function removeUnclaimedCopy(projectPath: string, copy: WorktreeInf
 async function ignoredFiles(projectPath: string, copy: WorktreeInfo): Promise<string[]> {
   const at = await openCopy(projectPath, copy);
   const status = fields(await git(at.dir, [...at.pin, 'status', '--porcelain', '-z', '--no-renames', '--ignored=matching', '--untracked-files=all', '--ignore-submodules=all']));
+  const names = status.filter((line) => line.startsWith('!! ')).map((line) => line.slice(3));
+  // Четвёрками: файл правил, строка, правило, путь.
+  const asked = names.filter(isOutput);
+  const rules = asked.length === 0 ? [] : fields(await git(at.dir, [...at.pin, 'check-ignore', '--verbose', '-z', '--stdin'], { input: asked.join('\0') }));
+  const output = new Set(rules.filter((_, i) => i % 4 === 3 && namesOutput(rules[i - 1]!)));
   const own: string[] = [];
-  for (const line of status) if (line.startsWith('!! ') && !isOutput(line.slice(3))) own.push(...await ownFiles(at.dir, path.resolve(projectPath), line.slice(3)));
+  for (const name of names) if (!output.has(name)) own.push(...await ownFiles(at.dir, path.resolve(projectPath), name));
   return own;
 }
 
