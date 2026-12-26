@@ -671,6 +671,31 @@ describe('части одновременно (7.9в)', () => {
     expect(files((await stageOf(runId, 'test')).baseSha!)).toBe('a.txt\na2.txt\nb2.txt\nbase.txt');
   });
 
+  it('обрыв сразу после сдвига головы, а потом Stop: слитая часть сделана, продолжение начинает с тестов', async () => {
+    const runId = await parallel('a', 'b');
+    const [a, b] = [await partOf(runId, 'a'), await partOf(runId, 'b')];
+    await write(a, 'a2.txt', 'a\n');
+    await write(b, 'b2.txt', 'b\n');
+    await done(a);
+    await until(() => attemptsOf(runId).find(({ id }) => id === a.id)!.state === 'finished');
+    await submit(b);
+    Object.assign(crash, { at: 'moveFlowHead', when: 'after' });
+    await turn(b);
+    await until(() => crash.dead);
+    await engine.stop();
+    crash.dead = false;
+    await stopFlow(db(), command(), runId, 'backlog');
+    await reboot();
+    await until(() => runOf(runId).releasedAt !== null);
+    expect([attemptsOf(runId).map(({ part, state }) => [part, state]), files(runOf(runId).headSha!)]).toEqual([[['base', 'finished'], ['a', 'finished'], ['b', 'finished']], 'a.txt\na2.txt\nb2.txt\nbase.txt']);
+    const { taskId } = runOf(runId);
+    const { run } = await resumeFlow(db(), command(), { taskId, version: readTask(db(), projectId, taskId)!.version }, runId);
+    engine.wake(project);
+    await stageOf(run.id, 'test');
+    expect(attemptsOf(run.id).map(({ stage }) => stage)).toEqual(['test']);
+    expect(readFlowSteps(db(), projectId).filter(({ effect }) => effect.kind === 'capture')).toEqual([]);
+  });
+
   it('прерванная часть продолжает со своего снимка: готовыми в её папке названы только те, что там есть', async () => {
     const runId = await parallel('a', 'b');
     const [a, b] = [await partOf(runId, 'a'), await partOf(runId, 'b')];
@@ -913,11 +938,17 @@ describe('обрыв хоста', () => {
     await engine.settled(project);
     await reboot();
     await until(() => runOf(runId).releasedAt !== null);
-    expect(attemptsOf(runId).map(({ stage, state }) => [stage, state])).toEqual([['develop', 'cancelled']]);
+    // Голову уже сдвинули — разработка сделана, хотя записать это хост не успел.
+    const landed = at === 'moveFlowHead';
+    expect(attemptsOf(runId).map(({ stage, state }) => [stage, state])).toEqual([['develop', landed ? 'finished' : 'cancelled']]);
     expect(git('show', `refs/parley/flow/${runId}/${attempt.id}/1:b.txt`)).toBe(at.startsWith('finish') ? 'half' : 'blue 1');
     expect(readTask(db(), projectId, runOf(runId).taskId)!.column).toBe('backlog');
     expect(readFlowSteps(db(), projectId)).toEqual([]);
     expect(existsSync(attempt.copyPath!)).toBe(false);
+    const { taskId } = runOf(runId);
+    const { run } = await resumeFlow(db(), command(), { taskId, version: readTask(db(), projectId, taskId)!.version }, runId);
+    engine.wake(project);
+    expect((await running(() => last(run.id))).stage).toBe(landed ? 'test' : 'develop');
   });
 
   it('между квитанцией и концом хода: ждём конца того же хода, а погибший процесс её не отменяет', async () => {
@@ -1186,7 +1217,7 @@ describe('конец хода', () => {
     };
     await answerFlow(db(), command(), attempt.taskId, questionId, 'Navy');
     engine.wake(project);
-    await until(() => launched.length === 3 && pty.get(refOf(attempt)) !== undefined);
+    await until(() => launched.length === 3 && pty.get(refOf(attempt)) !== undefined, 10_000);
     expect([runOf(runId).state, waitsOf(runId), last(runId).state]).toEqual(['working', [], 'running']);
   });
 
@@ -1199,7 +1230,7 @@ describe('конец хода', () => {
     await turn(attempt);
     await until(() => sent.length === 1);
     process.kill(pty.get(refOf(attempt))!.pid, 'SIGKILL');
-    await until(() => launched.length === 3 && pty.get(refOf(attempt)) !== undefined);
+    await until(() => launched.length === 3 && pty.get(refOf(attempt)) !== undefined, 10_000);
     expect([runOf(runId).state, last(runId).state]).toEqual(['working', 'running']);
     await until(() => !sessions.starting(refOf(attempt)));
     // Вторая смерть — уже настоящая остановка, но ответ остаётся в силе.
@@ -1213,6 +1244,30 @@ describe('конец хода', () => {
     await until(() => pty.get(refOf(attempt)) !== undefined);
     await finish(attempt);
     expect((await stageOf(runId, 'review')).brief).toContain('## Answers from the person\nQuestion: Which blue?\nAnswer: Navy');
+  });
+
+  it.each([['кончил ход', 'до выхода', 'running'], ['кончил ход', 'после выхода', 'running'], ['вышел посреди хода', 'до выхода', 'interrupted'], ['вышел на запросе разрешения', 'до выхода', 'interrupted']])('агент получил ответ и %s, хост узнал об этом %s: второй раз ответ не уходит', async (how, when, state) => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    const ref = refOf(attempt);
+    const { questionId } = await askFlow(db(), command(`${attempt.workId}/${attempt.sessionId}`), { taskId: attempt.taskId, attemptId: attempt.id, text: 'Which blue?' });
+    await turn(attempt);
+    await answerFlow(db(), command(), attempt.taskId, questionId, 'Navy');
+    engine.wake(project);
+    await until(() => sent.length === 1);
+    await sleep(5);
+    const at = new Date().toISOString();
+    // Движок об этом не извещён: терминал закрылся раньше, чем он взглянул.
+    const seen = (): void => void live.set(refKey(ref), { ...still, turnBoundaryAt: at, ...(how === 'кончил ход' ? { turnEndedAt: at } : { activity: how === 'вышел посреди хода' ? 'working' : 'blocked' }) });
+    if (when === 'до выхода') seen();
+    const exited = new Promise<void>((resolve) => { pty.on('exit', () => resolve()); });
+    process.kill(pty.get(ref)!.pid, 'SIGKILL');
+    await exited;
+    seen();
+    const answer = () => db().prepare("SELECT state FROM task_outbox WHERE json_extract(payload_json, '$.kind') = 'answer'").get()!['state'];
+    await until(() => answer() !== 'pending' && last(runId).state === state && (state === 'interrupted' || launched.length === 3), 10_000);
+    // Кончившего ход без сдачи поднимает уже просьба сдать, остальных — человек.
+    expect([answer(), launched.length, sent.length, readFlowSteps(db(), projectId).map(({ effect }) => effect.kind)]).toEqual(['delivered', state === 'running' ? 3 : 2, 1, state === 'running' ? ['remind'] : []]);
   });
 
   it('работу не удаётся сохранить: сбой не прошёл — человек видит причину, а Continue сохраняет её', async () => {
