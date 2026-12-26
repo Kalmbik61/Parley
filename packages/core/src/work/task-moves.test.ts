@@ -277,23 +277,35 @@ describe('отмена переноса', () => {
     expect(readTaskMoveStates(db, projectId).get(task.id)).toEqual({ owner: null, submitted: true, unaccepted: true, analysis: false });
   });
 
-  it('приёмку не отменить через 8 секунд, после закрытия сессии и после правки карточки', async () => {
+  it('исполнитель закрылся сразу после приёмки: отмена возвращает сдачу в Review без него', async () => {
+    const { task, run } = await taken('s-01', true);
+    const at = readSubmittedAt(db, projectId, task.id);
+    const accepted = await accept(task);
+    await lifecycle('s-01', 'closed');
+    await undo(accepted);
+    expect(now(task)).toMatchObject({ column: 'review', closed: null });
+    expect(readTaskMoveStates(db, projectId).get(task.id)).toEqual({ owner: null, submitted: true, unaccepted: true, analysis: false });
+    expect([readOpenRun(db, task.id), readSubmittedAt(db, projectId, task.id)]).toEqual([null, at]);
+    expect(events(task).some(({ data }) => data?.['undo'] !== undefined && data['taken'] === run.owner)).toBe(false);
+    expect(readAttention(db, projectId).items).toMatchObject([{ kind: 'result', taskId: task.id }]);
+    await accept(task);
+    expect(now(task).closed?.kind).toBe('accepted');
+  });
+
+  it('приёмку не отменить через 8 секунд и после правки карточки', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const refused = async (id: string) => {
       const before = dump();
       await expect(undo(id)).rejects.toMatchObject(conflict);
       expect(dump()).toEqual(before);
     };
-    const [late, closed, edited] = [(await taken('s-01', true)).task, (await taken('s-02', true)).task, (await taken('s-01', true)).task];
+    const [late, edited] = [(await taken('s-01', true)).task, (await taken('s-01', true)).task];
     const first = await accept(late);
     vi.setSystemTime(Date.now() + 8_001);
     await refused(first);
-    const second = await accept(closed);
-    await lifecycle('s-02', 'closed');
-    await refused(second);
-    const third = await accept(edited);
+    const second = await accept(edited);
     await updateTask(db, command(), { taskId: edited.id, version: now(edited).version }, { title: 'New' });
-    await refused(third);
+    await refused(second);
   });
 
   it('сдача без исполнителя снова ждёт приёмки с прежним временем', async () => {

@@ -1035,10 +1035,13 @@ function doneCommand<T>(db: DatabaseSync, tx: TaskCommandTx, commandId: string):
   return { id: String(done['id']), result: (JSON.parse(String(done['result_json'])) as Partial<T> | null) ?? {} };
 }
 
-/** Возвращает карточке назначение, снятое приёмкой, и записывает отмену решения о команде. Исполнитель успел закрыться — конфликт. */
-function reopenRun(db: DatabaseSync, tx: TaskCommandTx, runId: string): TaskRun {
+/**
+ * Возвращает карточке назначение, снятое приёмкой, и записывает отмену решения о команде. Исполнитель успел закрыться —
+ * `null`: сдача ждёт человека без него, как и после обычного закрытия в Review.
+ */
+function reopenRun(db: DatabaseSync, tx: TaskCommandTx, runId: string): TaskRun | null {
   const run = readRun(db, runId)!;
-  if (hasEnded(db, tx.project, run)) throw conflict();
+  if (hasEnded(db, tx.project, run)) return null;
   sql(db, 'UPDATE task_runs SET released_at = NULL WHERE id = ?').run(runId);
   sql(db, `INSERT INTO task_decisions (id, project_id, task_id, run_id, round, kind, code_sha, criteria_version, undoes_id, actor, at)
     SELECT ?, project_id, task_id, run_id, round, 'undo', code_sha, criteria_version, id, ?, ? FROM task_decisions
