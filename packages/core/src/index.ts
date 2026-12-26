@@ -1256,7 +1256,7 @@ export type {
 export {
   FlowCommandError, acceptFlow, answerFlow, askFlow, beginFlowCapture, beginFlowProcess, beginFlowStage, flowReminded, keepFlowCopy, lastFlowCapture, openFlowRuns,
   projectFlowAttempts, readFlowProcess, readFlowSteps, remindFlow, settleFlowStep, changeFlowCriteria, continueFlow, dismissFlowProposal, editFlowProposal, flowAttemptListens,
-  canResumeFlow, changeFlowStages, flowHold, flowUnfinished, resumeFlow, splitFlow, finishFlowStage, finishFlowStop, interruptedFlowStarts, ownFlowAttempt, publishFlow, readFlowProcessStep, readFlowStep, recordFlowAttempt, recordFlowProcess, requestFlow, returnFlow, startFlow, stopFlow, submitFlow, waitFlow,
+  canResumeFlow, changeFlowStages, flowHold, resumeFlow, splitFlow, finishFlowStage, finishFlowStop, interruptedFlowStarts, ownFlowAttempt, publishFlow, readFlowProcessStep, readFlowStep, recordFlowAttempt, recordFlowProcess, requestFlow, returnFlow, startFlow, stopFlow, submitFlow, waitFlow,
 } from './work/flow-commands.js';
 export type {
   FlowAttemptFacts, FlowAttemptResult, FlowCapture, FlowContinue, FlowPendingStep, FlowEngineWait, FlowLaunch, FlowProcess, FlowProcessEffect, FlowProcessStep, FlowProposalResult, FlowReturnSeen, FlowRunResult, FlowSeen, FlowSeq, FlowStart, FlowSubmit,

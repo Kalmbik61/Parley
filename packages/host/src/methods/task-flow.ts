@@ -199,7 +199,7 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
       // Неготового агента назовёт сам этап, а сменить его можно и там.
       const problem = (await flow.startCheck(projectPath, [])).problems[0];
       if (problem) throw refusal('flow-not-ready', problem.text, { problems: [{ stage: null }] });
-      await resumeFlow(db(), command, { taskId, version }, runId, await flow.unfinishedWork(projectPath, runId) ?? undefined);
+      await resumeFlow(db(), command, { taskId, version }, runId);
     }),
     'tasks.flow.stopProcess': act<'tasks.flow.stopProcess'>(async ({ projectId, taskId, attemptId }, { flow, path: projectPath }) => {
       if (!STOPPABLE.includes(attemptOf(projectId, taskId, attemptId).state)) throw conflict();
