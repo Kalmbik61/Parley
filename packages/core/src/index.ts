@@ -424,7 +424,6 @@ export {
   discardWorktree,
   DirtyWorktreeError,
   isGitRepo,
-  isGitRoot,
   isBranchMerged,
   removeWorktreeCopy,
   baseBranchOf,
