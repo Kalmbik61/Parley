@@ -129,18 +129,26 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
 
   const refusedAt = new Map<string, number>();
 
+  /**
+   * Поручение получено: агент начал или закончил ход уже после него. Запуск процесса ещё ничего не доказывает. Напечатанное в
+   * терминал узнаём по времени отправки и тогда, когда процесс уже вышел; запрос к человеку — тоже начатый ход.
+   */
+  function received(ref: SessionRef, { receipt }: FlowPendingStep): boolean {
+    const sentAt = Date.parse(String(receipt?.['sentAt'])) || 0;
+    const from = Math.max(pty.get(ref)?.startedAt ?? 0, sentAt);
+    const now = activity.get(ref)?.activity;
+    if (now === undefined || from === 0) return false;
+    const after = (at: string | null): boolean => at !== null && Date.parse(at) > from;
+    return (now.endedByRestart !== true && after(now.turnEndedAt)) || (now.activity === 'working' && (now.turnBoundaryAt === null || after(now.turnBoundaryAt)))
+      || (now.activity === 'blocked' && sentAt > 0 && after(now.turnBoundaryAt));
+  }
+
   async function deliver(projectPath: string, step: FlowPendingStep, attempt: FlowAttempt): Promise<void> {
     const { key } = step;
     if (flowAttemptEnded(attempt.state)) return void await settle(attempt, key, 'dropped');
     if (step.begun) {
-      // Поручение получено, когда агент начал или закончил ход уже после него. Запуск процесса ещё ничего не доказывает.
       const ref = refOf(projectPath, attempt);
-      const handle = ref === null ? undefined : pty.get(ref);
-      const now = handle && activity.get(handle.ref)?.activity;
-      const from = Math.max(handle?.startedAt ?? 0, Date.parse(String(step.receipt?.['sentAt'])) || 0);
-      const after = (at: string | null | undefined): boolean => at != null && Date.parse(at) > from;
-      const received = now !== undefined && ((now.endedByRestart !== true && after(now.turnEndedAt)) || (now.activity === 'working' && (now.turnBoundaryAt === null || after(now.turnBoundaryAt))));
-      if (attempt.state === 'submitted' || received) await settle(attempt, key, 'done');
+      if (attempt.state === 'submitted' || (ref !== null && received(ref, step))) await settle(attempt, key, 'done');
       return;
     }
     if (readFlowProcessStep(db(), attempt.id, key) === null) return;
@@ -340,10 +348,20 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     await record(attempt, 'die', { reason });
   }
 
+  /** Когда увидели, что процесс вышел с непрочитанным поручением. */
+  const unreadAt = new Map<string, number>();
   /** Процесс вышел. Поручение, которое напечатали в терминал, а ход по нему не начался, получит поднятая сессия; без него — остановка. */
-  async function exited(attempt: FlowAttempt, pending: readonly FlowPendingStep[]): Promise<void> {
+  async function exited(projectPath: string, attempt: FlowAttempt, pending: readonly FlowPendingStep[]): Promise<void> {
     const unread = pending.find(({ receipt }) => receipt?.['sentAt'] != null);
     if (unread === undefined) return died(attempt, PROCESS_STOPPED);
+    // О начатом ходе журнал сессии может сказать и после выхода, а после перезапуска хоста его ещё читают: сразу не повторяем.
+    const since = unreadAt.get(unread.key);
+    if (since === undefined) {
+      unreadAt.set(unread.key, Date.now());
+      setTimeout(() => wake(projectPath), RESEND_MS + 50).unref();
+    }
+    if (since === undefined || Date.now() - since < RESEND_MS) return;
+    unreadAt.delete(unread.key);
     if (attempt.state === 'unknown') await record(attempt, 'started');
     await settle(attempt, unread.key, 'retry');
   }
@@ -370,7 +388,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     if (attempt.state === 'unknown') {
       // Доказать можно два исхода: поручение дошло до живого процесса или процесс вышел вместе с группой.
       const handedIn = readFlowResult(db(), id) !== null;
-      if (!live) { if (await gone(ref, attempt, handedIn)) await exited(attempt, handedIn ? [] : pending); }
+      if (!live) { if (await gone(ref, attempt, handedIn)) await exited(projectPath, attempt, handedIn ? [] : pending); }
       else if (!pending.some(({ begun }) => begun) && !handedIn) await record(attempt, 'started');
       return;
     }
@@ -404,7 +422,23 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     // Вышел на лимите или на запросе к человеку — напоминать не о чем: поднимет его тот, кто решит продолжить.
     const held = now?.need != null || heldBy(attempt).some((reason) => reason === 'limit' || reason === 'permission');
     if (pending.length === 0 && !held && turnOver(ref, attempt, now)) return unsubmitted(projectPath, ref, attempt);
-    await exited(attempt, pending);
+    await exited(projectPath, attempt, pending);
+  }
+
+  /**
+   * Голову этой сдачей уже сдвинули, а записать переход не успели: этап закончен, отменять и повторять его нельзя. Только наш
+   * сдвиг: голова — сам снимок или его слияние с прежней головой.
+   */
+  async function landed(projectPath: string, attemptId: string): Promise<boolean> {
+    const attempt = readFlowAttempt(db(), attemptId)!;
+    const run = attempt.runId === null || attempt.state !== 'submitted' ? null : readFlowRun(db(), attempt.runId);
+    const taken = run && snapshotOf(attempt);
+    const head = taken && await readFlowHead(projectPath, run!.id);
+    if (!head || head === run!.headSha) return false;
+    const sha = await readSnapshotCommit(projectPath, taken!);
+    if (sha === null || (head !== sha && (await readCommit(projectPath, `${head}^1`) !== run!.headSha || await readCommit(projectPath, `${head}^2`) !== sha))) return false;
+    await finishFlowStage(db(), commandOf(attempt.projectId), attemptId, head);
+    return true;
   }
 
   /** Останавливает попытку, которая больше не нужна. `false` — выход не доказан, резерв держим. */
@@ -412,6 +446,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     const ref = refOf(projectPath, attempt);
     if (ref !== null && !await halt(ref, attempt, true)) return false;
     if (attempt.state === 'unknown') await died(attempt, PROCESS_STOPPED);
+    if (await landed(projectPath, attempt.id)) return { kept: undefined };
     return { kept: flowAttemptEnded(attempt.state) ? undefined : await salvage(projectPath, attempt) };
   }
 
@@ -443,7 +478,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     if (effect.kind === 'cancel') {
       const ended = await end(projectPath, attempt);
       if (ended === false) return;
-      if (!flowAttemptEnded(attempt.state)) await record(attempt, 'cancel', { reason: ended.kept ?? 'cancelled' });
+      if (!flowAttemptEnded(readFlowAttempt(db(), attempt.id)!.state)) await record(attempt, 'cancel', { reason: ended.kept ?? 'cancelled' });
       await settle(attempt, key, 'done');
       return clean(projectPath, attempt.id);
     }
