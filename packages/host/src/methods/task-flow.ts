@@ -2,7 +2,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import {
-  FlowCommandError, TASK_HUMAN, TaskStoreError, acceptFlow, answerFlow, canResumeFlow, changeFlowCriteria, changeFlowStages, closeFlowFindings, continueFlow, dismissFlowProposal, editFlowProposal, flowHold, flowRemarks, flowRoundAttempts, flowRunChain, flowTalk, implementFlow, isTaskCommandDone,
+  FlowCommandError, TASK_HUMAN, TaskStoreError, acceptFlow, answerFlow, canResumeFlow, changeFlowCriteria, changeFlowStages, closeFlowFindings, continueFlow, dismissFlowProposal, editFlowProposal, flowHolds, flowRemarks, flowRoundAttempts, flowRunChain, flowTalk, implementFlow, isTaskCommandDone,
   loadProviders, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDiscussion, readFlowFindings, readFlowKeptCopies, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readLastRun,
   readTask, readTransaction, reportsHelpers, requestFlow, resumeFlow, returnFlow, startFlow, stopFlow, workDb,
 } from '@parley/core';
@@ -106,7 +106,7 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
         },
         run: run && {
           id: run.id, route: run.route, round: run.round, state: run.state, waitReason: run.waitReason, waits: run.waits, stages: run.stages, parts: run.parts, headSha: run.headSha,
-          branch: run.branch, branchSha: run.branchSha, releasedAt: run.releasedAt, held: flowHold(db(), run), canResume: canResumeFlow(db(), run),
+          branch: run.branch, branchSha: run.branchSha, releasedAt: run.releasedAt, held: flowHolds(db(), run), canResume: canResumeFlow(db(), run),
         },
         round: round.map(attemptView),
         runAttempts: all.filter(({ runId }) => runId !== null && chain.has(runId))

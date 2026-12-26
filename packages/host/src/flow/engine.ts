@@ -6,14 +6,14 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { access, constants, lstat } from 'node:fs/promises';
+import { access, constants, lstat, statfs } from 'node:fs/promises';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  FLOW_ROLE_DRAFTS, TASK_SYSTEM, beginFlowCapture, beginFlowStage, buildFlowBrief, finishFlowStage, finishFlowStop, flowAnswers, flowAttemptEnded, flowRemarks, flowReminded, flowRoundAttempts, flowStagePlan, flowTalker, keepFlowCopy, knownTaskProject,
-  lastFlowCapture, openFlowRuns, projectFlowAttempts, publishFlow, readFlowAttempt, readFlowAttempts, readFlowChoice, readFlowCriteria, readFlowDecisions, readFlowDiscussion,
+  FLOW_ROLE_DRAFTS, TASK_SYSTEM, beginFlowCapture, beginFlowStage, buildFlowBrief, finishFlowStage, finishFlowStop, flowAnswers, flowAttemptEnded, flowCopyLoad, flowRemarks, flowReminded, flowRoundAttempts, flowRunsBeside, flowStagePlan, flowTalker, keepFlowCopy, knownTaskProject,
+  lastFlowCapture, openFlowRuns, projectFlowAttempts, publishFlow, readFlowAttempt, readFlowAttempts, readFlowChoice, readFlowCriteria, readFlowDecisions, readFlowDiscussion, readFlowPartConflicts,
   readFlowProcess, readFlowProcessStep, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readFlowStep, readFlowSteps, readMap, readTask, readTaskProject, recordFlowAttempt,
-  remindFlow, settleFlowStep, waitFlow,
+  redoFlowPart, remindFlow, settleFlowStep, supportsMergeTree, waitFlow,
   type FlowAttempt, type FlowAttemptStage, type FlowChoice, type FlowEngineWait, type FlowFindings, type FlowLaunch, type FlowPendingStep, type FlowRun,
   type ParsedAgent, type ParleyAgent, type SessionActivity, type SessionNeed, type TaskCommand, type WorktreeInfo,
 } from '@parley/core';
@@ -26,7 +26,7 @@ import type { PtyManager } from '../pty/pty-manager.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
 import { duSize } from '../worktrees/worktree-sweeper.js';
 import type { FlowEngine } from './actions.js';
-import { FlowGitError, copyLeftovers, discardFlowCopy, inspectCopy, isAncestor, issueBranch, moveFlowHead, readCommit, readFlowHead, readProjectHead, readSnapshotCommit, removeFlowCopy, removeUnclaimedCopy, sessionBranches, takeSnapshot } from './git.js';
+import { FlowGitError, copyLeftovers, discardFlowCopy, inspectCopy, isAncestor, issueBranch, mergePart, moveFlowHead, readCommit, readFlowHead, readProjectHead, readSnapshotCommit, removeFlowCopy, removeUnclaimedCopy, sessionBranches, takeSnapshot } from './git.js';
 import type { FlowLaunches } from './launch.js';
 import { createFlowOrchestrator, english, type FlowAgent } from './orchestrator.js';
 import { closeFlowProcess, closeLostProcess, copyProcesses } from './processes.js';
@@ -35,6 +35,8 @@ import type { FlowAgentProblem, FlowAgentChoice } from './ready.js';
 /** Как часто проверять то, о чём никто не сообщит: повтор после сбоя, занятый терминал, очередь машины. */
 const TICK_MS = 15_000;
 const FOLDER = 'your current working folder';
+/** Сколько места оставить на диске, когда рядом с идущей частью начинают ещё одну. */
+const SPARE_BYTES = 10e9;
 const AUTHOR = { name: 'Parley', email: 'parley@localhost' };
 
 export interface FlowEngineDeps {
@@ -50,6 +52,8 @@ export interface FlowEngineDeps {
   /** Последняя реплика агента из ленты. */
   lastReply(ref: SessionRef): Promise<string | null>;
   log: Pick<Log, 'warn'>;
+  /** Сколько свободно на диске с этой папкой. */
+  freeBytes?(dir: string): Promise<number>;
   tickMs?: number;
 }
 
@@ -77,6 +81,7 @@ const copyOf = (attempt: FlowAttempt): WorktreeInfo | null =>
 
 export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
   const { sessions, pty, activity, launches } = deps;
+  const freeBytes = deps.freeBytes ?? (async (dir: string): Promise<number> => { const { bavail, bsize } = await statfs(dir); return bavail * bsize; });
   const db = (): DatabaseSync => deps.database();
   const commandOf = (projectId: string): TaskCommand =>
     ({ projectId, commandId: randomUUID(), actor: TASK_SYSTEM, generation: readTaskProject(db(), projectId).generation });
@@ -176,14 +181,14 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
   // --- Конец этапа ---
 
   /** Снимок разработки. Спорное возвращает списком: решает человек. */
-  async function capture(projectPath: string, attempt: FlowAttempt): Promise<{ sha: string; key: string } | { key: string; number: number; items: Extract<Awaited<ReturnType<typeof takeSnapshot>>, { status: 'contested' }>['items'] }> {
+  async function capture(projectPath: string, attempt: FlowAttempt): Promise<{ sha: string; key: string; at: string } | { key: string; number: number; items: Extract<Awaited<ReturnType<typeof takeSnapshot>>, { status: 'contested' }>['items'] }> {
     const copy = copyOf(attempt)!;
     const state = await inspectCopy(projectPath, copy);
     if (state.state !== 'present') throw new Error(`The copy of ${attempt.id} is ${state.state}`);
     const { key, number, accepted, head, at } = await beginFlowCapture(db(), commandOf(attempt.projectId), attempt.id, state.head);
     const task = readTask(db(), attempt.projectId, attempt.taskId)!;
     const taken = await takeSnapshot({ projectPath, copy, runId: attempt.runId!, attemptId: attempt.id, number, head, author: AUTHOR, date: at, message: `${task.number}: ${task.title}`, accepted });
-    return taken.status === 'taken' ? { sha: taken.sha, key } : { key, number, items: taken.items };
+    return taken.status === 'taken' ? { sha: taken.sha, key, at } : { key, number, items: taken.items };
   }
 
   /** Сохраняет работу попытки, которая не станет результатом; возвращает, что помешало. */
@@ -199,15 +204,26 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     }
   }
 
+  /** Можно ли закончить сданный этап. Части чужая остановка не мешает — только своя, Stop и сбой, о котором уже спросили человека. */
+  const mayFinish = (run: FlowRun, attempt: FlowAttempt): boolean => run.state === 'working'
+    || (flowRunsBeside(run, attempt) && run.state !== 'stopping' && !run.waits.some((one) => one.reason === 'setup' || ('attemptId' in one && one.attemptId === attempt.id)));
+
   /** С какого времени не удаётся сохранить работу попытки. */
   const unsaved = new Map<string, number>();
 
   async function complete(projectPath: string, attempt: FlowAttempt): Promise<void> {
     const run = attempt.runId === null ? null : readFlowRun(db(), attempt.runId);
-    if (run !== null && run.state !== 'working') return;
+    if (run !== null && !mayFinish(run, attempt)) return;
     let done: { sha: string; key: string } | null = null;
+    let copyBytes: number | null = null;
     if (attempt.stage === 'develop') {
-      const saved = await capture(projectPath, attempt).catch(async (error: unknown) => {
+      const saved = await capture(projectPath, attempt).then(async (taken) => {
+        const part = run!.parts.find(({ id }) => id === attempt.part);
+        if (!('sha' in taken) || part === undefined) return taken;
+        copyBytes = await duSize(path.resolve(projectPath, attempt.copyPath!));
+        const message = `${readTask(db(), attempt.projectId, attempt.taskId)!.number}: merge ${part.title}`;
+        return { key: taken.key, ...await mergePart(projectPath, { head: run!.headSha!, sha: taken.sha, author: AUTHOR, date: taken.at, message }) };
+      }).catch(async (error: unknown) => {
         // Мимолётный сбой пройдёт на следующем проходе; повторившийся сам не пройдёт, и человек должен его увидеть.
         const since = unsaved.get(attempt.id) ?? Date.now();
         unsaved.set(attempt.id, since);
@@ -218,18 +234,24 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
         throw error;
       });
       unsaved.delete(attempt.id);
+      if ('conflicts' in saved) {
+        if (!mayFinish(readFlowRun(db(), run!.id)!, attempt)) return;
+        await redoFlowPart(db(), commandOf(attempt.projectId), attempt.id, saved.conflicts);
+        await settle(attempt, saved.key, 'done');
+        return clean(projectPath, attempt.id);
+      }
       if (!('sha' in saved)) {
         await settle(attempt, saved.key, 'done');
         return void await wait(attempt, { reason: 'capture', attemptId: attempt.id, number: saved.number, items: saved.items });
       }
       // Между снимком и сдвигом мог прийти Stop: тогда голову двигать незачем, работу сохранит остановка.
-      if (readFlowRun(db(), run!.id)?.state !== 'working') return;
+      if (!mayFinish(readFlowRun(db(), run!.id)!, attempt)) return;
       if ((await moveFlowHead(projectPath, run!.id, run!.headSha, saved.sha)).status === 'conflict') {
         return void await wait(attempt, { reason: 'setup', stage: attempt.stage, agent: attempt.agent, detail: hostText('flowHeadMoved').english });
       }
       done = saved;
     }
-    await finishFlowStage(db(), commandOf(attempt.projectId), attempt.id, done?.sha ?? null);
+    await finishFlowStage(db(), commandOf(attempt.projectId), attempt.id, done?.sha ?? null, copyBytes);
     if (done !== null) await settle(attempt, done.key, 'done');
     await clean(projectPath, attempt.id);
   }
@@ -280,7 +302,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     for (const past of [{ reason: 'limit', attemptId: attempt.id, resetAt: null }, { reason: 'permission', attemptId: attempt.id }, { reason: 'draft', attemptId: attempt.id }] as const) {
       if (known.includes(past.reason) && wanted?.reason !== past.reason) await wait(attempt, past, false);
     }
-    if (wanted !== null && !known.includes(wanted.reason) && run?.state !== 'paused') await wait(attempt, wanted);
+    if (wanted !== null && !known.includes(wanted.reason)) await wait(attempt, wanted);
   }
 
   /** Процесса доказанно нет: ждать от него больше нечего, продолжает человек. */
@@ -367,12 +389,18 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       const run = readFlowRun(db(), subject)!;
       // Карточку уже отпустили, а отметить шаг не успели.
       if (run.releasedAt !== null) return void await settle({ projectId }, key, 'done');
-      const attempt = readFlowAttempts(db(), run.taskId).find((one) => one.runId === run.id && one.endedAt === null);
-      const ended = attempt === undefined ? { kept: undefined } : await end(projectPath, attempt);
-      if (ended === false) return;
-      await finishFlowStop(db(), commandOf(projectId), run.id, ended.kept);
+      const active = readFlowAttempts(db(), run.taskId).filter((one) => one.runId === run.id && one.endedAt === null);
+      const kept: Record<string, string> = {};
+      let left = false;
+      for (const attempt of active) {
+        const ended = await end(projectPath, attempt);
+        if (ended === false) left = true;
+        else if (ended.kept !== undefined) kept[attempt.id] = ended.kept;
+      }
+      if (left) return;
+      await finishFlowStop(db(), commandOf(projectId), run.id, kept);
       await settle({ projectId }, key, 'done');
-      if (attempt !== undefined) await clean(projectPath, attempt.id);
+      for (const { id } of active) await clean(projectPath, id);
       return;
     }
     if (effect.kind === 'head') {
@@ -425,15 +453,23 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     return { speaker: speaker(part), said: readFlowDiscussion(db(), run, criteriaVersion).map((one) => ({ speaker: speaker(one.part), text: one.text })) };
   }
 
+  /** Можно ли начать ещё одну часть рядом с идущими: слить их сумеет только новый git, а копий должно хватить места. Не меряли — по очереди. */
+  async function room(projectPath: string, projectId: string): Promise<boolean> {
+    const { open, bytes } = flowCopyLoad(db(), projectId);
+    const copy = projectFlowAttempts(db(), projectId, 'active').find(({ copyPath }) => copyPath !== null && existsSync(path.resolve(projectPath, copyPath)));
+    return bytes !== null && copy !== undefined && await supportsMergeTree() && await freeBytes(path.resolve(projectPath, copy.copyPath!)) >= SPARE_BYTES + (open + 1) * bytes;
+  }
+
   /**
    * С чего начать разработку: со снимка последней несданной работы — её прервали, отдали другому агенту или остановили вместе
-   * с прежним запуском. С головы — если работу сдали, её нет или человек велел начать этап заново.
+   * с прежним запуском. С головы — если работу сдали, её нет, она не сошлась при слиянии или человек велел начать этап заново.
    */
   async function baseOf(projectPath: string, run: FlowRun, part = ''): Promise<string> {
     const head = run.headSha!;
+    const clash = readFlowPartConflicts(db(), run).get(part)?.attemptId;
     const over = new Set(readFlowDecisions(db(), run.taskId).filter(({ kind }) => kind === 'start-over').map(({ attemptId }) => attemptId));
     for (const attempt of flowRoundAttempts(db(), run).filter((one) => one.stage === 'develop' && one.part === part).reverse()) {
-      if (attempt.state === 'finished' || over.has(attempt.id)) return head;
+      if (attempt.state === 'finished' || over.has(attempt.id) || attempt.id === clash) return head;
       const taken = snapshotOf(attempt);
       const sha = taken && await readSnapshotCommit(projectPath, taken);
       if (sha) return await isAncestor(projectPath, sha, head) ? head : sha;
@@ -452,6 +488,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       return void await publishFlow(db(), commandOf(run.projectId), runId, { branch, sha: headSha });
     }
     const { stage, part } = step;
+    if (step.beside && !await room(projectPath, run.projectId)) return;
     const setup = (agent: string, detail: string) =>
       waitFlow(db(), commandOf(run.projectId), { taskId: run.taskId, runId }, { reason: 'setup', stage, agent, detail });
     const plan = flowStagePlan(run, stage, part)!;
@@ -468,13 +505,16 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       const decided = run.route === 'change' ? readFlowChoice(db(), task.id) : null;
       const at = run.parts.findIndex(({ id }) => id === part);
       const baseSha = stage === 'develop' ? await baseOf(projectPath, run, part) : headSha;
+      const made = new Set(flowRoundAttempts(db(), run).filter(({ state }) => state === 'finished').map((one) => one.part));
+      const failed = part === undefined ? undefined : readFlowPartConflicts(db(), run).get(part);
+      const conflict = failed && { files: failed.files, sha: (await readSnapshotCommit(projectPath, snapshotOf(readFlowAttempt(db(), failed.attemptId)!)!))! };
       const launch = launchOf(randomUUID(), stage, choice.agent, {
         taskId: task.id, criteriaVersion: task.criteriaVersion, title: task.title, request: task.description,
         criteria: readFlowCriteria(db(), task.id).filter(({ removedAt }) => removedAt === null), judgesCriteria: !run.stages.some((one) => one.stage === 'test'),
         ...(stage === 'develop' ? { remarks, ...(hint === undefined ? {} : { hint }), unfinished: baseSha !== headSha } : {}),
         ...(run.route === 'analysis' ? { talk: talkOf(run, part ?? '', task.criteriaVersion) } : {}),
         ...(decided === null ? {} : { decided: decidedOf(decided.findings, decided.choice) }),
-        ...(at < 0 ? {} : { part: { ...run.parts[at]!, number: at + 1, total: run.parts.length, done: run.parts.slice(0, at).map(({ title }) => title) } }),
+        ...(at < 0 ? {} : { part: { ...run.parts[at]!, number: at + 1, total: run.parts.length, done: run.parts.filter(({ id }) => made.has(id)).map(({ title }) => title), ...(conflict ? { conflict } : {}) } }),
       });
       return void await beginFlowStage(db(), commandOf(run.projectId), { runId, stage, part, headSha, baseSha, written: { version: task.version, stages: run.stages } }, { ...launch, ...(first === undefined ? {} : { instead: english(first) }) });
     }

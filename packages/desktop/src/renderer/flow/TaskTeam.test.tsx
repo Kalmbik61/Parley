@@ -21,7 +21,7 @@ const proposal: TaskFlowView['proposal'] = {
 };
 const run: TaskFlowView['run'] = {
   id: 'run-1', route: 'change', round: 1, state: 'review', waitReason: null, waits: [], stages: [{ stage: 'develop', agent: 'builtin:developer', spares: [] }] as never,
-  headSha: 'a'.repeat(40), branch: 'parley/b-001', branchSha: 'a'.repeat(40), releasedAt: null, parts: [], held: null, canResume: false,
+  headSha: 'a'.repeat(40), branch: 'parley/b-001', branchSha: 'a'.repeat(40), releasedAt: null, parts: [], held: [], canResume: false,
 };
 
 function show(first: TaskFlowView, answer: (method: string, params: Record<string, unknown>) => Promise<unknown> = async () => first, card = task) {

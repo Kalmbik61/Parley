@@ -132,7 +132,7 @@ export interface TaskFlowView {
   /** Последний запуск команды; `releasedAt` — уже закрыт. null — карточку ведёт не команда. */
   run: (Pick<FlowRun, 'id' | 'route' | 'round' | 'state' | 'waitReason' | 'waits' | 'stages' | 'parts' | 'headSha' | 'branch' | 'branchSha' | 'releasedAt'> & {
     /** Попытка, которая держит этапы: сменить их агента нельзя, а при `droppable` — можно, закрыв её. */
-    held: FlowHold | null;
+    held: FlowHold[];
     /** Запуск остановлен, и его можно продолжить. */
     canResume: boolean;
   }) | null;

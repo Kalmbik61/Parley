@@ -76,7 +76,7 @@ function git(cwd: string, args: readonly string[], { env, input }: GitOptions = 
   return new Promise((resolve, reject) => {
     const child = execFile('git', [...FLAGS, '-C', cwd, ...args], {
       env: { ...clean, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', ...env }, encoding: 'buffer', maxBuffer: MAX_BUFFER, windowsHide: true,
-    }, (error, stdout) => { if (error) reject(error); else resolve(stdout); });
+    }, (error, stdout) => { if (error) reject(Object.assign(error, { stdout })); else resolve(stdout); });
     child.stdin?.on('error', () => {});
     child.stdin?.end(input);
   });
@@ -521,6 +521,31 @@ export async function moveFlowHead(projectPath: string, runId: string, from: str
 /** Есть ли `ancestor` в истории `commit`. */
 export const isAncestor = (projectPath: string, ancestor: string, commit: string): Promise<boolean> =>
   holds(git(projectPath, ['merge-base', '--is-ancestor', ancestor, commit]));
+
+/**
+ * Сливает снимок части `sha` с головой `head` одним коммитом, без рабочей папки: оборвать его на полпути нельзя, а с тем же
+ * временем и текстом повтор даёт тот же коммит. `conflicts` — файлы, в которых они разошлись; коммита тогда нет.
+ */
+export async function mergePart(projectPath: string, { head, sha, author, date, message }: { head: string; sha: string } & Pick<SnapshotInput, 'author' | 'date' | 'message'>): Promise<{ sha: string } | { conflicts: string[] }> {
+  assertObjectId(head, 'flow head');
+  assertObjectId(sha, 'part snapshot');
+  if (await isAncestor(projectPath, sha, head)) return { sha: head };
+  if (await isAncestor(projectPath, head, sha)) return { sha };
+  const [{ oid: tree, files }, clean] = await git(projectPath, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', head, sha])
+    .then((output) => [mergedTree(output), true] as const, (error: { code?: unknown; stdout?: Buffer }) => {
+      if (error.code !== 1 || error.stdout === undefined) throw error;
+      return [mergedTree(error.stdout), false] as const;
+    });
+  if (!OBJECT_ID.test(tree)) throw new Error(`git merge-tree ${head} ${sha} gave no tree`);
+  if (!clean) return { conflicts: files };
+  const identity = { GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email, GIT_COMMITTER_NAME: author.name, GIT_COMMITTER_EMAIL: author.email,
+    GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date };
+  return { sha: await text(git(projectPath, ['commit-tree', tree, '-p', head, '-p', sha, '-F', '-'], { env: identity, input: message })) };
+}
+const mergedTree = (output: Buffer): { oid: string; files: string[] } => {
+  const [oid = '', ...files] = fields(output);
+  return { oid, files: [...new Set(files)] };
+};
 
 /**
  * Выдаёт человеку новую ветку `flow/<номер>` на проверенном SHA: занятое имя пропускается (`-2`, `-3`), прежние ветки не

@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
-  FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowPartOrder, flowProposalTransition, flowRunTransition, flowStuck,
+  FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowPartOrder, nextFlowPart, flowProposalTransition, flowRunTransition, flowStuck,
   nextFlowStep, type FlowAttemptEvent, type FlowFailEvent, type FlowOutcome, type FlowProposalEvent, type FlowRunEvent,
   type FlowRunStatus, type FlowStepInput,
 } from './flow-rules.js';
@@ -47,6 +47,7 @@ function allowedRun(): Map<string, string> {
     goOn(`waiting/${reason}`, 'resume');
     for (const second of FLOW_WAIT_REASONS) add(`waiting/${reason}`, `wait:${second}`, `waiting/${reason}`);
   }
+  for (const reason of FLOW_PAUSE_REASONS) for (const wait of FLOW_WAIT_REASONS) add(`paused/${reason}`, `wait:${wait}`, `paused/${reason}`);
   goOn('paused/interrupted', 'resume');
   goOn('paused/unknown', 'recovered');
   add('working', 'checks-passed', 'review');
@@ -193,12 +194,19 @@ describe('следующий этап', () => {
     expect(flowPartOrder(parts)?.map(({ id }) => id)).toEqual(['a', 'b', 'c']);
     expect(flowPartOrder([...parts, { id: 'd', after: ['e'] }])).toBeNull();
     expect(flowPartOrder([{ id: 'a', after: ['b'] }, { id: 'b', after: ['a'] }])).toBeNull();
-    expect(step([], { parts: ['a', 'b'] })).toEqual({ ...stage('develop'), part: 'a' });
-    expect(step([developed], { parts: ['b'] })).toEqual({ ...stage('develop'), part: 'b' });
     const failed = outcome('test', { verdicts: verdicts('pass', 'fail') });
     const rounds = [...Array.from({ length: 7 }, () => developed), ...Array.from({ length: 6 }, () => [failed, developed]).flat(), failed];
-    expect(step(rounds.slice(0, -2), { parts: [] })).toEqual(stage('develop'));
-    expect(step(rounds, { parts: [] })).toEqual({ kind: 'rework-limit', reworks: 6 });
+    expect(step(rounds.slice(0, -2))).toEqual(stage('develop'));
+    expect(step(rounds)).toEqual({ kind: 'rework-limit', reworks: 6 });
+  });
+
+  it('вместе идут независимые части, не больше трёх; несошедшаяся ждёт остальных и делается одна', () => {
+    const part = (id: string, ...after: string[]) => ({ id, title: id, criterionIds: [], after });
+    const parts = [part('a'), part('b'), part('c', 'a'), part('d'), part('e')];
+    const next = (made: string[], running: string[], redo: string[] = []) => nextFlowPart(parts, { made: new Set(made), running: new Set(running), redo: new Set(redo) })?.id;
+    expect([next([], []), next([], ['a']), next([], ['a', 'b']), next([], ['a', 'b', 'd'])]).toEqual(['a', 'b', 'd', undefined]);
+    expect(next(['a'], ['b'])).toBe('c');
+    expect([next(['a'], ['c'], ['b']), next(['a', 'c'], [], ['b']), next(['a', 'c'], ['b'], ['b'])]).toEqual([undefined, 'b', undefined]);
   });
 
   it('без тестов критерии проверяет ревьюер; без ревью хватает тестов; без обоих — «not checked»', () => {

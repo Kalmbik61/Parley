@@ -464,6 +464,16 @@ export function flowRoundAttempts(db: DatabaseSync, run: FlowRun): FlowAttempt[]
   return readFlowAttempts(db, run.taskId).filter(({ runId, round }) => runId !== null && chain.has(runId) && round === run.round);
 }
 
+/** Части, чья работа не слилась с соседними: какая попытка была последней и в каких файлах. Есть ли у части с тех пор готовая работа, здесь не видно. */
+export function readFlowPartConflicts(db: DatabaseSync, run: FlowRun): Map<string, { attemptId: string; files: string[] }> {
+  const known = new Set(flowRoundAttempts(db, run).map(({ id }) => id));
+  return new Map((sql(db, "SELECT attempt_id, data_json FROM task_events WHERE project_id = ? AND task_id = ? AND json_extract(data_json, '$.flow') = 'merge-conflict' ORDER BY seq").all(run.projectId, run.taskId) as Row[])
+    .filter((row) => known.has(String(row['attempt_id']))).map((row) => {
+      const { part, files } = JSON.parse(String(row['data_json'])) as { part: string; files: string[] };
+      return [part, { attemptId: String(row['attempt_id']), files }];
+    }));
+}
+
 export function readFlowResult(db: DatabaseSync, attemptId: string): FlowResult | null {
   const found = sql(db, `SELECT r.*, a.stage FROM task_results r JOIN task_attempts a ON a.id = r.attempt_id
     WHERE r.attempt_id = ?`).get(attemptId) as Row | undefined;

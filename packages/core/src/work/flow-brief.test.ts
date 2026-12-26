@@ -35,6 +35,16 @@ describe('задание этапа', () => {
     expect(buildFlowBrief({ ...input, stage: 'review', judgesCriteria: true })).toContain('one entry in `checks`');
   });
 
+  it('часть: что уже готово, что делают другие и с чем разошлась прежняя работа', () => {
+    const part = { title: 'Store', criterionIds: ['c1'], number: 1, total: 3, done: ['Screen'] };
+    const brief = buildFlowBrief({ ...input, part });
+    for (const text of ['in 3 parts. You do part 1: Store.', 'It has to meet [c1].', 'Already in your folder: Screen.', 'Leave the rest to the others']) expect(brief).toContain(text);
+    expect(brief).not.toContain('## Conflict');
+    const last = buildFlowBrief({ ...input, part: { ...part, done: ['Screen', 'Menu'], conflict: { sha: 'sha-1', files: ['a.ts', 'b.ts'] } } });
+    expect(last).not.toContain('Leave the rest');
+    expect(last).toContain('in: a.ts, b.ts.\nSee it with `git diff HEAD...sha-1`');
+  });
+
   it('замечания, подсказка и список агентов — только когда есть', () => {
     const plain = buildFlowBrief(input);
     expect(plain).not.toContain('## Fix these');

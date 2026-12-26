@@ -5,7 +5,7 @@
  */
 import {
   FLOW_PAUSE_REASONS, FLOW_WAIT_REASONS,
-  type FlowAttemptState, type FlowPart, type FlowProposalState, type FlowStage, type FlowVerdict,
+  type FlowAttempt, type FlowAttemptState, type FlowPart, type FlowProposalState, type FlowRun, type FlowStage, type FlowVerdict,
 } from './flow-store.js';
 
 export class FlowRuleError extends Error {
@@ -67,6 +67,8 @@ const RUN_TABLE: Record<FlowRunStatus['state'], RunRow> = {
   },
   waiting: { wait: unchanged, lose: lost, resume: goOn, 'criteria-changed': unchanged, stop: () => STOPPING },
   paused: {
+    // Причину открыла другая часть: у паузы она старше.
+    wait: unchanged,
     // Пока исход не доказан, продолжать нечего: сначала `recovered` или `lose: interrupted`.
     resume: (current, event) => (current.reason === 'unknown' ? null : goOn(current, event)),
     recovered: (current, event) => (current.reason === 'unknown' ? goOn(current, event) : null),
@@ -225,8 +227,11 @@ export function flowPartOrder<P extends Pick<FlowPart, 'id' | 'after'>>(parts: r
 }
 
 export type FlowStep =
-  /** `part` — часть, которую пора разрабатывать, а в анализе — реплика (`flowTalk`); без неё этап идёт по всей задаче. */
-  | { kind: 'stage'; stage: FlowStage; part?: string }
+  /**
+   * `part` — часть, которую пора разрабатывать, а в анализе — реплика (`flowTalk`); без неё этап идёт по всей задаче.
+   * `beside` — другие части ещё идут: начинать её не обязательно.
+   */
+  | { kind: 'stage'; stage: FlowStage; part?: string; beside?: true }
   /** Выводы анализа сданы: карточка ждёт человека в Review. */
   | { kind: 'findings' }
   /** `checked: false` — без тестов и ревью: в сдаче видно «not checked». */
@@ -238,11 +243,28 @@ export type FlowStep =
   /** `waiting / rework`. */
   | { kind: 'rework-limit'; reworks: number };
 
+/** Идёт ли попытка рядом с другими: это часть изменения. Реплика анализа тоже помечена `part`, но говорят по одному. */
+export const flowRunsBeside = (run: Pick<FlowRun, 'route'>, attempt: Pick<FlowAttempt, 'part'>): boolean => run.route === 'change' && attempt.part !== '';
+
+/** Сколько частей одной задачи делают одновременно. */
+export const FLOW_PARALLEL_PARTS = 3;
+
+/**
+ * Часть, которую пора начать; `null` — пока никакую. Вместе идут только части, у которых всё из `after` уже слито.
+ * `redo` — части, чья работа не слилась с соседними: такая ждёт, пока сольются идущие, и делается одна, поэтому второй раз
+ * ей конфликтовать не с чем.
+ */
+export function nextFlowPart(parts: readonly FlowPart[], { made, running, redo }: Record<'made' | 'running' | 'redo', ReadonlySet<string>>): FlowPart | null {
+  if (running.size >= FLOW_PARALLEL_PARTS || [...running].some((id) => redo.has(id))) return null;
+  const ready = parts.filter(({ id, after }) => !made.has(id) && !running.has(id) && after.every((one) => made.has(one)));
+  const again = ready.find(({ id }) => redo.has(id));
+  if (again) return running.size === 0 ? again : null;
+  return ready[0] ?? null;
+}
+
 export interface FlowStepInput {
   /** Этапы запуска. */
   stages: readonly FlowStage[];
-  /** Ещё не сделанные части по порядку. */
-  parts?: readonly string[];
   criteria: readonly FlowRuleCriterion[];
   criteriaVersion: number;
   /** Внутренняя голова. */
@@ -261,7 +283,6 @@ export interface FlowStepInput {
  */
 export function nextFlowStep(input: FlowStepInput): FlowStep {
   const develop: FlowStep = { kind: 'stage', stage: 'develop' };
-  if (input.parts?.[0] !== undefined) return { ...develop, part: input.parts[0] };
   const last = input.outcomes.findLastIndex((outcome) => outcome.stage === 'develop');
   if (last < 0) return develop;
   const current = input.outcomes.slice(last + 1)

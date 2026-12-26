@@ -14,7 +14,7 @@ import type { TaskFlowAgent } from './TaskFlow.js';
 type Stage = Change['stage'];
 const STAGES: readonly Stage[] = ['develop', 'test', 'review'];
 type Run = NonNullable<TaskFlowView['run']>;
-type Hold = Exclude<NonNullable<Run['held']>, readonly unknown[]>;
+type Hold = Run['held'][number];
 type Change = { stage: 'develop' | 'test' | 'review'; was: string | null; agent: string | null };
 const control = 'h-8 min-w-0 rounded-[10px] border border-input bg-background px-2 text-sm';
 
