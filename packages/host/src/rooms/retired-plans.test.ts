@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   addSession, createTask, createWork, HUMAN, openTaskProject, readOpenRun, readStoredMap, readTaskByNumber,
@@ -142,6 +142,47 @@ describe('закрытие плана снятого режима Autonomous', (
     expect(await exists(path.join(attempt, 'clone'))).toBe(false);
     expect(await readFile(path.join(outside, 'clone/mine.txt'), 'utf8')).toBe('mine');
     expect(plan().status).toBe('cancelled');
+  });
+
+  // Каталог состояния, `works` или папку Workspace заменили ссылкой на чужое место с такой же раскладкой.
+  it.each([
+    ['.parley', () => path.resolve(planDir, '../../../..')],
+    ['works', () => path.resolve(planDir, '../../..')],
+    ['works/<id>', () => path.resolve(planDir, '../..')],
+    ['attempts/<id>', () => path.join(planDir, 'attempts/at-0001')],
+  ])('ссылка на месте %s — отказ до первого шага: сессии и все копии целы, план незакрыт', async (_name, folder) => {
+    const link = folder();
+    const outside = path.join(root, 'outside');
+    await rename(link, outside);
+    await symlink(outside, link);
+    const mine = path.join(planDir, 'attempts/at-0001/clone/mine.txt');
+    await writeFile(mine, 'mine');
+    const h = handlers();
+    await expect(h.cancel()).rejects.toMatchObject({ code: 'internal', message: hostText('retiredPlanFolder', { folder: link }).english });
+    expect(h.close).not.toHaveBeenCalled();
+    expect(await readFile(mine, 'utf8')).toBe('mine');
+    expect(await copiesLeft()).toEqual([true, true]);
+    expect(plan().status).toBe('active');
+
+    // Папку вернули на место — то же нажатие закрывает план.
+    await rm(link);
+    await rename(outside, link);
+    await h.cancel();
+    expect([plan().status, ...(await copiesLeft())]).toEqual(['cancelled', false, false]);
+  });
+
+  it('ссылка появилась, пока закрывались сессии, — копии не удаляются', async () => {
+    const works = path.resolve(planDir, '../../..');
+    const outside = path.join(root, 'outside');
+    const h = handlers(async (ref) => {
+      await markClosed(ref);
+      if (ref.sessionId !== 's-03') return;
+      await rename(works, outside);
+      await symlink(outside, works);
+    });
+    await expect(h.cancel()).rejects.toMatchObject({ code: 'internal', message: hostText('retiredPlanFolder', { folder: works }).english });
+    expect(await copiesLeft()).toEqual([true, true]);
+    expect(plan().status).toBe('active');
   });
 
   it('устаревшая ревизия и уже принятый план — conflict, без единого действия', async () => {
