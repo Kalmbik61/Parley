@@ -1,6 +1,6 @@
 /** Движок флоу (7.3г): настоящие база, git, карта и процессы-заглушки; обрыв хоста до и после каждой границы. */
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { appendFile, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -1035,6 +1035,26 @@ describe('обрыв хоста', () => {
       expect(await engine.removeCopy(project, attempt.id, third.seen)).toEqual({ removed: true });
     });
 
+    it('новая версия только в индексе названа и просит согласия заново, даже если имя файла уже показано', async () => {
+      const { attempt } = await leftover();
+      const first = await listed(attempt);
+      const file = path.join(attempt.copyPath!, 'a.txt');
+      const original = readFileSync(file);
+      const { atime, mtime } = statSync(file);
+      const stage = (text: string): void => {
+        writeFileSync(file, text);
+        execFileSync('git', ['-C', attempt.copyPath!, 'add', 'a.txt']);
+        writeFileSync(file, original);
+        utimesSync(file, atime, mtime);
+      };
+      stage('one\n');
+      const second = await listed(attempt, first.seen);
+      expect(second.files).toEqual(['a.txt', 'local/data.json']);
+      stage('two\n');
+      const third = await listed(attempt, second.seen);
+      expect(await engine.removeCopy(project, attempt.id, third.seen)).toEqual({ removed: true });
+    });
+
     it('новый коммит во вложенном репозитории просит согласия заново', async () => {
       const inner = (local: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-C', path.join(local, 'repo'), ...args], { stdio: 'ignore' });
       const { attempt, local } = await leftover((at) => { mkdirSync(path.join(at, 'repo')); inner(at, 'init', '-q'); inner(at, 'commit', '-q', '--allow-empty', '-m', '1'); });
@@ -1211,6 +1231,27 @@ describe('конец хода', () => {
     await until(() => last(runId).state === 'finished');
     expect(git('show', `${runOf(runId).headSha}:b.txt`)).toContain('blue');
   });
+
+  it('git не даёт обновить ветку: человек видит причину, а Continue продолжает с того же места', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    /** Держит ссылку занятой, пока команда не остановится, и продолжает её. */
+    const locked = async (ref: string, act: () => Promise<void>): Promise<void> => {
+      const lock = path.join(project, '.git', `${ref}.lock`);
+      mkdirSync(path.dirname(lock), { recursive: true });
+      writeFileSync(lock, '');
+      await act();
+      await until(() => { engine.wake(project); return waitsOf(runId).length > 0; }, 12_000);
+      expect(runOf(runId)).toMatchObject({ state: 'waiting', waits: [{ reason: 'setup', stage: 'develop', detail: expect.stringContaining(`${ref}.lock`) }] });
+      rmSync(lock);
+      await continueFlow(db(), command(), { taskId: attempt.taskId, kind: 'continue', reason: 'setup', attemptId: null });
+    };
+    await locked(`refs/parley/flow/${runId}/head`, () => finish(attempt));
+    await locked('refs/heads/flow/b-001', async () => engine.wake(project));
+    engine.wake(project);
+    await until(() => runOf(runId).state === 'review');
+    expect([git('show', `${runOf(runId).branch}:b.txt`), attemptsOf(runId).length]).toEqual(['blue 1', 1]);
+  }, 30_000);
 
   it('ошибка вендора останавливает этап с её текстом, движок сам не повторяет', async () => {
     const runId = await start([plan('develop')]);

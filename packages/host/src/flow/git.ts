@@ -722,9 +722,21 @@ export async function removeFlowCopy(
   return { removed: true, branchDeleted: true };
 }
 
+/** Дерево индекса копии: по нему видно, что в индексе сменилась версия файла. `null` — индекс не читается. */
+export async function readIndexTree(projectPath: string, copy: WorktreeInfo): Promise<string | null> {
+  const at = await openCopy(projectPath, copy);
+  const temp = await mkdtemp(path.join(tmpdir(), 'parley-flow-'));
+  try {
+    return (await copyIndex(at, path.join(temp, 'index')))?.tree ?? null;
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}
+
 /** Файлы копии, которых нет в результате: сверяет саму копию со снимком, а без снимка — с базой. Шум хуков и обычное игнорируемое не в счёт. */
 export async function copyLeftovers(projectPath: string, copy: WorktreeInfo, snapshot: Pick<SnapshotInput, 'runId' | 'attemptId' | 'number'> | null): Promise<string[]> {
-  const saved = snapshot && await readSnapshot(projectPath, flowRef(snapshot.runId, snapshot.attemptId, String(snapshot.number)));
+  const ref = snapshot === null ? null : flowRef(snapshot.runId, snapshot.attemptId, String(snapshot.number));
+  const saved = ref === null ? null : await readSnapshot(projectPath, ref);
   const at = await openCopy(projectPath, copy);
   const temp = await mkdtemp(path.join(tmpdir(), 'parley-flow-'));
   try {
@@ -737,6 +749,11 @@ export async function copyLeftovers(projectPath: string, copy: WorktreeInfo, sna
     const base = await treeEntries(projectPath, copy.base);
     const { full, entries, contested } = await buildTree(at, file, base, temp);
     const [names, contents] = [new Set(entries.map((entry) => entry.name)), new Set([...entries, ...base].map((entry) => entry.oid))];
+    // Версии из индекса, которые переживут копию: коммиты исполнителя и индекс, сохранённый со снимком.
+    const kept = new Set<string>();
+    for (const commit of [await text(git(at.dir, [...at.pin, 'rev-parse', '--verify', 'HEAD^{commit}'])), ref === null ? null : await readCommit(projectPath, `${ref}-index`)]) {
+      if (commit) for (const { oid } of await treeEntries(projectPath, commit)) kept.add(oid);
+    }
     const inner: string[] = [];
     for (const { path: name } of contested) {
       if (name !== null) inner.push(name, ...existsSync(path.join(at.dir, name)) ? await ownFiles(at.dir, path.resolve(projectPath), name) : []);
@@ -744,7 +761,7 @@ export async function copyLeftovers(projectPath: string, copy: WorktreeInfo, sna
     return [...new Set([
       ...fields(await git(projectPath, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', saved?.sha ?? copy.base, full])),
       ...inner,
-      ...(index?.entries ?? []).filter((entry) => !names.has(entry.name) && !isHookFile(entry.name) && !contents.has(entry.oid)).map((entry) => entry.name),
+      ...(index?.entries ?? []).filter((entry) => !isHookFile(entry.name) && !contents.has(entry.oid) && !(names.has(entry.name) && kept.has(entry.oid))).map((entry) => entry.name),
       ...await ignoredFiles(projectPath, copy),
     ])].sort();
   } finally {

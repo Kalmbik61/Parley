@@ -639,6 +639,20 @@ describe('уборка', () => {
     expect(existsSync(path.join(copy.path, 'a.txt'))).toBe(true);
   });
 
+  it('оставленная копия: версию, которая есть только в индексе, называет и тогда, когда сам файл на месте', async () => {
+    write(copy.path, 'a.txt', 'staged before\n');
+    git(copy.path, 'add', 'a.txt');
+    write(copy.path, 'a.txt', 'saved\n');
+    await taken();
+    // Прежняя версия из индекса сохранена вместе со снимком.
+    expect(await copyLeftovers(project, copy, snapshot)).toEqual([]);
+    write(copy.path, 'a.txt', 'only in the index\n');
+    git(copy.path, 'add', 'a.txt');
+    write(copy.path, 'a.txt', 'saved\n');
+    expect(await removeFlowCopy(project, copy, snapshot)).toEqual({ removed: false, reason: 'changed', changed: ['index'] });
+    expect(await copyLeftovers(project, copy, snapshot)).toEqual(['a.txt']);
+  });
+
   it('чужая копия на том же месте не удаляется, ветка в другой рабочей копии остаётся открытой', async () => {
     const human = path.join(root, 'human');
     // Ту же ветку открыли второй раз.
