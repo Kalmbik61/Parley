@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { spawnPty } from './pty-process.js';
 import type { ExitInfo } from './pty-process.js';
 
@@ -58,6 +58,25 @@ describe('spawnPty', () => {
     await ended;
     expect(out).toContain('got it');
     expect(held()).toBe(before);
+  });
+
+  it('node-pty не назвал дескриптор терминала — ничего не закрываем, сессия работает', async () => {
+    const real = await vi.importActual<typeof import('node-pty')>('node-pty');
+    vi.resetModules();
+    vi.doMock('node-pty', () => ({ ...real, spawn: (...args: Parameters<typeof real.spawn>) => Object.defineProperty(real.spawn(...args), 'fd', { value: undefined }) }));
+    try {
+      const fresh = await import('./pty-process.js');
+      const proc = fresh.spawnPty({ command: '/bin/sh', args: ['-c', 'read line; echo "got $line"'], cwd: process.cwd(), env: process.env }, { cols: 80, rows: 24 });
+      let out = '';
+      proc.onData((data) => { out += data; });
+      const ended = new Promise((resolve) => proc.onExit(resolve));
+      proc.write('it\r');
+      await ended;
+      expect(out).toContain('got it');
+    } finally {
+      vi.doUnmock('node-pty');
+      vi.resetModules();
+    }
   });
 
   it('UTF-8, разрезанный по байтам между записями вывода, доходит целым', async () => {

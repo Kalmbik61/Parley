@@ -96,18 +96,24 @@ function spawnWithoutLeak(...args: Parameters<typeof spawn>): IPty {
     // Не знаем, что было открыто, — закрывать нельзя: среди них терминалы живых сессий.
     return spawn(...args);
   }
-  let own: number | undefined;
-  try {
-    const pty = spawn(...args);
-    own = (pty as unknown as { fd: number }).fd;
-    return pty;
-  } finally {
+  const closeExtra = (own?: number): void => {
     try {
       for (const fd of openMasters()) if (!before.has(fd) && fd !== own) closeSync(fd);
     } catch {
       // Не закрыли — потерян один терминал, а сессия работает.
     }
+  };
+  let pty: IPty;
+  try {
+    pty = spawn(...args);
+  } catch (error) {
+    closeExtra();
+    throw error;
   }
+  // Поле не описано в типах node-pty. Нет его — не отличить лишний терминал от терминала этой сессии: не закрываем ничего.
+  const { fd } = pty as unknown as { fd?: unknown };
+  if (typeof fd === 'number') closeExtra(fd);
+  return pty;
 }
 
 /** Запускает процесс в псевдотерминале с заданным стартовым размером. */
