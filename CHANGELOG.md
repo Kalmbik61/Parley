@@ -34,7 +34,7 @@ All notable changes to Parley are documented in this file.
 - **A new agent is created from the form.** "Describe it" and its built-in terminal are gone; ready examples are the "Start from" chips in the form.
 - **The CLI version no longer decides whether a session starts.** GLM, Qwen Code, OpenCode, Grok Build, providers with their own address and extra Claude accounts start on any version of their CLI, including one Parley cannot read. A CLI that rejects a flag or does not start shows its own answer. Features that only show more, such as Chat, still need their versions.
 - **Kimi 2.10 project trust.** Parley recognises the CLI's new question about trusting the project folder.
-- **Agents no longer check the CLI version.** A new agent starts as an ordinary session. Read-only runs and separate copies rely on what confines them (the start event of a Claude run, the Parley sandbox for the others), not on a version number. One exception: a separate copy for Claude on a subscription without a connected agent token still needs Claude Code 2.1.345, because only that CLI's own settings keep it inside the copy; connect the token or use an ordinary session.
+- **Agents no longer check the CLI version.** A new agent starts as an ordinary session. Read-only runs and separate copies rely on what confines them (the start event of a Claude run, the Parley sandbox for the others), not on a version number. Claude on a subscription works in a separate copy only with a connected agent token, inside the Parley sandbox: run `claude setup-token` once and paste the token in Settings → Providers → Claude, or use an ordinary session. A schedule that cannot start for this reason pauses, and its history names the reason.
 
 ### Fixed
 

@@ -353,6 +353,10 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       return;
     }
     if (decision.kind === 'pause') {
+      // Провайдер не может запустить карточку: пауза называет только общий код, причину словами хранит запись пропуска.
+      if (!manual && readiness?.reason === 'dispatch-failed' && decision.reason === readiness.reason) {
+        runs.skip(runInput(schedule), 'provider-not-ready', typeof readiness.text === 'string' ? readiness.text : readiness.text.english);
+      }
       pause(schedule, decision.reason, agent?.name ?? schedule.agent);
       if (manual) refuse(decision, schedule, decision.reason === readiness?.reason ? readiness.text : undefined);
       return;

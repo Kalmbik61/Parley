@@ -1,21 +1,19 @@
 #!/usr/bin/env node
-// Заглушка Claude Code для e2e режима `own` (план agents v2, задача 11.6): версия 2.1.345 — минимальная для `own`
-// (`OWN_COPY_MIN_VERSIONS`), так проба хоста допускает Claude к работе в копии. Настоящий CLI в автотестах не
-// запускается никогда.
+// Заглушка Claude Code для e2e режима `own` (план agents v2, задача 11.6). Настоящий CLI в автотестах не запускается никогда.
 //
 // Запуск `own` узнаётся по `--setting-sources` (его ставит только запуск сессии в копии). Тогда заглушка:
 //   1. сверяет то, что даёт запуск `own`: `--setting-sources ''`, `--strict-mcp-config`, точный `--tools`, git без
-//      чужой настройки, папку — копию под `agent-copies/`; не похоже — отказ с ненулевым кодом;
-//   2. пишет событие `StubReady` в журнал хуков (как stub-echo-agent.mjs), чтобы хост видел живые хуки;
-//   3. ждёт файла-ворот `<папка работы>/stub-own-gate` (переменные STUB_* до процесса `own` не доходят — окружение
-//      собрано из списка разрешённых), пишет файл `agent-note.md` в копию и сдаёт `report(done)` через настоящий
-//      сервер MCP Parley из `--mcp-config`;
-//   4. остаётся жить и не выходит по SIGHUP: хост останавливает сессию перед захватом и добивает её SIGKILL через
+//      чужой настройки, папку — копию под `agent-copies/`, запрет записи рядом с копией (общая песочница Parley) и токен
+//      агентов из дескриптора, а не из окружения; не похоже — отказ с ненулевым кодом;
+//   2. ждёт файла-ворот `.parley-tmp/stub-gate` в копии (переменные STUB_* до процесса `own` не доходят, папка работы под
+//      песочницей закрыта), пишет файл `agent-note.md` в копию и сдаёт `report(done)` через настоящий сервер MCP Parley
+//      из `--mcp-config`;
+//   3. остаётся жить и не выходит по SIGHUP: хост останавливает сессию перед захватом и добивает её SIGKILL через
 //      3 с — за это время окно показывает «Collecting the changes…».
 // Любой другой запуск делегируется stub-echo-agent.mjs, как у stub-claude-337.mjs.
 
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 
@@ -31,7 +29,6 @@ if (args[0] === '--version') {
   process.exit(0);
 }
 
-const fromEnv = (key) => process.env[`PARLEY_${key}`] ?? process.env[`HARNAS_${key}`];
 const valueAfter = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
 const sleep = (ms) => new Promise((resolve) => globalThis.setTimeout(resolve, ms));
 
@@ -80,32 +77,33 @@ async function runOwn() {
   if (!args.includes('--strict-mcp-config')) refuse('no --strict-mcp-config', 2);
   if (valueAfter('--tools') !== OWN_TOOLS) refuse(`--tools is ${valueAfter('--tools')}`, 2);
   if (process.env.GIT_CONFIG_GLOBAL !== '/dev/null' || process.env.GIT_CONFIG_NOSYSTEM !== '1') refuse('git keeps its global or system settings', 3);
-  if (!process.cwd().split(path.sep).includes('agent-copies')) refuse(`the folder ${process.cwd()} is not a copy`, 3);
+  const copy = process.cwd();
+  if (!copy.split(path.sep).includes('agent-copies')) refuse(`the folder ${copy} is not a copy`, 3);
+  let escaped = true;
+  try {
+    writeFileSync(path.join(copy, '..', 'outside.txt'), 'x');
+  } catch {
+    escaped = false;
+  }
+  if (escaped) refuse('a write outside the copy was allowed: no sandbox', 7);
+  if (JSON.stringify(process.env).includes('sk-ant-oat')) refuse('the token is in the environment', 7);
+  const token = readFileSync(Number(process.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR), 'utf8');
+  if (!token.startsWith('sk-ant-oat01-')) refuse('no agent token', 7);
 
   // Хост останавливает сессию SIGHUP перед захватом: заглушка его переживает, добивает SIGKILL.
   process.on('SIGHUP', () => {});
   process.on('SIGTERM', () => {});
 
-  // 2. Живые хуки, как у stub-echo-agent.mjs.
-  const workDir = fromEnv('WORK_DIR');
-  const sessionId = fromEnv('SESSION_ID');
-  if (workDir !== undefined && sessionId !== undefined) {
-    const events = path.join(workDir, 'events');
-    mkdirSync(events, { recursive: true });
-    appendFileSync(path.join(events, `${sessionId}.jsonl`), `${JSON.stringify({ hook_event_name: 'StubReady' })}\n`);
-  }
   process.stdout.write('stub-claude-345: working in the copy\r\n');
 
-  // 3. Ворота, файл в копии, `report(done)`.
-  if (workDir !== undefined) {
-    const gate = path.join(workDir, 'stub-own-gate');
-    const deadline = Date.now() + GATE_MS;
-    while (!existsSync(gate)) {
-      if (Date.now() >= deadline) refuse('timed out waiting for the gate', 6);
-      await sleep(100);
-    }
+  // 2. Ворота, файл в копии, `report(done)`.
+  const gate = path.join(copy, '.parley-tmp', 'stub-gate');
+  const deadline = Date.now() + GATE_MS;
+  while (!existsSync(gate)) {
+    if (Date.now() >= deadline) refuse('timed out waiting for the gate', 6);
+    await sleep(100);
   }
-  writeFileSync(path.join(process.cwd(), 'agent-note.md'), 'Written by the own stub in its copy.\n');
+  writeFileSync(path.join(copy, 'agent-note.md'), 'Written by the own stub in its copy.\n');
   const mcp = await startMcp();
   const result = await mcp.request('tools/call', { name: 'report', arguments: { status: 'done', summary: 'Wrote agent-note.md in the copy.' } });
   const text = (result.content ?? []).map((part) => part.text ?? '').join('');
@@ -113,7 +111,7 @@ async function runOwn() {
   if (result.isError === true) refuse(`report failed: ${text}`, 5);
   process.stdout.write('stub-claude-345: reported done\r\n');
 
-  // 4. Ждать остановки хостом.
+  // 3. Ждать остановки хостом.
   globalThis.setInterval(() => {}, 60_000);
 }
 

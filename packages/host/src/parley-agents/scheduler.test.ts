@@ -88,10 +88,10 @@ function setup() {
       if (fail.submit) throw new Error('queue is broken');
       return real.submit(input);
     },
-    skip: (input: RunInput, reason: string) => {
+    skip: (input: RunInput, reason: string, summary?: string) => {
       dueAtSubmit.push(store.get(input.scheduleId ?? '')?.nextDueAt);
       if (fail.skip) throw new Error('queue is broken');
-      return real.skip(input, reason);
+      return real.skip(input, reason, summary);
     },
     spentMinutes: vi.fn((since: number) => real.spentMinutes(since)),
   };
@@ -278,6 +278,18 @@ describe('тик полной сессии', () => {
     expect(t.ready).toHaveBeenCalledWith(expect.objectContaining({ provider: 'claude' }), 'own');
     expect(t.cards.start).toHaveBeenCalledWith(expect.objectContaining({ workId: 'w-1', id: 'sch-1', mode: 'own' }), 'parley:watcher', expect.any(Function), 'countdown');
     expect(t.submitted).toEqual([]);
+  });
+
+  it('провайдер не может запустить агента own: плановый запуск записан с причиной, расписание на паузе, не удалено; ручной — отказ без записи', async () => {
+    const t = session('own');
+    t.ready.mockResolvedValue({ reason: 'dispatch-failed', text: 'needs an agent token' });
+    await expect(t.scheduler.runNow('sch-1')).rejects.toThrow('needs an agent token');
+    expect(runsOf(t)).toEqual([]);
+    t.store.update('sch-1', { state: 'active', pauseReason: null });
+    await t.scheduler.tick();
+    expect(runsOf(t)).toMatchObject([{ state: 'skipped', reason: 'provider-not-ready', summary: 'needs an agent token' }]);
+    expect(t.store.get('sch-1')).toMatchObject({ state: 'paused', pauseReason: 'dispatch-failed' });
+    expect(t.cards.start).not.toHaveBeenCalled();
   });
 
   it.each([15, 30, 60])('тикает с интервалом %i минут при полном согласии независимо от старой галочки', async everyMinutes => {
