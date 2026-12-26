@@ -661,10 +661,10 @@ describe('AppShell — старт со скрытой работой коман�
   it('все работы в архиве — Flow объясняет, что нужно', async () => {
     const entry = work('w-01', '2026-01-01', 'Первая', [session('s-01', 'один')]);
     useWorksStore.setState({ entries: [{ ...entry, map: { ...entry.map, work: { ...entry.map.work, status: 'archived' } } }], branches: {}, loading: false, error: null });
-    render(<><Toaster /><AppShell bridge={bridge} status={STATUS} fontFamily="Menlo" fontSize={13} /></>);
+    render(<AppShell bridge={bridge} status={STATUS} fontFamily="Menlo" fontSize={13} />);
     await flush();
     fireEvent.click(screen.getByRole('button', { name: /^Flow/ }));
-    expect(await screen.findByText(S.sidebar.needsWork)).toBeTruthy();
+    expect(vi.mocked(toast)).toHaveBeenCalledWith(S.sidebar.needsWork);
   });
 });
 
