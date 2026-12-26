@@ -25,6 +25,27 @@ const startButton = (): HTMLButtonElement => screen.getByRole('button', { name: 
 afterEach(() => { cleanup(); seen.mockClear(); });
 
 describe('предложение', () => {
+  it('обсуждение перед планом: участники стоят до команды, правки одних не трогают других, убранное обсуждение возвращается', () => {
+    const talker = (agent: string) => ({ stage: 'discuss' as const, agent, spares: [], why: '', namedByHuman: false });
+    render(<Controlled proposal={{ ...proposal, route: 'analysis-change', stages: [talker('dev'), talker('rev'), ...proposal.stages] }} />);
+    const names = () => { const { route, stages } = seen.mock.lastCall![0]; return [route, ...stages.map(item => `${item.stage}:${item.agent}`)]; };
+    expect(screen.getByRole('button', { name: P.change }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: P.addTalker }));
+    fireEvent.click(screen.getByRole('button', { name: P.remove(P.talker(1)) }));
+    expect(names()).toEqual(['analysis-change', 'discuss:rev', 'discuss:dev', 'develop:dev', 'review:rev']);
+    fireEvent.click(screen.getByRole('checkbox', { name: P.include(S.flow.proposal.stage.review) }));
+    expect(names()).toEqual(['analysis-change', 'discuss:rev', 'discuss:dev', 'develop:dev']);
+    const talk = screen.getByRole('checkbox', { name: P.include(S.flow.team.stageName.discuss) });
+    fireEvent.click(talk);
+    expect(names()).toEqual(['change', 'develop:dev']);
+    fireEvent.click(talk);
+    expect(names()).toEqual(['analysis-change', 'discuss:rev', 'discuss:dev', 'develop:dev']);
+    fireEvent.click(screen.getByRole('button', { name: P.analysis }));
+    expect(names()).toEqual(['analysis', 'discuss:rev', 'discuss:dev']);
+    fireEvent.click(screen.getByRole('button', { name: P.change }));
+    expect(names()).toEqual(['analysis-change', 'discuss:rev', 'discuss:dev', 'develop:dev']);
+  });
+
   it('маршрут меняет человек: анализ — два или три агента, лучше разных вендоров, и без критериев; прежняя команда возвращается', () => {
     render(<Controlled />);
     fireEvent.click(screen.getByRole('button', { name: P.analysis }));

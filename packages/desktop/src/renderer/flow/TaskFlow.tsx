@@ -168,7 +168,7 @@ export function stageProgress<T extends Pick<FlowAttempt, 'stage' | 'state'>>(at
 
 export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, questions, result, returns = [], agents, actions = {}, full = false, scope = '' }: TaskFlowProps): JSX.Element {
   const F = S.flow.team;
-  /** Участников, реплики и выводы анализа показывает `Discussion`. */
+  /** Участников, реплики и выводы, у анализа и перед планом, показывает `Discussion`. */
   const analysis = run.route === 'analysis';
   // `back` — форму закрыли отменой: фокус возвращается на кнопку, которая её открыла.
   const [returning, setReturning] = useState<boolean | 'back'>(() => hasDraft(`${scope}:return`));
@@ -284,14 +284,15 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
         return question && <p className="m-0 text-sm [overflow-wrap:anywhere]">{question.text}</p>;
       }
       case 'limit': {
-        // Участника анализа на ходу не меняют, поэтому выход называем словами. Реплика `reply:2` — второго участника, выводы — первого.
+        // Участника обсуждения на ходу не меняют, поэтому выход называем словами. Реплика `reply:2` — второго участника, выводы — первого.
         const attempt = attempts.find(item => item.id === wait.attemptId);
-        const talker = attempt && run.stages[attempt.stage === 'findings' ? 0 : Number(attempt.part?.split(':')[1]) - 1];
+        const talks = attempt?.stage === 'discuss' || attempt?.stage === 'findings';
+        const talker = talks ? run.stages.filter(({ stage }) => stage === 'discuss')[attempt.stage === 'findings' ? 0 : Number(attempt.part?.split(':')[1]) - 1] : undefined;
         const spare = talker !== undefined && !talker.namedByHuman && [talker.agent, ...talker.spares].some(agent => agent !== attempt?.agent);
         return (
           <>
             <p className={note}>{wait.resetAt === null ? F.resetUnknown : <>{F.resets(new Date(wait.resetAt).toLocaleString(displayLocale(), { dateStyle: 'medium', timeStyle: 'short' }))} {F.resumes}</>}</p>
-            {analysis && <p className={note} data-limit-choice={spare ? 'spare' : 'anew'}>{spare ? F.limitSpare : F.limitAnew}</p>}
+            {talks && <p className={note} data-limit-choice={spare ? 'spare' : 'anew'}>{spare ? F.limitSpare : F.limitAnew}</p>}
           </>
         );
       }
@@ -347,7 +348,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
     <section aria-label={F.title} className="flex min-w-0 flex-col gap-3" data-task-flow data-state={run.state}>
       <h3 className="m-0 text-sm font-semibold">{F.title}<span className="ml-2 text-xs font-normal text-muted-foreground">{run.releasedAt == null && (analysis && run.state === 'review' ? F.findings.ready : F.state[run.state])}</span></h3>
 
-      {run.state === 'working' && !(analysis && current !== undefined) && (
+      {run.state === 'working' && current?.stage !== 'discuss' && current?.stage !== 'findings' && (
         <p className="m-0 text-sm [overflow-wrap:anywhere]" data-flow-now>
           {current === undefined ? F.preparing : <>{current.state === 'reserved' ? F.queued : F.now}: {agentLine(current.agent, current.model)}</>}
         </p>
@@ -405,7 +406,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
       {!full && !analysis && <div className="flex min-w-0 flex-col gap-1">
         <Heading>{F.stages}</Heading>
         <ol className="m-0 flex list-none flex-col p-0">
-          {run.stages.map(({ stage, agent }) => {
+          {run.stages.filter(({ stage }) => stage !== 'discuss').map(({ stage, agent }) => {
             const state = stageState(stage);
             const attempt = attemptOf(stage);
             return (

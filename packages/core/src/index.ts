@@ -1248,7 +1248,7 @@ export type {
 } from './work/flow-store.js';
 export {
   FLOW_FAIL_LIMIT, FLOW_REWORK_LIMIT, FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowProposalTransition,
-  FLOW_TALKERS, flowRunTransition, flowRunsBeside, flowStuck, flowTalk, flowTalker, nextFindingsStep, nextFlowStep,
+  FLOW_TALKERS, flowRunTransition, flowRunsBeside, flowStuck, flowTalk, flowTalker, flowTalkers, nextFindingsStep, nextFlowStep,
 } from './work/flow-rules.js';
 export type {
   FlowAttemptEvent, FlowFailEvent, FlowOutcome, FlowProposalEvent, FlowRuleCriterion, FlowRunEvent, FlowRunStatus,

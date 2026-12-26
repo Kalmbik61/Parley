@@ -106,14 +106,16 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
 }): JSX.Element {
   const W = S.flow.team.full;
   const { work, attemptOf, stageState } = stageProgress(view.attempts);
-  /** Участников и реплики анализа показывает `Discussion`: схема повторила бы их. */
+  /** Участников и реплики обсуждения показывает `Discussion`: схема повторила бы их. */
   const analysis = run.route === 'analysis';
+  const stages = run.stages.filter(({ stage }) => stage !== 'discuss');
   const sessions = useHelpers(projectPath, work);
+  const talks = sessions.filter(({ attempt: { stage } }) => stage === 'discuss' || stage === 'findings');
   const { events, failed } = useJournal(bridge, task.projectId, task.id, seq);
   const agentOf = (id: string): TaskFlowAgent | undefined => agents.find(item => item.id === id);
   const silent = [...new Set(run.stages.flatMap(({ stage, agent }) => {
     // Участники анализа делят один этап: попытка не скажет, чья она.
-    const found = agentOf((analysis ? undefined : attemptOf(stage)?.agent) ?? agent);
+    const found = agentOf((stage === 'discuss' ? undefined : attemptOf(stage)?.agent) ?? agent);
     return found !== undefined && !found.reportsHelpers ? [found.vendor] : [];
   }))];
   const rounds = Array.from({ length: run.round }, (_, at) => at + 1);
@@ -121,7 +123,7 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
   const [tab, setTab] = useState<'rounds' | 'log'>('rounds');
   // Идущий этап может стоять за краем схемы: подводим к нему прокрутку, не трогая прокрутку панели.
   const scroll = useRef<HTMLDivElement>(null);
-  const current = run.stages.find(({ stage }) => ['now', 'problem'].includes(stageState(stage)))?.stage ?? (run.state === 'review' ? 'you' : null);
+  const current = stages.find(({ stage }) => ['now', 'problem'].includes(stageState(stage)))?.stage ?? (run.state === 'review' ? 'you' : null);
   useEffect(() => {
     const box = scroll.current;
     const node = box?.querySelector<HTMLElement>(`[data-stage="${current}"]`);
@@ -129,19 +131,19 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
   }, [current]);
 
   // Возвраты в разработку: от тестов и ревью — из проверок, от человека — из записей о Return.
-  const builder = run.stages.findIndex(({ stage }) => stage === 'develop');
+  const builder = stages.findIndex(({ stage }) => stage === 'develop');
   const nameOf = (stage: FlowStage): string => agentOf(attemptOf(stage)?.agent ?? run.stages.find(item => item.stage === stage)!.agent)?.name ?? S.flow.proposal.stage[stage as keyof typeof S.flow.proposal.stage];
   const human = events.filter(event => event.data?.['decision'] === 'return');
   const backs = [
-    ...run.stages.flatMap(({ stage }, at) => {
+    ...stages.flatMap(({ stage }, at) => {
       // Назад в разработку работу отправляют только проверки.
       if (stage !== 'test' && stage !== 'review') return [];
       const own = view.returns.filter(item => item.stage === stage);
       return [{ key: stage as string, at, from: nameOf(stage), count: own.length, why: own.at(-1)?.remarks[0] ?? '' }];
     }),
-    { key: 'you', at: run.stages.length, from: W.youName, count: human.length, why: String(human.at(-1)?.data?.['note'] ?? '') },
+    { key: 'you', at: stages.length, from: W.youName, count: human.length, why: String(human.at(-1)?.data?.['note'] ?? '') },
   ];
-  const columns = `${run.stages.map(() => `${NODE}px ${ARROW}px`).join(' ')} ${NODE}px`;
+  const columns = `${stages.map(() => `${NODE}px ${ARROW}px`).join(' ')} ${NODE}px`;
 
   return (
     <div className="flex min-w-0 flex-col gap-3" data-task-work="">
@@ -152,7 +154,7 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
         </div>
         <div ref={scroll} className="relative overflow-x-auto" data-pipeline-scroll="" tabIndex={0} role="group" aria-label={W.who}>
           <div className="grid w-max items-start gap-y-1" style={{ gridTemplateColumns: columns }}>
-            {run.stages.map(({ stage, agent }, at) => {
+            {stages.map(({ stage, agent }, at) => {
               const state = stageState(stage);
               const attempt = attemptOf(stage);
               const found = agentOf(attempt?.agent ?? agent);
@@ -180,7 +182,7 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
                 </Fragment>
               );
             })}
-            <div data-stage="you" style={{ gridColumn: 2 * run.stages.length + 1, gridRow: 1 }} className="flex h-full min-w-0 items-center rounded-2xl border border-dashed border-border p-3 text-sm">{W.you}</div>
+            <div data-stage="you" style={{ gridColumn: 2 * stages.length + 1, gridRow: 1 }} className="flex h-full min-w-0 items-center rounded-2xl border border-dashed border-border p-3 text-sm">{W.you}</div>
             {/* Линии возврата: от этапа под разработку, пунктиром, пока возвратов не было. */}
             {builder >= 0 && (
               <div className="relative" style={{ gridColumn: '1 / -1', gridRow: 2, height: 10 + backs.length * 16 }} aria-hidden="true">
@@ -202,11 +204,11 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
         {silent.length > 0 && <p className={note} data-flow-no-helpers>{S.flow.team.noHelpers(silent.join(', '))}</p>}
         {sessions.some(item => item.helpers.length > 0) && <p className={note}>{W.directOnly}</p>}
       </section>}
-      {/* У анализа схемы нет (участников показывает `Discussion`), а помощников больше показать негде. */}
-      {analysis && sessions.some(item => item.helpers.length > 0) && (
+      {/* В схеме обсуждения нет (участников показывает `Discussion`), а их помощников больше показать негде. */}
+      {talks.some(item => item.helpers.length > 0) && (
         <section className="flex min-w-0 flex-col gap-1.5" aria-label={W.helpers} data-analysis-helpers="">
           <Heading>{W.helpers}</Heading>
-          {sessions.flatMap(item => item.helpers.map(helper => <HelperCard key={`${refKey(item.ref)}:${helper.id}`} helper={helper} sessionRef={item.ref} />))}
+          {talks.flatMap(item => item.helpers.map(helper => <HelperCard key={`${refKey(item.ref)}:${helper.id}`} helper={helper} sessionRef={item.ref} />))}
         </section>
       )}
 

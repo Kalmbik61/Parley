@@ -46,6 +46,20 @@ describe('задание этапа', () => {
     expect(last).toContain('in: a.ts, b.ts.\nSee it with `git diff HEAD...sha-1`');
   });
 
+  it('обсудить перед планом: разбор знает маршрут, участники — что решать не человеку, план — выводы', () => {
+    expect(buildFlowBrief({ ...input, stage: 'parse' })).not.toContain('## Discussion before the plan');
+    expect(buildFlowBrief({ ...input, stage: 'parse', discussBeforePlan: true })).toMatch(/the route is "analysis-change"[^]*"route": "analysis-change" \| "analysis"/);
+    const talk = { speaker: 'one', remarks: [] };
+    expect(buildFlowBrief({ ...input, stage: 'discuss', talk })).toContain('## The answer must cover');
+    const said = buildFlowBrief({ ...input, stage: 'discuss', talk, discussBeforePlan: true });
+    expect(said).toContain('## Criteria');
+    expect(said).toContain('do not do it yourself');
+    const findings = { answer: 'Keep them in the store', options: [{ title: 'Store', text: 'One place' }, { title: 'Address', text: 'Easy to share' }], disagreements: ['Dates'], unknown: ['The size'] };
+    const plan = buildFlowBrief({ ...input, stage: 'plan', findings });
+    for (const text of ['Keep them in the store', '- Store: One place\n- Address: Easy to share', '- Dates', '- The size']) expect(plan).toContain(text);
+    expect(buildFlowBrief({ ...input, stage: 'plan' })).not.toContain('## Findings');
+  });
+
   it('замечания, подсказка и список агентов — только когда есть', () => {
     const plain = buildFlowBrief(input);
     expect(plain).not.toContain('## Fix these');

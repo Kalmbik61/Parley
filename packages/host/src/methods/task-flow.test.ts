@@ -5,7 +5,7 @@ import type { Server } from 'node:net';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  TaskStoreError, acceptFlow, askFlow, beginFlowStage, closeWorkDb, createTask, createWorktree, finishFlowStage, finishFlowStop, keepFlowCopy, openTaskProject, plannedWorktree, publishFlow, readFlowAttempt, readFlowAttempts,
+  TaskStoreError, acceptFlow, askFlow, beginFlowStage, closeWorkDb, createTask, createWorktree, finishFlowStage, finishFlowStop, keepFlowCopy, openTaskProject, plannedWorktree, publishFlow, readFlowAttempt, readFlowAttempts, readFlowCriteria,
   readFlowDecisions, readFlowRun, readFlowStep, readTask, readTaskProject, recordFlowAttempt, submitFlow, waitFlow, workDb,
 } from '@parley/core';
 import type { FlowProposalContent, FlowStage, FlowSubmit, TaskCommand } from '@parley/core';
@@ -259,6 +259,22 @@ describe('анализ', () => {
     const again = await open.call('tasks.flow.request', { ...command(taskId), version: card(taskId).version });
     expect(engine.planParse).toHaveBeenLastCalledWith(project, taskId, null, { criteria: [], wishes: 'Fast', chosen });
     expect(readFlowAttempt(workDb(), again.proposal!.attempt!.id)?.input).toMatchObject({ chosen });
+  });
+
+  it('обсуждение перед планом: счёт только по участникам, а новые условия после плана разговор не открывают', async () => {
+    const open = await window();
+    const { taskId, proposal } = await proposed(open);
+    const edited = await open.call('tasks.flow.edit', { ...command(taskId), version: proposal!.version, content: { ...content(['discuss', 'discuss', 'plan', 'develop']), route: 'analysis-change' } });
+    const { run } = await open.call('tasks.flow.start', { ...command(taskId), version: card(taskId).version, proposalVersion: edited.proposal!.version });
+    const get = () => open.call('tasks.flow.get', { projectId, taskId });
+    for (let i = 0; i < 4; i += 1) await speak(run!.id);
+    expect(await get()).toMatchObject({ run: { state: 'working', route: 'analysis-change' }, discussion: { total: 3, findings: FINDINGS } });
+    await speak(run!.id);
+    const before = (await get()).discussion;
+    const known = readFlowCriteria(workDb(), taskId).filter(({ removedAt }) => removedAt === null).map(({ id, text }) => ({ id, text }));
+    await open.call('tasks.flow.criteria', { ...command(taskId), version: card(taskId).version, criteria: [...known, { text: 'And fast' }] });
+    expect((await get()).discussion).toEqual(before);
+    expect(readFlowStep(workDb(), run!.id)).toMatchObject({ stage: 'develop' });
   });
 
   it('прочитанный анализ закрывают без приёмки; устаревшая версия карточки не пройдёт', async () => {

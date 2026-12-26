@@ -31,7 +31,7 @@ export interface TaskFlowSettings {
   checkBeforeStart: boolean;
   /** Человек утверждает план до работы. */
   approvePlan: boolean;
-  /** Обсудить перед планом (маршрут `analysis-change`). Переключателя в окне нет, пока маршрут закрыт. */
+  /** Обсудить перед планом (маршрут `analysis-change`). */
   discussBeforePlan: boolean;
 }
 export const DEFAULT_FLOW_SETTINGS: TaskFlowSettings = { lead: null, provider: null, model: null, vendors: null, checkBeforeStart: true, approvePlan: false, discussBeforePlan: false };

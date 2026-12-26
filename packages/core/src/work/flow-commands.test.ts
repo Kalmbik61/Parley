@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WORK_DB_FILE, closeWorkDb, workDb } from './db.js';
+import { parseFlowSubmission } from './flow-brief.js';
 import type { FlowEffect } from './flow-effects.js';
 import {
   acceptFlow, answerFlow, askFlow, beginFlowProcess, beginFlowStage, canResumeFlow, changeFlowCriteria, changeFlowStages, closeFlowFindings, continueFlow, dismissFlowProposal, editFlowProposal, finishFlowStage, finishFlowStop,
@@ -1537,7 +1538,86 @@ describe('анализ (7.9б)', () => {
     expect(run(runId)).toMatchObject({ stages: talkers(), parts: [] });
   });
 
-  it('человек сам меняет маршрут предложения, а «Анализ и изменение» пока закрыт', async () => {
+  describe('обсудить перед планом', () => {
+    const both = (stages: FlowStage[] = ['plan', 'develop', 'test', 'review']): FlowProposalContent => ({ ...content(stages), route: 'analysis-change', stages: [...talkers(), ...content(stages).stages] });
+    const next = (runId: string): string => {
+      const step = readFlowStep(db, runId);
+      return step?.kind === 'stage' ? step.part ?? step.stage : String(step?.kind);
+    };
+    async function discussed(stages?: FlowStage[]): Promise<{ taskId: string; runId: string }> {
+      const { taskId } = await proposed(both(stages));
+      const { run: { id: runId } } = await startFlow(db, command(), change(taskId), begun(taskId));
+      for (let i = 0; i < 4; i += 1) await turn(runId);
+      return { taskId, runId };
+    }
+    async function planned(runId: string): Promise<void> {
+      const id = await stage(runId, 'plan');
+      await submitFlow(db, agent(id), submission(run(runId).taskId, id));
+      await finishFlowStage(db, system(), id);
+    }
+
+    it('после выводов человека не ждут: план, разработка и обычная приёмка', async () => {
+      const { taskId, runId } = await discussed();
+      expect([next(runId), now(taskId).column, run(runId).waits]).toEqual(['plan', 'in-progress', []]);
+      expect(readFlowFindings(db, taskId)).toMatchObject({ runId, findings: FINDINGS });
+      await planned(runId);
+      await develop(runId, 'sha-1');
+      await test(runId);
+      await review(runId);
+      await publishFlow(db, system(), runId, { branch: 'flow/b-001', sha: 'sha-1' });
+      expect(readTaskMoveStates(db, projectId).get(taskId)?.analysis).toBeFalsy();
+      const seen = { taskId, runId, codeSha: 'sha-1', criteriaVersion: now(taskId).criteriaVersion };
+      await returnFlow(db, command(), { ...seen, version: now(taskId).version, column: 'review' }, 'More');
+      // Возврат ни говорить, ни планировать заново не просит.
+      expect(next(runId)).toBe('develop');
+    });
+
+    it('Stop посреди разговора и после выводов сказанного не теряет', async () => {
+      const { taskId } = await proposed(both());
+      const { run: { id: first } } = await startFlow(db, command(), change(taskId), begun(taskId));
+      await turn(first);
+      const again = async (runId: string): Promise<string> => {
+        await stopFlow(db, command(), runId, 'backlog');
+        await finishFlowStop(db, system(), runId);
+        return (await resumeFlow(db, command(), change(taskId), runId)).run.id;
+      };
+      const second = await again(first);
+      expect(next(second)).toBe('position:2');
+      for (let i = 0; i < 3; i += 1) await turn(second);
+      expect(next(await again(second))).toBe('plan');
+    });
+
+    it('новое условие до готового плана начинает разговор заново, после него — нет', async () => {
+      const { taskId, runId } = await discussed();
+      const add = (text: string) => changeFlowCriteria(db, command(), change(taskId), [...criteria(taskId).map(({ id, text: known }) => ({ id, text: known })), { text }]);
+      await add('Third');
+      expect(next(runId)).toBe('position:1');
+      for (let i = 0; i < 4; i += 1) await turn(runId);
+      await planned(runId);
+      await add('Fourth');
+      expect(next(runId)).toBe('develop');
+    });
+
+    it('команду правят и делят на части, участники разговора остаются', async () => {
+      const { taskId, runId } = await discussed();
+      await changeFlowStages(db, command(), { taskId, runId, attemptId: null }, [{ stage: 'plan', was: 'dev', agent: null }]);
+      expect(run(runId).stages.map((one) => one.stage)).toEqual(['discuss', 'discuss', 'develop', 'test', 'review']);
+      expect(next(runId)).toBe('develop');
+      await splitFlow(db, system(), runId, [{ id: 'a', title: 'A', criterionIds: [], after: [] }, { id: 'b', title: 'B', criterionIds: [], after: [] }]);
+      expect(next(runId)).toBe('a');
+    });
+
+    it('без разговора, с одним участником и с повтором этапа предложение не принято', () => {
+      const errors = (output: FlowProposalContent) => { const parsed = parseFlowSubmission({ stage: 'parse', output, criteria: [] }); return parsed.ok ? [] : parsed.errors; };
+      expect(errors(both())).toEqual([]);
+      expect(errors({ ...both(), stages: content().stages })).toEqual([expect.stringContaining('"discuss" 2 or 3 times')]);
+      expect(errors({ ...both(), stages: [stagePlan('discuss'), ...content().stages] })).toEqual([expect.stringContaining('"discuss" 2 or 3 times')]);
+      expect(errors({ ...both(), stages: [...both().stages, stagePlan('develop')] })).toEqual([expect.stringContaining('listed twice')]);
+      expect(errors({ ...both(), stages: talkers() })).toEqual([expect.stringContaining('"develop"')]);
+    });
+  });
+
+  it('человек сам меняет маршрут предложения', async () => {
     const { taskId } = await proposed();
     const edit = (next: FlowProposalContent) => editFlowProposal(db, command(), { taskId, version: readFlowProposal(db, taskId)!.version }, next);
     for (const wrong of [{ ...question(), stages: talkers(1) }, { ...question(), stages: talkers(4) }, { ...question(), stages: content().stages }, { ...content(), stages: talkers() }, { ...content(), route: 'analysis-change' as const }]) {

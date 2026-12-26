@@ -5,7 +5,7 @@
  */
 import {
   FLOW_PAUSE_REASONS, FLOW_WAIT_REASONS,
-  type FlowAttempt, type FlowAttemptState, type FlowPart, type FlowProposalState, type FlowRun, type FlowStage, type FlowVerdict,
+  type FlowAttempt, type FlowAttemptState, type FlowPart, type FlowProposalState, type FlowRun, type FlowStage, type FlowStagePlan, type FlowVerdict,
 } from './flow-store.js';
 
 export class FlowRuleError extends Error {
@@ -243,8 +243,8 @@ export type FlowStep =
   /** `waiting / rework`. */
   | { kind: 'rework-limit'; reworks: number };
 
-/** Идёт ли попытка рядом с другими: это часть изменения. Реплика анализа тоже помечена `part`, но говорят по одному. */
-export const flowRunsBeside = (run: Pick<FlowRun, 'route'>, attempt: Pick<FlowAttempt, 'part'>): boolean => run.route === 'change' && attempt.part !== '';
+/** Идёт ли попытка рядом с другими: это часть изменения. Реплика обсуждения тоже помечена `part`, но говорят по одному. */
+export const flowRunsBeside = ({ stage, part }: Pick<FlowAttempt, 'stage' | 'part'>): boolean => stage === 'develop' && part !== '';
 
 /** Сколько частей одной задачи делают одновременно. */
 export const FLOW_PARALLEL_PARTS = 3;
@@ -334,7 +334,9 @@ export function flowTalk(participants: number): string[] {
   const numbers = Array.from({ length: participants }, (_, index) => index + 1);
   return [...numbers.map((number) => `position:${number}`), ...numbers.slice(1).map((number) => `reply:${number}`)];
 }
-/** Место в `stages` того, кто ведёт этап анализа: выводы сдаёт первый. */
+/** Участники обсуждения по порядку. */
+export const flowTalkers = ({ stages }: Pick<FlowRun, 'stages'>): FlowStagePlan[] => stages.filter(({ stage }) => stage === 'discuss');
+/** Место среди участников того, кто говорит: выводы сдаёт первый. */
 export const flowTalker = (part: string): number => (part === '' ? 0 : Number(part.split(':')[1]) - 1);
 
 /** Следующий шаг анализа. Реплика по прежним условиям не считается: обсуждение отвечало на другой вопрос. */

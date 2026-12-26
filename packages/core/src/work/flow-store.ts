@@ -144,6 +144,8 @@ export interface FlowAttemptInput {
   autoStart?: boolean;
   /** Разбор просили с утверждением плана (§7.8). */
   approvePlan?: boolean;
+  /** Разбор просили с обсуждением перед планом (§7.8). */
+  discussBeforePlan?: boolean;
 }
 
 export type FlowEvidence = { text: string } | { artifact: string };
@@ -342,7 +344,7 @@ const findingsOutput = object<FlowFindings>({
 const artifacts = list(object<FlowResult['artifacts'][number]>({ path: text, sha256: text, file: text }));
 const attemptInput = object<FlowAttemptInput>({
   proposalVersion: optional(integer), resultId: optional(text), remarks: optional(list(string)), hint: optional(string),
-  criteria: optional(list(string)), wishes: optional(string), created: optional(boolean), autoStart: optional(boolean), approvePlan: optional(boolean),
+  criteria: optional(list(string)), wishes: optional(string), created: optional(boolean), autoStart: optional(boolean), approvePlan: optional(boolean), discussBeforePlan: optional(boolean),
   chosen: optional(object<FlowChoice>({ attemptId: text, option: nullOr(integer), note: optional(string) })),
 });
 const textEvidence = object<{ text: string }>({ text });

@@ -41,7 +41,9 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
   // Снятый этап помнит прежнего агента: возврат галочки не подменяет его первым из списка.
   const removed = useRef<Partial<Record<FlowChangeStage, FlowStagePlan>>>({});
   // Команда другого маршрута: передумавший человек получает её обратно.
-  const other = useRef<FlowStagePlan[] | null>(null);
+  const other = useRef<Pick<FlowProposalContent, 'route' | 'stages'> | null>(null);
+  /** Участники обсуждения, которое человек убрал: вернёт их тем же флажком. */
+  const quiet = useRef<FlowStagePlan[] | null>(null);
   // Крестик убранного критерия уносит с собой фокус: переводим на соседний или на поле добавления.
   const root = useRef<HTMLElement>(null);
   const focusAt = useRef<number | null>(null);
@@ -54,22 +56,28 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
   }, [proposal.criteria]);
   const change = (next: Partial<FlowProposalContent>): void => onChange?.({ ...proposal, ...next });
   const analysis = proposal.route === 'analysis';
+  const talkers = proposal.stages.filter(item => item.stage === 'discuss');
+  const rest = proposal.stages.filter(item => item.stage !== 'discuss');
   const stageOf = (kind: FlowStage) => proposal.stages.find(item => item.stage === kind);
   const setStage = (kind: FlowChangeStage, next: FlowStagePlan | null): void => change({
-    stages: STAGES.flatMap(item => (item === kind ? (next === null ? [] : [next]) : stageOf(item) ?? [])),
+    stages: [...talkers, ...STAGES.flatMap(item => (item === kind ? (next === null ? [] : [next]) : stageOf(item) ?? []))],
   });
   const picked = (stage: FlowStage, agent: string): FlowStagePlan => ({ stage, agent, spares: [], why: '', namedByHuman: false });
   const setRoute = (route: 'change' | 'analysis'): void => {
-    if (route === proposal.route) return;
+    if ((route === 'analysis') === analysis) return;
     const first = proposal.stages[0]?.agent ?? agents[0]?.id ?? '';
     // Второе мнение лучше брать у другого вендора.
     const vendor = agents.find(agent => agent.id === first)?.vendor;
     const second = proposal.stages.find(item => item.agent !== first)?.agent ?? agents.find(agent => agent.vendor !== vendor)?.id ?? first;
-    const stages = other.current ?? (route === 'analysis' ? [picked('discuss', first), picked('discuss', second)] : [picked('develop', first), picked('test', second), picked('review', second)]);
-    other.current = proposal.stages;
-    change({ route, stages });
+    const next = other.current ?? { route, stages: route === 'analysis' ? (talkers.length > 0 ? talkers : [picked('discuss', first), picked('discuss', second)]) : [picked('develop', first), picked('test', second), picked('review', second)] };
+    other.current = { route: proposal.route, stages: proposal.stages };
+    change(next);
   };
-  const setTalker = (at: number, next: FlowStagePlan | null): void => change({ stages: proposal.stages.flatMap((item, index) => (index !== at ? [item] : next === null ? [] : [next])) });
+  const setTalker = (at: number, next: FlowStagePlan | null): void => change({ stages: [...talkers.flatMap((item, index) => (index !== at ? [item] : next === null ? [] : [next])), ...rest] });
+  const setDiscussed = (on: boolean): void => {
+    if (!on) quiet.current = talkers;
+    change(on ? { route: 'analysis-change', stages: [...quiet.current!, ...rest] } : { route: 'change', stages: rest });
+  };
   const addCriterion = (): void => {
     const text = added.trim();
     if (text === '') return;
@@ -91,7 +99,7 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
         <span className="text-xs font-medium text-muted-foreground">{P.route}</span>
         <div className="flex flex-wrap gap-1.5" role="group" aria-label={P.route}>
           {(['change', 'analysis'] as const).map(route => (
-            <Button key={route} type="button" size="sm" variant={route === proposal.route ? 'default' : 'outline'} aria-pressed={route === proposal.route} disabled={!editable && route !== proposal.route}
+            <Button key={route} type="button" size="sm" variant={(route === 'analysis') === analysis ? 'default' : 'outline'} aria-pressed={(route === 'analysis') === analysis} disabled={!editable && (route === 'analysis') !== analysis}
               data-route={route} onClick={() => setRoute(route)}>{P[route]}</Button>
           ))}
         </div>
@@ -125,7 +133,16 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
       <div className="flex min-w-0 flex-col gap-1">
         <span className="text-xs font-medium text-muted-foreground">{P.who}</span>
         <ol className="m-0 flex min-w-0 list-none flex-col p-0">
-          {analysis && proposal.stages.map((stage, at) => {
+          {!analysis && (talkers.length > 0 || quiet.current !== null) && (
+            <li data-stage="discuss" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-border py-1.5 text-sm">
+              <span className="flex w-24 shrink-0 items-center gap-1.5">
+                {editable && <input type="checkbox" aria-label={P.include(S.flow.team.stageName.discuss)} checked={talkers.length > 0} onChange={event => setDiscussed(event.target.checked)} />}
+                {S.flow.team.stageName.discuss}
+              </span>
+              <span className="min-w-0 text-muted-foreground">{talkers.length > 0 ? P.beforePlan : P.skipped}</span>
+            </li>
+          )}
+          {talkers.map((stage, at) => {
             const agent = agents.find(item => item.id === stage.agent);
             const label = P.talker(at + 1);
             return (
@@ -142,7 +159,7 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
                   ) : <span className="min-w-0 truncate">{agent?.name ?? stage.agent}</span>}
                   {agent !== undefined && <span className="min-w-0 text-xs text-muted-foreground">{agent.vendor} · {agent.model} · {P.permission[agent.permission]}</span>}
                 </span>
-                {editable && proposal.stages.length > TALKERS.min && (
+                {editable && talkers.length > TALKERS.min && (
                   <button type="button" aria-label={P.remove(label)} className="shrink-0 rounded-full p-0.5 text-muted-foreground hover:bg-accent" onClick={() => setTalker(at, null)}><X className="size-3.5" aria-hidden /></button>
                 )}
               </li>
@@ -183,9 +200,9 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
           })}
           <li className="flex min-w-0 gap-2 border-t border-border py-1.5 text-sm"><span className="w-24 shrink-0">{analysis ? P.outcome : P.acceptance}</span><span className="min-w-0 text-muted-foreground">{analysis ? P.youRead : P.youAccept}</span></li>
         </ol>
-        {analysis && editable && proposal.stages.length < TALKERS.max && agents[0] !== undefined && (
+        {talkers.length > 0 && editable && talkers.length < TALKERS.max && agents[0] !== undefined && (
           <Button type="button" size="sm" variant="outline" className="self-start" data-add-talker
-            onClick={() => change({ stages: [...proposal.stages, picked('discuss', (agents.find(agent => !proposal.stages.some(item => item.agent === agent.id)) ?? agents[0]!).id)] })}>{P.addTalker}</Button>
+            onClick={() => change({ stages: [...talkers, picked('discuss', (agents.find(agent => !talkers.some(item => item.agent === agent.id)) ?? agents[0]!).id), ...rest] })}>{P.addTalker}</Button>
         )}
         {!analysis && !checked && <p className="m-0 text-xs text-muted-foreground">{P.notChecked}</p>}
       </div>

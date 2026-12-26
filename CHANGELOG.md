@@ -17,7 +17,7 @@ All notable changes to Parley are documented in this file.
 - **Goals and cycles.** A goal says why tasks exist and how you will know it worked; only you mark it reached. A cycle is what you want done by a date, one at a time; finishing it asks where every unfinished task goes. Set the goal and the cycle of a task in its menu, its panel, in bulk or in "New task", see them as table columns, split the board into rows by either and filter by the current cycle.
 - **Flow settings.** Choose per project after how many days without work a task counts as stuck, who leads the team's flow, which vendor and model the Orchestrator uses, which vendors a team may take agents from and whether the team waits for Start. These apply to new tasks only.
 - **With a team.** A button on the Flow board shows only the tasks a team is working on or has done, all of them or by kind of work, with their number.
-- **Plan, parts and report.** For a large task the team may add an architect's plan, a split into parts that are built one after another, and a report that becomes the result you read. "Approve the plan before the work" in Flow settings, off by default, makes the team ask you about the plan first.
+- **Plan, parts and report.** For a large task the team may add an architect's plan, a split into parts that are built one after another, and a report that becomes the result you read. "Approve the plan before the work" in Flow settings, off by default, makes the team ask you about the plan first. "Discuss before the plan", also off by default, has two or three agents discuss each change first; the plan is written from their findings, and you see both when you approve it.
 
 ### Changed
 
