@@ -262,7 +262,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
           ? retry.reason !== 'attempts-used' && <span className={muted}>{S.board.dispatch.attemptsUsed(ATTEMPTS_MAX)}</span>
           : <div><Button type="button" size="sm" data-card-action="dispatch-start-again" onClick={() => act('board.dispatch.retry', retry)}>{S.board.dispatch.startAgain}</Button></div>
       )}
-      {fields.result && !byHand && review !== null && card.item.review !== undefined && (
+      {fields.result && !byHand && (flow === undefined || flow.state === 'released') && review !== null && card.item.review !== undefined && (
         <p className={`line-clamp-3 whitespace-pre-line ${muted}`}>
           {review.author === null ? missingReviewReport(review.target)
             : `${review.author.label}: ${review.author.summary?.trim() || S.board.reviewResult.artifacts}`}

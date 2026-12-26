@@ -71,6 +71,8 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
   const { alive, dispatch, agent, map, ownLive, target, dispatchRows } = run;
   const state = taskState(task, run);
   const byHand = movedByHand(task);
+  // Работу команды принимают и возвращают в её разделе: второго блока приёмки нет.
+  const byTeam = task.execution.flow !== undefined && task.execution.flow.state !== 'released';
   const refused = task.column === 'done' ? undefined : vendorRefusal(run);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<'delete' | 'stop' | null>(null);
@@ -213,7 +215,7 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
           )}
         </section>
       )}
-      {task.column === 'review' && (
+      {task.column === 'review' && !byTeam && (
         <>
           {!byHand && task.submittedAt && <CardReviewResult bridge={board} card={card} entries={entries} rows={dispatchRows ?? []} onClose={close} />}
           {note === null ? (
