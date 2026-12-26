@@ -1105,7 +1105,8 @@ export async function changeFlowCriteria(db: DatabaseSync, command: TaskCommand,
     if (next === task) return { projectId: tx.project.id, seq: tx.project.seq, task, run };
     run = moveRun(db, tx, run, { type: 'criteria-changed' });
     const active = activeAttempt(db, run);
-    if (active?.stage === 'test' || active?.stage === 'review' || active?.stage === 'report') cancelFlowAttempt(db, tx, active);
+    // Разработка доделывает, её проверят заново. Остальное писали по прежним условиям: деление без нового критерия не сдать вовсе.
+    if (active && active.stage !== 'develop') cancelFlowAttempt(db, tx, active);
     // Вопрос «не проверено» и остановка по критерию были о прежних условиях.
     const asked = withdrawUnchecked(db, taskId, 'criteria-changed');
     run = closeWaits(db, tx, run, (wait) => wait.reason === 'criterion' || asked(wait));

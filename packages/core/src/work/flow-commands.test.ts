@@ -400,6 +400,15 @@ describe('план, деление и отчёт', () => {
     expect(step(runId)).toEqual({ kind: 'publish', checked: true });
   });
 
+  it('новые условия останавливают идущее деление, и оно начинается заново', async () => {
+    const { taskId, runId } = await started(['split', 'develop']);
+    const split = await stage(runId, 'split');
+    await changeFlowCriteria(db, command(), change(taskId), [...criteria(taskId).map(({ id, text }) => ({ id, text })), { text: 'Has a test' }]);
+    expect(effects('cancel').filter((effect) => 'attemptId' in effect && effect.attemptId === split)).toHaveLength(1);
+    await recordFlowAttempt(db, system(), split, 'cancel');
+    expect(step(runId)).toEqual({ kind: 'stage', stage: 'split' });
+  });
+
   it('деление без критерия или с циклом отклонено и ничего не записывает', async () => {
     const { taskId, runId } = await started(['split', 'develop']);
     const [first, second] = criteria(taskId).map(({ id }) => id) as [string, string];
