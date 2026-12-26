@@ -84,7 +84,7 @@ In \`summary\` say in one sentence how you came to this. Do not send \`checks\`.
 const PLAIN_COMMANDS = 'Run one simple command at a time, without loops, shell variables or here-documents: the person has to approve anything more complex by hand. This is about the form of the commands, not about checking less.';
 
 const WHERE: Record<FlowAttemptStage, (folder: string) => string> = {
-  parse: (folder) => `Read the project in ${folder}. Nothing you write there is kept.`,
+  parse: (folder) => `Read the project in ${folder}. Nothing you write there is kept. ${PLAIN_COMMANDS}`,
   discuss: (folder) => `Read the project in ${folder}. It is a throwaway copy: nothing you write there is kept. ${PLAIN_COMMANDS}`,
   findings: (folder) => `Read the project in ${folder}. It is a throwaway copy: nothing you write there is kept. ${PLAIN_COMMANDS}`,
   develop: (folder) => `Work only in ${folder}. It is a separate copy of the project for this task. Add new commits on top: do not amend, rebase or reset the ones that were there. Do not use git stash: stashed work is not part of the result. Files ignored by git are not part of it either: before you submit, look at \`git status --ignored\` and add the ones the task needs with \`git add -f\`. Nothing inside .omc, .omx or .parley becomes part of the result. Do not push, merge or publish.`,
