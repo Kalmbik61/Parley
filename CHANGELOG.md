@@ -24,6 +24,11 @@ All notable changes to Parley are documented in this file.
 - **The CLI version no longer decides whether a session starts.** GLM, Qwen Code, OpenCode, Grok Build, providers with their own address and extra Claude accounts start on any version of their CLI, including one Parley cannot read. A CLI that rejects a flag or does not start shows its own answer. Features that only show more, such as Chat, still need their versions.
 - **Agents no longer check the CLI version.** A new agent starts as an ordinary session. Read-only runs and separate copies rely on what confines them (the start event of a Claude run, the Parley sandbox for the others), not on a version number. One exception: a separate copy for Claude on a subscription without a connected agent token still needs Claude Code 2.1.345, because only that CLI's own settings keep it inside the copy; connect the token or use an ordinary session.
 
+### Fixed
+
+- The board keeps updating by itself when an agent writes a card while the board is being read. Before, Parley could take this for a failure and stop live updates of that project until you pressed Refresh.
+- On macOS, a card written at the moment Parley starts watching another folder shows up on the board about a second later. Before, it could stay hidden until the next change.
+
 ## 0.48.0
 
 ### Added

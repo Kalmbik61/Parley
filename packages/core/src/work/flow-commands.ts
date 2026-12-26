@@ -288,8 +288,11 @@ function readProgress(db: DatabaseSync, run: FlowRun): { outcomes: FlowOutcome[]
 }
 
 function stepOf(db: DatabaseSync, run: FlowRun): FlowStep | null {
-  if (run.releasedAt !== null || run.state !== 'working') return null;
+  // Одна часть ждёт человека — независимым от неё это не мешает начать. Лимит и пауза останавливают всех.
+  const aside = run.state === 'waiting' && run.route === 'change' && run.waits.every(({ reason }) => reason === 'permission' || reason === 'question' || reason === 'draft');
+  if (run.releasedAt !== null || (run.state !== 'working' && !aside)) return null;
   const active = activeAttempts(db, run);
+  if (aside && active.length === 0) return null;
   if (active.some((attempt) => !flowRunsBeside(run, attempt))) return null;
   const { outcomes, history, allowances, made, prepared } = readProgress(db, run);
   const { criteriaVersion } = readTask(db, run.projectId, run.taskId)!;
@@ -299,6 +302,7 @@ function stepOf(db: DatabaseSync, run: FlowRun): FlowStep | null {
     const part = nextFlowPart(run.parts, { made, running: new Set(active.map((one) => one.part)), redo: new Set(readFlowPartConflicts(db, run).keys()) });
     return part && { kind: 'stage', stage: 'develop', part: part.id, ...(active.length > 0 ? { beside: true } : {}) };
   }
+  if (aside) return null;
   return nextFlowStep({
     stages: run.stages.map(({ stage }) => stage), prepared, criteria: activeCriteria(db, run.taskId), criteriaVersion,
     headSha: run.headSha!, outcomes, history, reworkAllowances: allowances,

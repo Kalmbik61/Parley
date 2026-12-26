@@ -136,7 +136,7 @@ async function freshSession(): Promise<{ ref: SessionRef; journal: string }> {
   };
 }
 
-async function started(): Promise<ActivityService> {
+async function started(onWatchersChanged?: () => void): Promise<ActivityService> {
   const works = createWorksService(fakeHost());
   services.push(works);
   await works.start();
@@ -144,6 +144,7 @@ async function started(): Promise<ActivityService> {
     silenceThresholdMs: 30_000,
     claudeRoot,
     codexRoot,
+    ...(onWatchersChanged === undefined ? {} : { onWatchersChanged }),
   });
   services.push(activity);
   await activity.start();
@@ -176,6 +177,15 @@ describe('запись журнала, о которой наблюдатель 
     await appendFile(journal, SESSION_START);
     releaseBuild();
     await waitFor(() => hookedSince(a.get(ref)?.activity, since));
+  }, 20_000);
+
+  it('о каждом новом наблюдателе узнают и другие службы: событие этого мига теряют все наблюдатели процесса', async () => {
+    await freshSession();
+    const changed = vi.fn();
+    await started(changed);
+    await waitFor(() => changed.mock.calls.length === 1);
+    releaseBuild();
+    await waitFor(() => changed.mock.calls.length === 2);
   }, 20_000);
 });
 

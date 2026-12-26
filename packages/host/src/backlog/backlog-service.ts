@@ -2,9 +2,11 @@ import { hostText } from '../host-text.js';
 import { watch } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
-import { sharedProjectPaths, taskBacklogSignal, workDb } from '@parley/core';
+import { SharedStateError, sharedProjectPaths, taskBacklogSignal, workDb } from '@parley/core';
 import type { BacklogChanged, BacklogSnapshot } from '@parley/protocol';
 import { HostError } from '../errors.js';
+import type { Log } from '../log.js';
+import { createSettler } from '../watch-settle.js';
 import { readBacklogSnapshot } from '../methods/backlog.js';
 
 interface WatchHandle { close(): void; on(event: 'error', listener: () => void): unknown }
@@ -24,15 +26,26 @@ export interface BacklogServiceOptions {
   minIntervalMs?: number;
   /** Как часто спрашивать базу об изменениях переведённых проектов: наблюдатель папки их не видит. */
   pollMs?: number;
+  /** Пауза до контрольного перечитывания после нового слежения; по умолчанию 1000. */
+  settleMs?: number;
   watchDirectory?: (directory: string, changed: (filename?: string | null) => void) => WatchHandle;
   snapshot?: typeof readBacklogSnapshot;
+  log?: Pick<Log, 'warn'>;
 }
 export interface BacklogService {
   subscribe(projectPath: string, clientId: string, notify: Notify): Promise<BacklogSnapshot>;
   unsubscribe(projectPath: string, clientId: string): void;
   removeClient(clientId: string): void;
+  /** В процессе включилось другое слежение: запись этого мига могла не дойти, доски перечитываются один раз. */
+  watchersChanged(): void;
   close(): void;
 }
+/** Запись карточки меняет несколько файлов подряд: снимок, прочитанный посреди неё, перечитывается после паузы. */
+const CONFLICT_ATTEMPTS = 6;
+const CONFLICT_PAUSE_MS = 100;
+const isConflict = (error: unknown): error is SharedStateError => error instanceof SharedStateError && error.code === 'backlog-conflict';
+/** Только код: в сообщении ошибки может быть путь или содержимое файла. */
+const codeOf = (error: unknown): string => String((error instanceof HostError ? error.data?.code : (error as { code?: unknown } | null)?.code) ?? 'unknown');
 const unavailable = (): HostError => new HostError('internal', hostText('backlogWatchUnavailable'), { code: 'backlog-watch-unavailable' });
 /** `file` is part of the fingerprint: a new file choice or a new TODOS.md changes the snapshot while the backlog version stays. */
 const fingerprint = (snapshot: BacklogSnapshot): string => JSON.stringify({ version: snapshot.version, boardVersion: snapshot.boardVersion, file: snapshot.file, suggestions: snapshot.suggestions, rule: snapshot.rule, diagnostics: snapshot.diagnostics });
@@ -67,6 +80,15 @@ export function createBacklogService(options: BacklogServiceOptions = {}): Backl
       if (signal !== null && signal !== entry.signal) { entry.signal = signal; schedule(entry); }
     }
   };
+  const readSettled = async (projectPath: string): Promise<BacklogSnapshot> => {
+    for (let attempt = 1; ; attempt++) {
+      try { return await snapshot(projectPath); }
+      catch (error) {
+        if (!isConflict(error) || attempt === CONFLICT_ATTEMPTS) throw error;
+        await new Promise(resolve => setTimeout(resolve, CONFLICT_PAUSE_MS));
+      }
+    }
+  };
   const subscriptionKey = (projectPath: string, clientId: string): string => `${clientId}\0${projectPath}`;
   const dispose = (entry: Entry): void => {
     if (entry.closed) return;
@@ -99,6 +121,9 @@ export function createBacklogService(options: BacklogServiceOptions = {}): Backl
     entry.timer = setTimeout(() => { entry.timer = null; void refresh(entry); }, wait);
     entry.timer.unref?.();
   };
+  // На macOS все наблюдатели процесса делят один поток FSEvents, и каждый новый его пересоздаёт: событие этого мига
+  // теряют все (подробно — `catchUp` в activity-service.ts).
+  const settle = createSettler(() => { for (const entry of entries.values()) schedule(entry); }, [options.settleMs ?? 1000]);
   const arm = async (entry: Entry): Promise<void> => {
     if (entry.arming) return entry.arming;
     const task = (async () => {
@@ -117,6 +142,7 @@ export function createBacklogService(options: BacklogServiceOptions = {}): Backl
       if (identity !== null) {
         entry.directory = watchDirectory(entry.dir, () => schedule(entry));
         entry.directory.on('error', () => fail(entry));
+        settle.schedule();
       }
     })();
     entry.arming = task;
@@ -127,12 +153,17 @@ export function createBacklogService(options: BacklogServiceOptions = {}): Backl
     entry.reading = true; entry.dirty = false; entry.lastReadAt = Date.now();
     try {
       await arm(entry);
-      const current = await snapshot(entry.projectPath);
+      const current = await readSettled(entry.projectPath);
       if (entry.closed) return;
       if (current.sharedProjectPath !== entry.key) throw unavailable();
       const version = fingerprint(current);
       if (entry.version !== version) { entry.version = version; notify(entry, false); }
-    } catch { fail(entry); }
+    } catch (error) {
+      if (entry.closed) return;
+      options.log?.warn('обновление бэклога не прочитано', { code: codeOf(error), subscribed: isConflict(error) });
+      // Файлы всё ещё пишутся: слежение исправно, следующее событие прочитает снимок заново.
+      if (!isConflict(error)) fail(entry);
+    }
     finally { entry.reading = false; if (entry.dirty) schedule(entry); }
   };
   return {
@@ -171,6 +202,7 @@ export function createBacklogService(options: BacklogServiceOptions = {}): Backl
               subscribers: new Map(), timer: null, arming: null, rootIdentity: `${rootInfo.dev}:${rootInfo.ino}`, reading: false, dirty: false, closed: false, version: '', signal: signalOf(paths.context.projectPath) ?? '', lastReadAt: Date.now(), fallback: null };
             if (poll === null) { poll = setInterval(pollDb, options.pollMs ?? 250); poll.unref(); }
             entries.set(entry.key, entry); root.on('error', () => { if (entry) fail(entry); });
+            settle.schedule();
           }
         }
         const selected = entry;
@@ -179,15 +211,22 @@ export function createBacklogService(options: BacklogServiceOptions = {}): Backl
         selected.subscribers.set(key, token); subscribers.set(key, selected);
         try {
           await arm(selected);
-          const current = await snapshot(projectPath);
+          const current = await readSettled(projectPath);
           if (closed || selected.closed || selected.subscribers.get(key) !== token || current.sharedProjectPath !== selected.key) throw unavailable();
           if (!selected.version) selected.version = fingerprint(current);
           return current;
-        } catch { if (selected.subscribers.get(key) === token) remove(key); throw unavailable(); }
+        } catch (error) {
+          if (selected.subscribers.get(key) !== token) throw unavailable();
+          options.log?.warn('подписка на бэклог: снимок не прочитан', { code: codeOf(error), subscribed: isConflict(error) });
+          // Вызов отвечает отказом, но подписка остаётся: следующее событие прочитает снимок и дойдёт до клиента.
+          if (isConflict(error)) throw error;
+          remove(key); throw unavailable();
+        }
       } finally { if (pending.get(key) === token) pending.delete(key); }
     },
     unsubscribe(projectPath, clientId) { const key = subscriptionKey(projectPath, clientId); pending.delete(key); remove(key); },
     removeClient(clientId) { for (const [key, token] of pending) if (token.clientId === clientId) pending.delete(key); for (const [key, entry] of [...subscribers]) if (entry.subscribers.get(key)?.clientId === clientId) remove(key); },
-    close() { closed = true; pending.clear(); for (const entry of [...entries.values()]) dispose(entry); },
+    watchersChanged() { settle.schedule(); },
+    close() { closed = true; settle.cancel(); pending.clear(); for (const entry of [...entries.values()]) dispose(entry); },
   };
 }

@@ -6,6 +6,10 @@ import type { HostText } from '../host-text.js';
 /** Хвост слов вендора у разбора без срока; панель отрезает его и говорит об этом на языке окна. */
 export const RESET_UNKNOWN = 'The reset time is unknown.';
 
+/** Причины остановки, названные самим Parley: панель не выдаёт их за ответ провайдера. */
+export const PROCESS_STOPPED = 'the process has stopped';
+export const STOPPED_BY_PERSON = 'stopped by the person';
+
 export interface FlowCandidate { id: string; name: string; provider: string; model: string | null; permissionMode: FlowPermissionMode }
 
 export interface FlowEngine {
