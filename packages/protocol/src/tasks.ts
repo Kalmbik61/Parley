@@ -75,7 +75,7 @@ export const taskCard = z.strictObject({
       queue: z.int().min(1).nullable(), branchSha: text.nullable(),
     }).optional(),
     /** Команду остановили: запуск закрыт, карточка в Backlog, его можно продолжить. */
-    stopped: z.literal(true).optional(),
+    stopped: z.strictObject({ runId: z.string() }).optional(),
     proposal: z.strictObject({ state: z.enum(['parsing', 'ready', 'failed']), version, asks: z.literal(true).optional(), reason: z.string().max(512).optional() }).optional(),
   }),
   /** Метки карточки в порядке имён; сами метки — `tasks.labels`. */

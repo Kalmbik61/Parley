@@ -3,7 +3,7 @@
  * приходит дочерним узлом. Помощников берём из ленты сессии этапа, круги и журнал — из истории задачи: чего нет в
  * источнике, того здесь не придумываем. Попытки и помощники — только текущего круга.
  */
-import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { refKey, type FeedItem, type SessionRef, type TaskEventView, type TaskFlowView } from '@parley/protocol';
 import type { FlowStage } from '@parley/core';
 import type { ParleyBridge } from '../../shared/bridge.js';
@@ -27,11 +27,19 @@ function useHelpers(projectPath: string, attempts: readonly Attempt[]): { attemp
   // Продолжение берёт ту же сессию: подписка и список — по сессии, а не по попытке.
   const unique = [...new Map(sessions.map(item => [refKey(item.ref), item])).values()];
   const keys = unique.map(item => refKey(item.ref)).join('\n');
+  // Открываем и закрываем только разницу: у ленты, закрытой хотя бы на миг, хост выгружает помощников законченного этапа.
+  const held = useRef(new Map<string, SessionRef>());
   useEffect(() => {
     const { open, close } = useFeedStore.getState();
-    for (const { ref } of unique) open(ref, true);
-    return () => { for (const { ref } of unique) close(ref, true); };
+    const next = new Map(unique.map(item => [refKey(item.ref), item.ref]));
+    for (const [key, ref] of next) if (!held.current.has(key)) open(ref, true);
+    for (const [key, ref] of held.current) if (!next.has(key)) close(ref, true);
+    held.current = next;
   }, [keys]);
+  useEffect(() => () => {
+    for (const ref of held.current.values()) useFeedStore.getState().close(ref, true);
+    held.current = new Map();
+  }, []);
   const feeds = useFeedStore(state => state.feeds);
   return unique.map(item => ({ ...item, helpers: (feeds[refKey(item.ref)]?.items ?? []).filter((entry): entry is Helper => entry.kind === 'agent') }));
 }
@@ -111,6 +119,14 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
   const rounds = Array.from({ length: run.round }, (_, at) => at + 1);
   const rows = readable(events).map(event => ({ event, text: eventText(event) })).filter(row => row.text !== '');
   const [tab, setTab] = useState<'rounds' | 'log'>('rounds');
+  // Идущий этап может стоять за краем схемы: подводим к нему прокрутку, не трогая прокрутку панели.
+  const scroll = useRef<HTMLDivElement>(null);
+  const current = run.stages.find(({ stage }) => ['now', 'problem'].includes(stageState(stage)))?.stage ?? (run.state === 'review' ? 'you' : null);
+  useEffect(() => {
+    const box = scroll.current;
+    const node = box?.querySelector<HTMLElement>(`[data-stage="${current}"]`);
+    if (box && node) box.scrollLeft = node.offsetLeft - (box.clientWidth - node.offsetWidth) / 2;
+  }, [current]);
 
   // Возвраты в разработку: от тестов и ревью — из проверок, от человека — из записей о Return.
   const builder = run.stages.findIndex(({ stage }) => stage === 'develop');
@@ -134,7 +150,7 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
           <Heading>{W.who}</Heading>
           {change}
         </div>
-        <div className="overflow-x-auto" data-pipeline-scroll="">
+        <div ref={scroll} className="relative overflow-x-auto" data-pipeline-scroll="" tabIndex={0} role="group" aria-label={W.who}>
           <div className="grid w-max items-start gap-y-1" style={{ gridTemplateColumns: columns }}>
             {run.stages.map(({ stage, agent }, at) => {
               const state = stageState(stage);
@@ -164,7 +180,7 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
                 </Fragment>
               );
             })}
-            <div style={{ gridColumn: 2 * run.stages.length + 1, gridRow: 1 }} className="flex h-full min-w-0 items-center rounded-2xl border border-dashed border-border p-3 text-sm">{W.you}</div>
+            <div data-stage="you" style={{ gridColumn: 2 * run.stages.length + 1, gridRow: 1 }} className="flex h-full min-w-0 items-center rounded-2xl border border-dashed border-border p-3 text-sm">{W.you}</div>
             {/* Линии возврата: от этапа под разработку, пунктиром, пока возвратов не было. */}
             {builder >= 0 && (
               <div className="relative" style={{ gridColumn: '1 / -1', gridRow: 2, height: 10 + backs.length * 16 }} aria-hidden="true">

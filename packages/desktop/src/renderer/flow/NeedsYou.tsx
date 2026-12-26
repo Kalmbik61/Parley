@@ -28,6 +28,8 @@ export interface NeedsYouItem {
   text?: string | undefined;
   options?: readonly string[] | undefined;
   dueDate?: string | undefined;
+  /** Команду остановили: вместо «Start» — «Continue», Start начал бы без сделанного. */
+  stopped?: boolean | undefined;
   /** Есть сессия, которую можно открыть. */
   session?: boolean | undefined;
   /** Остановку продолжают прямо в строке; иначе выбор — в панели задачи. */
@@ -114,7 +116,7 @@ function Row({ item, actions, now }: { item: NeedsYouItem; actions: NeedsYouActi
           {item.number}
           {item.kind === 'due' && item.dueDate !== undefined
             ? <> · <span className="font-semibold text-destructive">{N.wasDue(dayText(item.dueDate))}</span></>
-            : <> · {N.kind[item.kind](item.who ?? N.someone)}{ago !== '' && ` · ${ago === S.time.now ? N.justNow : ago}`}</>}
+            : <> · {item.stopped === true ? N.stopped : N.kind[item.kind](item.who ?? N.someone)}{ago !== '' && ` · ${ago === S.time.now ? N.justNow : ago}`}</>}
         </div>
       </div>
       <button type="button" className="inline-flex size-7 items-center justify-center rounded-full hover:bg-foreground/10" aria-label={N.snooze(item.number)} title={N.snoozeHint} onClick={() => actions.snooze(item)}>
@@ -136,7 +138,8 @@ function Row({ item, actions, now }: { item: NeedsYouItem; actions: NeedsYouActi
               </form>
             </>
           )}
-          {item.kind === 'proposal' && <>{action(N.start, () => { void send(() => actions.start(item)); }, true)}{action(N.check, () => actions.open(item))}</>}
+          {item.kind === 'proposal' && item.stopped === true && <>{action(N.resume, () => { void send(() => actions.resume(item)); }, true)}{action(N.open, () => actions.open(item))}</>}
+          {item.kind === 'proposal' && item.stopped !== true && <>{action(N.start, () => { void send(() => actions.start(item)); }, true)}{action(N.check, () => actions.open(item))}</>}
           {item.kind === 'stop' && <>{item.resumable ? action(N.resume, () => { void send(() => actions.resume(item)); }) : action(N.open, () => actions.open(item))}{!item.team && action(N.reassign, () => actions.reassign(item))}</>}
           {item.kind === 'result' && !returning && <>{item.team && item.report === undefined
             ? action(N.open, () => actions.open(item))

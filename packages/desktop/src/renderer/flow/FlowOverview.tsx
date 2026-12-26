@@ -58,6 +58,7 @@ export function FlowOverview({ bridge, project, projectId, tasks, data, planning
     const team = teamStop || byId.get(item.taskId)?.execution.flow !== undefined;
     const text = item.kind === 'stop' && teamStop && item.reason !== null ? [stopText(item.reason), item.text].filter(Boolean).join('\n') : item.text;
     return {
+      stopped: item.kind === 'proposal' && byId.get(item.taskId)?.execution.stopped !== undefined,
       cause: item.cause, kind: item.kind, taskId: item.taskId, number: item.number, title: item.title,
       who: target?.label, at: item.at ?? undefined, text: text ?? undefined, options: item.options,
       dueDate: item.dueDate ?? undefined, session: target !== null && !target.gone, team, report: item.kind === 'result' ? reports.get(item.taskId) : undefined, resumable: teamStop && !item.cause.startsWith('team:parse:') && item.reason !== null && continuesInRow(item.reason), snoozedUntil: item.snoozedUntil ?? undefined,
@@ -76,9 +77,12 @@ export function FlowOverview({ bridge, project, projectId, tasks, data, planning
       if (focus != null) applyFocusTarget(focus, buildFocusTargetDeps());
     },
     answer: (item, answer) => done(() => bridge.call('tasks.flow.answer', { ...command(projectId), taskId: item.taskId, questionId: item.cause.slice('question:'.length), answer })),
-    // Остановленную команду заново начинают только из задачи: там рядом «Продолжить» и подтверждение.
-    start: item => task(item)?.execution.stopped === true ? (onOpen(item.taskId), Promise.resolve(false)) : done(() => bridge.call('tasks.flow.start', { ...command(projectId), taskId: item.taskId, version: version(item), proposalVersion: Number(item.cause.split(':').at(-1)) })),
+    start: item => done(() => bridge.call('tasks.flow.start', { ...command(projectId), taskId: item.taskId, version: version(item), proposalVersion: Number(item.cause.split(':').at(-1)) })),
     resume: item => {
+      const stopped = task(item)?.execution.stopped;
+      if (item.kind === 'proposal' && stopped !== undefined) {
+        return done(() => bridge.call('tasks.flow.resume', { ...command(projectId), taskId: item.taskId, version: task(item)!.version, runId: stopped.runId }));
+      }
       const row = data.needs.find(one => one.cause === item.cause)!;
       return done(() => bridge.call('tasks.flow.continue', { ...command(projectId), taskId: item.taskId, kind: 'continue', reason: row.reason as FlowWaitReason, attemptId: row.attemptId }));
     },

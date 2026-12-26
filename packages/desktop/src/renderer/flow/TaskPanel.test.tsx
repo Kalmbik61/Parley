@@ -1,5 +1,5 @@
 /** Панель задачи (этап 6, 6.4а): правка на месте, чужая правка, Esc и фокус, приёмка, удаление, перенос, история. */
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { S } from '../../shared/strings.js';
 import { useWorksStore } from '../store/works.js';
@@ -260,10 +260,22 @@ describe('полный вид задачи команды (7.7б)', () => {
   });
 
   it('после Stop задачу всё равно можно раскрыть, а «← Board» возвращает', () => {
-    setup(makeTask(1, { execution: { owner: null, submitted: false, unaccepted: false, analysis: false, stopped: true } }), { backLabel: 'Board', team: wide => <p>{wide ? 'wide' : 'narrow'}</p> });
+    setup(makeTask(1, { execution: { owner: null, submitted: false, unaccepted: false, analysis: false, stopped: { runId: 'run-1' } } }), { backLabel: 'Board', team: wide => <p>{wide ? 'wide' : 'narrow'}</p> });
     fireEvent.click(screen.getByRole('button', { name: S.flow.team.full.open }));
     fireEvent.click(screen.getByRole('button', { name: '← Board' }));
     expect(screen.getByText('narrow')).toBeTruthy();
+  });
+
+  it('после «← Board» фокус на карточке, и Esc с неё закрывает панель', async () => {
+    const card = document.body.appendChild(document.createElement('button'));
+    card.dataset['task'] = 'b-001';
+    const { onClose } = setup(team(), { backLabel: 'Board', team: () => <p /> });
+    fireEvent.click(screen.getByRole('button', { name: S.flow.team.full.open }));
+    fireEvent.click(screen.getByRole('button', { name: '← Board' }));
+    await waitFor(() => expect(document.activeElement).toBe(card));
+    fireEvent.keyDown(card, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalled();
+    card.remove();
   });
 
   it('Esc сначала возвращает узкую панель, второй закрывает', () => {

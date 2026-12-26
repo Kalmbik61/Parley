@@ -83,7 +83,7 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
   const canCloseSession = useHostSupports('sessions.close');
   const [wide, setWide] = useState(false);
   // Раскрывать есть что только у задачи, отданной команде.
-  const teamWork = task.execution.flow !== undefined || task.execution.stopped === true;
+  const teamWork = task.execution.flow !== undefined || task.execution.stopped !== undefined;
   const full = wide && teamWork;
   const column = 'flex min-w-0 flex-col gap-3';
 
@@ -93,11 +93,33 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
     setError(null); setConfirm(null); setNote(null); setLeaving(null); setWide(false);
   }, [task.id]);
 
+  /** Карточка той же доски: в другой вкладке лежит скрытая копия с тем же номером, фокус на неё не встаёт. */
+  const ownCard = (): HTMLElement | null => {
+    for (let node = panel.current?.parentElement; node != null; node = node.parentElement) {
+      const found = node.querySelector<HTMLElement>(`[data-task="${task.number}"]`);
+      if (found !== null) return found;
+    }
+    return null;
+  };
   const close = (): void => {
+    const target = ownCard();
     onClose();
     // Фокус возвращается на карточку, если она в разметке.
-    queueMicrotask(() => document.querySelector<HTMLElement>(`[data-task="${task.number}"]`)?.focus());
+    queueMicrotask(() => target?.focus());
   };
+  /** «← Board»: фокус уходит на карточку задачи; когда её нет в разметке — в панель. */
+  const back = (): void => {
+    setWide(false);
+    queueMicrotask(() => (ownCard() ?? panel.current)?.focus());
+  };
+  // Карточка стоит вне панели: Esc с неё тоже закрывает.
+  useEffect(() => {
+    const key = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape' && !event.defaultPrevented && (event.target as Element).closest?.(`[data-task="${task.number}"]`)) close();
+    };
+    document.addEventListener('keydown', key);
+    return () => document.removeEventListener('keydown', key);
+  });
   const command = async (write: (commandId: string) => Promise<unknown>): Promise<boolean> => {
     setError(null);
     try {
@@ -153,7 +175,7 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
       }}>
       <header className="flex items-center gap-2">
         {full && backLabel !== undefined && (
-          <button type="button" data-panel-back="" onClick={() => setWide(false)} className="rounded-full px-2 py-1 text-[12.5px] hover:bg-foreground/10">← {backLabel}</button>
+          <button type="button" data-panel-back="" onClick={back} className="rounded-full px-2 py-1 text-[12.5px] hover:bg-foreground/10">← {backLabel}</button>
         )}
         <span className="text-[12.5px] text-muted-foreground">{task.number}</span>
         <span className="flex-1" />

@@ -1059,7 +1059,7 @@ describe('продолжение остановленного (7.8а)', () => {
     await stop(runId);
     expect(canResumeFlow(db, run(runId))).toBe(true);
     // Карточка в Backlog зовёт продолжить; открытой командой она не считается.
-    expect(readTaskMoveStates(db, projectId).get(taskId)).toMatchObject({ stopped: true });
+    expect(readTaskMoveStates(db, projectId).get(taskId)).toMatchObject({ stopped: { runId } });
     expect(readTaskMoveStates(db, projectId).get(taskId)!.flow).toBeUndefined();
     const { run: next, task } = await resumeFlow(db, command(), change(taskId), runId);
     expect(task).toMatchObject({ column: 'in-progress', closed: null });

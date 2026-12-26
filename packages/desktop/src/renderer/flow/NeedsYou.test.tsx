@@ -19,6 +19,19 @@ const row = (kind: string): HTMLElement => document.querySelector(`[data-needs="
 const press = (kind: string, name: string) => fireEvent.click(within(row(kind)).getByRole('button', { name }));
 
 describe('Ждёт вас', () => {
+  it('остановленная команда зовёт продолжить, а не начать', () => {
+    const act = actions();
+    const item = { ...items[1]!, stopped: true };
+    render(<NeedsYou items={[item]} actions={act} now={now} />);
+    expect(row('proposal').textContent).toContain(S.flow.needs.stopped);
+    expect(within(row('proposal')).queryByRole('button', { name: S.flow.needs.start })).toBeNull();
+    press('proposal', S.flow.needs.open);
+    // Пока команда идёт, строка занята: «Открыть» нажимаем раньше.
+    press('proposal', S.flow.needs.resume);
+    expect(act.resume).toHaveBeenCalledWith(item);
+    expect(act.open).toHaveBeenCalledWith(item);
+  });
+
   it('строки идут в порядке хоста и несут своё действие', async () => {
     const act = actions();
     render(<NeedsYou items={items} actions={act} now={now} />);

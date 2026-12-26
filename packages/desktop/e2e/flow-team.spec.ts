@@ -157,6 +157,13 @@ test('вопрос на разборе, пауза с Continue, приёмка �
   await panel.press('Escape');
   await expect(panel.locator('[data-task-work]')).toHaveCount(0);
   await expect(panel).toBeVisible();
+  // Н3: «← Board» ставит фокус на карточку, и Esc с неё закрывает панель.
+  await panel.locator('[data-panel-wide]').click();
+  await panel.locator('[data-panel-back]').click();
+  await expect(window.locator('article[data-task]:visible')).toBeFocused();
+  await window.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await window.locator('article[data-task]:visible').click();
   await writeFile(path.join(resumed.copyPath!, 'b.txt'), 'blue\n');
   await submitFlow(workDb(), command(actor(resumed)), { taskId: resumed.taskId, attemptId: resumed.id, criteriaVersion: resumed.criteriaVersion, summary: 'Painted it', artifacts: [] });
 

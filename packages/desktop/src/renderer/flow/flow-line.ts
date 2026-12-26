@@ -6,7 +6,7 @@ import type { FlowTask } from './task-model.js';
 export function flowLine({ column, execution: { flow, proposal, analysis, stopped } }: FlowTask): string {
   const F = S.flow.team;
   // Остановленную команду зовут продолжить, а не начинать: «Start» пошёл бы без сделанного.
-  if (stopped === true && column === 'backlog') return F.change.stoppedCard;
+  if (stopped !== undefined && column === 'backlog') return F.change.stoppedCard;
   if (flow === undefined || flow.state === 'released') {
     // Предложение ждёт человека только в Backlog: у готовой карточки оно осталось у хоста от принятого запуска.
     if (column !== 'backlog') return '';

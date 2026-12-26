@@ -928,6 +928,7 @@ const en = {
       newTask: 'New task', setGoal: 'Set a goal',
     },
     needs: {
+      stopped: 'Stopped',
       title: 'Waiting for you', empty: 'Nothing waits for you.', snoozed: 'Snoozed', backAt: (time: string): string => `back ${time}`, wake: 'Bring back',
       met: (met: number, total: number): string => `${met} of ${total} conditions met`, fullReport: 'Show the whole report', shortReport: 'Show less',
       someone: 'The agent',
@@ -2158,6 +2159,7 @@ const ru = {
       newTask: 'Новая задача', setGoal: 'Поставить цель',
     },
     needs: {
+      stopped: 'Остановлена',
       title: 'Ждёт вас', empty: 'Ничего не ждёт вас.', snoozed: 'Отложено', backAt: (time: string): string => `вернётся ${time}`, wake: 'Вернуть сейчас',
       met: (met: number, total: number): string => `условий выполнено: ${met} из ${total}`, fullReport: 'Показать весь отчёт', shortReport: 'Свернуть',
       someone: 'Агент',

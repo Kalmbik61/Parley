@@ -261,7 +261,7 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
       const needsNote = decision.requires.includes('return-note') && request.note === undefined;
       let note = request.note;
       // Остановленную команду перенос начал бы заново, без сделанного: об этом спрашивают всегда.
-      const over = task.execution.stopped === true && decision.requires.includes('start-proposal');
+      const over = task.execution.stopped !== undefined && decision.requires.includes('start-proposal');
       const question = over ? { text: S.flow.proposal.startOverAsk, note: false } : moveOption(facts, to, names(task)).question;
       // Без согласия отсчёт не остаётся и не идёт дальше сам.
       if (scheduled !== undefined) {

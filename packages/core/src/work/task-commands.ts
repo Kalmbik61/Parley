@@ -602,7 +602,7 @@ export interface TaskMoveSummary extends TaskWork {
   /** Команда агентов на карточке: открытый запуск, а у карточки в Done — ещё и принятый (Return требует его) или прочитанный анализ (из него делают «Implement»). */
   flow?: TaskFlowSummary | undefined;
   /** Команду остановили, и карточка вернулась в Backlog: запуск закрыт, но его можно продолжить. */
-  stopped?: true | undefined;
+  stopped?: { runId: string } | undefined;
   /** Команда до Start: Оркестратор читает запрос или предложение готово. */
   /** `asks` — разбор задал человеку вопрос и ждёт ответа. */
   proposal?: { state: 'parsing' | 'ready' | 'failed'; version: number; asks?: true | undefined; reason?: string | undefined } | undefined;
@@ -661,7 +661,7 @@ export function readTaskMoveStates(db: DatabaseSync, projectId: string): Map<str
     for (const row of sql(db, `SELECT r.id, r.task_id FROM task_runs r JOIN tasks t ON t.id = r.task_id WHERE r.project_id = ? AND r.kind = 'flow'
       AND r.released_at IS NOT NULL AND t.board_column = 'backlog' AND r.generation = (SELECT MAX(generation) FROM task_runs WHERE task_id = r.task_id)`).all(projectId)) {
       const taskId = String(row['task_id']);
-      if (readFlowDecisions(db, taskId).some(({ kind, runId }) => kind === 'stop' && runId === row['id'])) summary(taskId).stopped = true;
+      if (readFlowDecisions(db, taskId).some(({ kind, runId }) => kind === 'stop' && runId === row['id'])) summary(taskId).stopped = { runId: String(row['id']) };
     }
     for (const row of sql(db, `SELECT task_id, route, generation = (SELECT MAX(generation) FROM task_runs WHERE task_id = r.task_id) AS last FROM task_runs r
       WHERE project_id = ? AND kind = 'flow' ORDER BY generation`).all(projectId)) {

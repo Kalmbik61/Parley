@@ -62,4 +62,20 @@ describe('TaskWork', () => {
     fireEvent.click(screen.getByRole('tab', { name: new RegExp(S.flow.team.full.log) }));
     expect(screen.getByRole('tab', { name: new RegExp(S.flow.team.full.log) }).textContent).toBe(`${S.flow.team.full.log} 2`);
   });
+
+  it('новый этап не переоткрывает ленты прежних: их помощники не выгружаются', async () => {
+    const open = vi.fn(); const close = vi.fn();
+    useFeedStore.setState({ open, close });
+    let current = view;
+    const bridge = { call: vi.fn(async (method: string) => (method === 'tasks.flow.get' ? current : { projectId: task.projectId, nextAfter: null, events: [] })) } as never;
+    const shown = render(<TaskTeam bridge={bridge} projectPath="/p" task={task} seq={1} wide />);
+    await screen.findAllByText('Developer');
+    current = { ...view, seq: 2, attempts: [...view.attempts, { ...view.attempts[0]!, id: 'a-2', stage: 'review', sessionId: 's-2' }] };
+    shown.rerender(<TaskTeam bridge={bridge} projectPath="/p" task={task} seq={2} wide />);
+    await act(async () => {});
+    expect(open.mock.calls.map(([ref]) => ref.sessionId)).toEqual(['s-1', 's-2']);
+    expect(close).not.toHaveBeenCalled();
+    shown.unmount();
+    expect(close.mock.calls.map(([ref]) => ref.sessionId)).toEqual(['s-1', 's-2']);
+  });
 });

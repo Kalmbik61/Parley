@@ -214,7 +214,7 @@ describe('карточка команды (7.10а): строки таблицы 
   const seen = { runId: 'run-1', codeSha: 'abc', criteriaVersion: inReview.criteriaVersion };
 
   it('после Stop перенос в In progress спрашивает, начинать ли без сделанного; отказ ничего не шлёт', async () => {
-    const stopped = { ...ready, execution: { ...ready.execution, stopped: true as const } };
+    const stopped = { ...ready, execution: { ...ready.execution, stopped: { runId: 'run-1' } } };
     const { actions, flowed, asked } = await setup(stopped, undefined, async () => null);
     expect(await actions.move(stopped, 'in-progress', { confirmed: true })).toBe(false);
     expect(asked).toHaveBeenCalledWith(expect.objectContaining({ text: S.flow.proposal.startOverAsk }));
