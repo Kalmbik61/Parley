@@ -702,13 +702,13 @@ export function AppShell({ bridge, status, fontFamily, fontSize }: AppShellProps
     useLayoutStore.getState().activeWorkKey ?? visibleWorkOrder(useSidebarSectionsStore.getState().sections)[0] ?? null;
   const handleOpenBoard = (projectPath?: string): void => {
     const key = workForTab();
-    if (key === null) return;
+    if (key === null) return void toast(S.sidebar.needsWork);
     if (projectPath !== undefined) useBoardStore.getState().setFilter({ kind: 'project', path: projectPath });
     openTabInWork(key, { kind: 'flow', id: tabId.flow() });
   };
   const handleOpenAgents = (): void => {
     const key = workForTab();
-    if (key === null) return;
+    if (key === null) return void toast(S.sidebar.needsWork);
     openTabInWork(key, { kind: 'agents', id: tabId.agents() });
   };
   const handleOpenRoom = (key: string, roomId: string): void => openTabInWork(key, { kind: 'room', id: tabId.room(roomId), roomId });

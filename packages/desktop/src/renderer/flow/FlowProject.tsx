@@ -326,7 +326,7 @@ export function FlowProject({ bridge, project, header, fallback, visible, menu }
       {settingsOpen && state.projectId !== null && <FlowSettings bridge={bridge} projectId={state.projectId} onClose={() => setSettingsOpen(false)} />}
       {/* Overview, как и доска, не размонтируется: возврат с доски сохраняет место прокрутки и набранный ответ. */}
       {dashboard.supported && state.projectId !== null && (
-        <div className={section === 'overview' ? 'flex min-h-0 flex-1' : 'hidden'}>
+        <div className={section === 'overview' ? '@container relative flex min-h-0 flex-1' : 'hidden'}>
           <div className="@container min-w-0 flex-1 overflow-y-auto p-(--space-3)" data-overview-scroll="">
             <FlowOverview bridge={bridge} project={project} projectId={state.projectId} tasks={state.tasks.filter(task => task.archivedAt === null)} data={dashboard}
               planning={planning} inProgressLimit={views.limits['in-progress']} actions={actions} cardActions={cardActions} onOpen={setOpenId} onAssign={task => setAssigning(task.number)}
@@ -337,7 +337,7 @@ export function FlowProject({ bridge, project, header, fallback, visible, menu }
         </div>
       )}
       {(section === 'goals' || section === 'cycles') && planningProps !== null && (
-        <div className="flex min-h-0 flex-1">
+        <div className="@container relative flex min-h-0 flex-1">
           <div className="min-w-0 flex-1 overflow-y-auto p-(--space-3)">
             {section === 'goals' ? <FlowGoals key={again} {...planningProps} /> : <FlowCycles key={again} {...planningProps} />}
           </div>
