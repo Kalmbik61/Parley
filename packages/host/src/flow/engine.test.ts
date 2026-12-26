@@ -519,16 +519,39 @@ describe('части одновременно (7.9в)', () => {
     await turn(attempt);
   };
   const files = (sha: string): string => git('ls-tree', '--name-only', sha);
-  /** Первая часть даёт размер копии; дальше идут остальные. */
+  /** Первая часть идёт одна: места рядом нет; дальше — остальные. */
   async function parallel(...ids: string[]): Promise<string> {
+    const space = free;
+    free = 0;
     const runId = await start([plan('develop'), plan('test')]);
     await splitFlow(db(), command('system'), runId, ['base', ...ids].map((id) => ({ id, title: `Part ${id}`, criterionIds: [], after: [] })));
     const base = await partOf(runId, 'base');
     expect(attemptsOf(runId)).toHaveLength(1);
     await write(base, 'base.txt', 'base\n');
+    free = space;
     await done(base);
     return runId;
   }
+
+  it('первая же большая задача проекта: части начинают вместе, даже пока одна ждёт разрешения; тесты — после всех', async () => {
+    const runId = await start([plan('develop'), plan('test')]);
+    free = 0;
+    await splitFlow(db(), command('system'), runId, ['a', 'b', 'c'].map((id) => ({ id, title: `Part ${id}`, criterionIds: [], after: [] })));
+    const a = await partOf(runId, 'a');
+    await signal(a, { activity: 'blocked', turnEndedAt: null, need: { kind: 'approval', since: new Date().toISOString(), detail: null, resetsAt: null, window: null, account: null } });
+    expect([waitsOf(runId), attemptsOf(runId).length]).toEqual([['permission'], 1]);
+    free = 1e12;
+    engine.wake(project);
+    const [b, c] = [await partOf(runId, 'b'), await partOf(runId, 'c')];
+    for (const one of [b, c]) { await write(one, `${one.part}2.txt`, 'x\n'); await done(one); }
+    await until(() => attemptsOf(runId).filter(({ state }) => state === 'finished').length === 2);
+    expect([waitsOf(runId), attemptsOf(runId).length]).toEqual([['permission'], 3]);
+    await signal(a, { activity: 'working', need: null });
+    await write(a, 'a2.txt', 'x\n');
+    await done(a);
+    await stageOf(runId, 'test');
+    expect(files(runOf(runId).headSha!)).toBe('a.txt\na2.txt\nb2.txt\nc2.txt');
+  });
 
   it('идут в своих копиях и сливаются; без запаса места на диске — по очереди; тест — один, по общему коду', async () => {
     const runId = await parallel('a', 'b', 'c');

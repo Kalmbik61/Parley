@@ -499,11 +499,16 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     return part.startsWith('position:') ? { speaker: own } : { speaker: own, said: said.map((one) => ({ speaker: speaker(one), text: one.text })) };
   }
 
-  /** Можно ли начать ещё одну часть рядом с идущими: слить их сумеет только новый git, а копий должно хватить места. Не меряли — по очереди. */
+  /** Размер копии, пока в проекте не закончили ни одной: меряем идущую, один раз и уже с зависимостями. Не вышло — берём размер проекта. */
+  const sizes = new Map<string, number | null>();
+  /** Можно ли начать ещё одну часть рядом с идущими: слить их сумеет только новый git, а копий должно хватить места. Измерить не вышло — по очереди. */
   async function room(projectPath: string, projectId: string): Promise<boolean> {
-    const { open, bytes } = flowCopyLoad(db(), projectId);
-    const copy = projectFlowAttempts(db(), projectId, 'active').find(({ copyPath }) => copyPath !== null && existsSync(path.resolve(projectPath, copyPath)));
-    return bytes !== null && copy !== undefined && await supportsMergeTree() && await freeBytes(path.resolve(projectPath, copy.copyPath!)) >= SPARE_BYTES + (open + 1) * bytes;
+    const { open, bytes: last } = flowCopyLoad(db(), projectId);
+    const copy = projectFlowAttempts(db(), projectId, 'active').find(({ copyPath, startedAt }) => copyPath !== null && startedAt !== null && existsSync(path.resolve(projectPath, copyPath)));
+    if (copy === undefined) return false;
+    if (last === null && !sizes.has(copy.id)) sizes.set(copy.id, await duSize(path.resolve(projectPath, copy.copyPath!)) ?? await duSize(projectPath));
+    const bytes = last ?? sizes.get(copy.id)!;
+    return bytes !== null && await supportsMergeTree() && await freeBytes(path.resolve(projectPath, copy.copyPath!)) >= SPARE_BYTES + (open + 1) * bytes;
   }
 
   /**
