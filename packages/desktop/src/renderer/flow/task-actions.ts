@@ -30,12 +30,13 @@ export interface TaskActions {
   move(task: FlowTask, to: TaskColumn, request?: MoveRequest): Promise<boolean>;
   setPriority(task: FlowTask, priority: FlowTask['priority']): Promise<boolean>;
   setDue(task: FlowTask, dueDate: string | null): Promise<boolean>;
+  setPlanning(task: FlowTask, to: { goalId?: string | null; cycleId?: string | null }): Promise<boolean>;
   /** Удаление только после вопроса. */
   remove(task: FlowTask): Promise<boolean>;
   /** Задача из формы New task. Отказ пробрасывается: форма сама показывает причину и бережёт черновик. */
   create(params: Omit<TaskMethodParams<'tasks.create'>, 'projectId'>): Promise<TaskMethodResults['tasks.create']>;
   /** Приоритет и срок выбранных задач: меняются все или ни одна. */
-  bulkPatch(ids: readonly string[], patch: Pick<NonNullable<TaskMethodParams<'tasks.bulk'>['patch']>, 'priority' | 'dueDate' | 'addLabelIds' | 'removeLabelIds'>): Promise<boolean>;
+  bulkPatch(ids: readonly string[], patch: Pick<NonNullable<TaskMethodParams<'tasks.bulk'>['patch']>, 'priority' | 'dueDate' | 'addLabelIds' | 'removeLabelIds' | 'goalId' | 'cycleId'>): Promise<boolean>;
   /** Выбранные задачи в колонку. Возвращает тех, с кого человек согласился снять выбор: их переносят по одной. */
   bulkMove(ids: readonly string[], to: TaskColumn): Promise<string[]>;
   /** Факты о задаче для меню и перетаскивания. */
@@ -265,6 +266,8 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
       bridge.call('tasks.update', { projectId, commandId, taskId: task.id, version: task.version, patch: { priority } })),
     setDue: (task, dueDate) => write(task.id, (commandId, projectId) =>
       bridge.call('tasks.update', { projectId, commandId, taskId: task.id, version: task.version, patch: { dueDate } })),
+    setPlanning: (task, to) => write(task.id, (commandId, projectId) =>
+      bridge.call('tasks.update', { projectId, commandId, taskId: task.id, version: task.version, patch: to })),
     async remove(task) {
       if (await options.ask({ title: `${task.number} ${task.title}`, text: S.board.deleteConfirm, note: false }) === null) return false;
       // Ответ без задачи: список перечитывается сам.

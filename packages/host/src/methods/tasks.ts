@@ -6,7 +6,7 @@ import {
   addGoalDocument, addTaskDocument, addTaskItem, addTaskLink, createCycle, createGoal, createLabel, createTask, createTaskView, finishCycle, isTaskCommandDone,
   markChangedRead, moveGoalDocument, moveTaskDocument, moveTaskItem, noExtras, previewCycleFinish, readAttention, readChanged, readCycleReport, readCycles, readGoals,
   relinkGoalDocument, removeCycle, removeGoal, removeGoalDocument, snoozeAttention, startCycle, updateCycle, updateGoal,
-  openTaskProject, readLabels, readSubmittedAt, readTask, readTaskAcceptance, readTaskWeeks, measureTaskUsage, type TaskUsage, readTaskDetails, readTaskEvents, readTaskExtras, readTaskList, readTaskMoveStates, readTaskProject,
+  openTaskProject, readLabels, readSubmittedAt, readTask, readRecentAcceptance, readTaskWeeks, measureTaskUsage, type TaskUsage, readTaskDetails, readTaskEvents, readTaskExtras, readTaskList, readTaskMoveStates, readTaskProject,
   readTaskViews, readTransaction, removeLabel, removeTask, removeTaskDocument, removeTaskItem, removeTaskLink, removeTaskView, setColumnLimit, setStallHours, setTaskLabels,
   taskFilesRoot, transferTask, updateLabel, updateTask, updateTaskItem, updateTaskView, updateTasks, withAttachments, workDb,
 } from '@parley/core';
@@ -17,6 +17,7 @@ import { CARD_READS, writesTasks } from '../backlog/task-access.js';
 import type { TasksService } from '../backlog/tasks-service.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
 import type { RequestInfo } from '../context.js';
+import type { TaskAcceptance } from '@parley/core/task-metrics';
 import type { ActivityService } from '../activity/activity-service.js';
 import { HostError } from '../errors.js';
 import { hostText } from '../host-text.js';
@@ -65,8 +66,11 @@ function missingFile(kind: TaskDocumentKind, projectPath: string, file: string):
   }
 }
 
-/** Задача, о которой журнал молчит: в долю принятых с первого раза она не входит. */
-const NO_HISTORY = { returned: false, reopened: false, complete: false };
+/** Поле есть только у принятых на этой неделе. */
+const accepted = (history: ReadonlyMap<string, TaskAcceptance>, taskId: string): { acceptance?: TaskAcceptance } => {
+  const acceptance = history.get(taskId);
+  return acceptance === undefined ? {} : { acceptance };
+};
 
 /** Начало списка, которое влезает в страницу; хотя бы одна строка. */
 function page<T>(rows: readonly T[]): T[] {
@@ -94,10 +98,22 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
   };
   const command = ({ projectId, commandId }: { projectId: string; commandId: string }): TaskCommand =>
     ({ projectId, commandId, actor: TASK_HUMAN, generation: readTaskProject(workDb(), projectId).generation });
+  /**
+   * Время сдачи читается из всего журнала, а страницы списка стоят на одной его позиции. Номер события растёт с каждой
+   * записью, поэтому читаем один раз на позицию. Только внутри чтения: откаченная запись сюда не попадает.
+   */
+  const submissions = new Map<string, { seq: number; found: Map<string, string> }>();
+  const submittedAt = (projectId: string, seq: number): Map<string, string> => {
+    const known = submissions.get(projectId);
+    if (known?.seq === seq) return known.found;
+    const found = readSubmittedAt(workDb(), projectId);
+    submissions.set(projectId, { seq, found });
+    return found;
+  };
   const card = ({ projectId, seq, task }: TaskResult): TaskMethodResults['tasks.get'] =>
     ({ projectId, seq, task: {
       ...task, submittedAt: readSubmittedAt(workDb(), projectId, task.id).get(task.id) ?? null,
-      acceptance: readTaskAcceptance(workDb(), projectId, task.id).get(task.id) ?? NO_HISTORY, execution: readTaskMoveStates(workDb(), projectId).get(task.id) ?? UNTOUCHED,
+      ...accepted(readRecentAcceptance(workDb(), projectId, [task]), task.id), execution: readTaskMoveStates(workDb(), projectId).get(task.id) ?? UNTOUCHED,
       ...(readTaskExtras(workDb(), projectId).get(task.id) ?? noExtras()),
     } });
   const bulk = ({ projectId, seq, tasks }: TaskBulkResult): TaskMethodResults['tasks.bulk'] =>
@@ -124,12 +140,13 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
         if (Number.isNaN(offset)) throw new TaskStoreError('task-invalid');
         if (cursor !== undefined && cursor !== `${position}${offset}`) throw refusal('task-cursor-stale');
         const { tasks, orderVersions } = readTaskList(workDb(), id);
-        const submitted = readSubmittedAt(workDb(), id);
+        const submitted = submittedAt(id, seq);
         const states = readTaskMoveStates(workDb(), id);
         const extras = readTaskExtras(workDb(), id);
-        const history = readTaskAcceptance(workDb(), id);
-        const rows = page(tasks.slice(offset, offset + PAGE_ROWS)
-          .map((task) => ({ ...task, submittedAt: submitted.get(task.id) ?? null, acceptance: history.get(task.id) ?? NO_HISTORY, execution: states.get(task.id) ?? UNTOUCHED, ...(extras.get(task.id) ?? noExtras()) })));
+        const shown = tasks.slice(offset, offset + PAGE_ROWS);
+        const history = readRecentAcceptance(workDb(), id, shown);
+        const rows = page(shown
+          .map((task) => ({ ...task, submittedAt: submitted.get(task.id) ?? null, ...accepted(history, task.id), execution: states.get(task.id) ?? UNTOUCHED, ...(extras.get(task.id) ?? noExtras()) })));
         const end = offset + rows.length;
         return { projectId: id, seq, tasks: rows, orderVersions, nextCursor: end < tasks.length ? `${position}${end}` : null };
       });

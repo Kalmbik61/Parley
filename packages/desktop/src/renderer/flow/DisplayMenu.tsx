@@ -8,8 +8,13 @@ import {
 import { KeyHint } from './KeyHint.js';
 import type { CardFields, FlowDisplay, FlowLayout, FlowRows, FlowSort } from './filters.js';
 
+import { usePlanningData } from './planning.js';
+
 export function DisplayMenu({ display, onChange }: { display: FlowDisplay; onChange(next: FlowDisplay): void }): JSX.Element {
   const words = S.flow.view;
+  const planning = usePlanningData();
+  /** Цель и цикл предлагаются, только когда хост их отдаёт. */
+  const has = (value: string): boolean => (value === 'goal' ? planning.goals !== null : value === 'cycle' ? planning.cycles !== null : true);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild><Button type="button" size="sm" variant="secondary">{words.display}</Button></DropdownMenuTrigger>
@@ -27,7 +32,7 @@ export function DisplayMenu({ display, onChange }: { display: FlowDisplay; onCha
           <>
             <DropdownMenuLabel>{words.rows}</DropdownMenuLabel>
             <DropdownMenuRadioGroup value={display.rows} onValueChange={rows => onChange({ ...display, rows: rows as FlowRows })}>
-              {(['none', 'priority'] as const).map(value => <DropdownMenuRadioItem key={value} value={value}>{words.rowKinds[value]}</DropdownMenuRadioItem>)}
+              {(['none', 'priority', 'goal', 'cycle'] as const).filter(has).map(value => <DropdownMenuRadioItem key={value} value={value}>{words.rowKinds[value]}</DropdownMenuRadioItem>)}
             </DropdownMenuRadioGroup>
             <DropdownMenuSeparator />
           </>
@@ -38,7 +43,7 @@ export function DisplayMenu({ display, onChange }: { display: FlowDisplay; onCha
         </DropdownMenuRadioGroup>
         {display.layout === 'board' && <DropdownMenuSeparator />}
         {display.layout === 'board' && <DropdownMenuLabel>{words.onCard}</DropdownMenuLabel>}
-        {display.layout === 'board' && (Object.keys(display.fields) as (keyof CardFields)[]).map(field => (
+        {display.layout === 'board' && (Object.keys(display.fields) as (keyof CardFields)[]).filter(has).map(field => (
           <DropdownMenuCheckboxItem key={field} checked={display.fields[field]} onSelect={event => event.preventDefault()}
             onCheckedChange={on => onChange({ ...display, fields: { ...display.fields, [field]: on } })}>
             {words.fields[field]}

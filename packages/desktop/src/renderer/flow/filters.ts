@@ -18,16 +18,16 @@ export const NO_FILTERS: FlowFilters = { priorities: [], labelIds: [], who: null
 export type FlowSort = 'manual' | 'priority' | 'due';
 
 /** Что показывает карточка сверх номера и названия. */
-export interface CardFields { priority: boolean; due: boolean; agent: boolean; result: boolean }
+export interface CardFields { priority: boolean; due: boolean; agent: boolean; result: boolean; goal: boolean; cycle: boolean }
 
 export type FlowLayout = 'board' | 'table';
 
 /** Полосы доски поперёк колонок. */
-export type FlowRows = 'none' | 'priority';
+export type FlowRows = 'none' | 'priority' | 'goal' | 'cycle';
 
 export interface FlowDisplay { layout: FlowLayout; rows: FlowRows; sort: FlowSort; fields: CardFields }
 
-export const DEFAULT_DISPLAY: FlowDisplay = { layout: 'board', rows: 'none', sort: 'manual', fields: { priority: true, due: true, agent: true, result: true } };
+export const DEFAULT_DISPLAY: FlowDisplay = { layout: 'board', rows: 'none', sort: 'manual', fields: { priority: true, due: true, agent: true, result: true, goal: true, cycle: true } };
 
 export const PRIORITIES: readonly TaskPriority[] = ['urgent', 'high', 'medium', 'low', 'none'];
 
@@ -53,6 +53,16 @@ export function filterTasks(tasks: readonly FlowTask[], filters: FlowFilters, wh
 }
 
 const rank = (task: FlowTask): number => PRIORITIES.indexOf(task.priority);
+
+/** Полоса доски. У цели и цикла пустой ключ — «без цели» и «без цикла». */
+export interface FlowLane { key: string; name: string }
+
+/** В какой полосе стоит задача; цель или цикл, которых в списке нет, идут к пустым. */
+export function laneOf(task: FlowTask, rows: FlowRows, lanes: readonly FlowLane[]): string {
+  if (rows === 'priority') return task.priority;
+  const id = (rows === 'goal' ? task.goalId : task.cycleId) ?? '';
+  return lanes.some(lane => lane.key === id) ? id : '';
+}
 
 /** Порядок внутри колонки; при равенстве остаётся ручной. */
 export function sortColumn(column: readonly FlowTask[], sort: FlowSort): readonly FlowTask[] {

@@ -7,10 +7,10 @@ import { useCallback, useEffect, useLayoutEffect, useState, type ReactNode } fro
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import { useDroppable } from '@dnd-kit/core';
 import { Plus } from 'lucide-react';
-import type { TaskColumn, TaskPriority } from '@parley/core';
+import type { TaskColumn } from '@parley/core';
 import { S } from '../../shared/strings.js';
 import { ColumnRuleMenu, ColumnRuleStrips, type RuleControl } from '../board/BoardColumn.js';
-import { PRIORITIES } from './filters.js';
+import type { FlowLane } from './filters.js';
 import { FLOW_COLUMNS, type FlowTask, type TasksByColumn } from './task-model.js';
 import { useKeptFocus } from './use-kept-focus.js';
 import type { FlowColumnDrop } from './FlowDrag.js';
@@ -25,14 +25,16 @@ const FALLBACK_HEIGHT = 640;
 const row = 'flex gap-3';
 const cellSize = 'min-w-0 flex-[1_0_264px] @max-[560px]:flex-[0_0_85%]';
 
-function LaneCell({ scroller, offset, tasks, label, renderCard, drop, dragged }: {
+function LaneCell({ id, scroller, offset, tasks, label, renderCard, drop, dragged }: {
+  /** Колонка и полоса: цель броска у каждой ячейки своя. */
+  id: string;
   scroller: HTMLDivElement | null; offset: number; tasks: readonly FlowTask[]; label: string; renderCard(task: FlowTask): ReactNode;
   drop: FlowColumnDrop | undefined; dragged: string | null;
 }): JSX.Element {
   const [list, setList] = useState<HTMLUListElement | null>(null);
   const [margin, setMargin] = useState(0);
   const focus = useKeptFocus(tasks, list, dragged);
-  const dropId = `flow-column\u0001${drop?.column ?? label}\u0001${drop?.priority ?? label}`;
+  const dropId = `flow-column\u0001${id}`;
   const { setNodeRef } = useDroppable({ id: dropId, data: drop as unknown as Record<string, unknown>, disabled: drop === undefined });
   const setNode = useCallback((node: HTMLUListElement | null) => { setList(node); setNodeRef(node); }, [setNodeRef]);
   // Место ячейки меняется, когда меряются карточки выше: сверяем после каждой перерисовки.
@@ -78,7 +80,11 @@ function LaneCell({ scroller, offset, tasks, label, renderCard, drop, dragged }:
   );
 }
 
-export function FlowLanes({ columns, renderCard, rules, top, onAdd, empty, dropPath, dragged = null, countOf }: {
+export function FlowLanes({ lanes: all, laneOf, byPriority, columns, renderCard, rules, top, onAdd, empty, dropPath, dragged = null, countOf }: {
+  lanes: readonly FlowLane[];
+  laneOf(task: FlowTask): string;
+  /** Бросок в другую полосу меняет приоритет; полосы цели и цикла бросок не меняет. */
+  byPriority: boolean;
   columns: TasksByColumn;
   renderCard(task: FlowTask): ReactNode;
   rules?: Partial<Record<TaskColumn, readonly RuleControl[]>> | undefined;
@@ -104,10 +110,9 @@ export function FlowLanes({ columns, renderCard, rules, top, onAdd, empty, dropP
     return () => observer.disconnect();
   }, [content]);
   const title = (column: TaskColumn): string => S.board.columns[column === 'in-progress' ? 'inProgress' : column];
-  const lanes = PRIORITIES.map(priority => ({
-    priority,
-    name: priority === 'none' ? S.flow.view.noPriority : S.flow.priority[priority],
-    cells: Object.fromEntries(FLOW_COLUMNS.map(column => [column, columns[column].filter(task => task.priority === priority)])) as TasksByColumn,
+  const lanes = all.map(lane => ({
+    ...lane,
+    cells: Object.fromEntries(FLOW_COLUMNS.map(column => [column, columns[column].filter(task => laneOf(task) === lane.key)])) as TasksByColumn,
   })).filter(lane => FLOW_COLUMNS.some(column => lane.cells[column].length > 0));
   const onScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
     setOffset(Math.floor(event.currentTarget.scrollTop / STEP_PX) * STEP_PX);
@@ -140,16 +145,16 @@ export function FlowLanes({ columns, renderCard, rules, top, onAdd, empty, dropP
           <div className={row}>{FLOW_COLUMNS.map(column => <div key={column} className={`flex flex-col [&>section]:max-h-none ${cellSize}`}>{column === 'backlog' && top}</div>)}</div>
         )}
         {lanes.map(lane => (
-          <section key={lane.priority} aria-label={lane.name} data-lane-priority={lane.priority satisfies TaskPriority} className="flex flex-col gap-2">
+          <section key={lane.key} aria-label={lane.name} data-lane={lane.key} data-lane-priority={byPriority ? lane.key : undefined} className="flex flex-col gap-2">
             <h4 className="sticky left-0 flex items-baseline gap-1.5 self-start px-1 text-xs font-medium">
               {lane.name}
               <span className="text-muted-foreground" data-lane-count="">{FLOW_COLUMNS.reduce((sum, column) => sum + lane.cells[column].length, 0)}</span>
             </h4>
             <div className={row}>
               {FLOW_COLUMNS.map(column => (
-                <LaneCell key={column} scroller={scroller} offset={offset} tasks={lane.cells[column]}
+                <LaneCell key={column} id={`${column}\u0001${lane.key}`} scroller={scroller} offset={offset} tasks={lane.cells[column]}
                   label={`${title(column)}, ${lane.name}`} renderCard={renderCard} dragged={dragged}
-                  drop={dropPath === undefined ? undefined : { kind: 'flow-column', projectPath: dropPath, column, priority: lane.priority }} />
+                  drop={dropPath === undefined ? undefined : { kind: 'flow-column', projectPath: dropPath, column, priority: byPriority ? lane.key as FlowTask['priority'] : undefined }} />
               ))}
             </div>
           </section>

@@ -33,6 +33,9 @@ export function usePlanning(bridge: FlowBridge, projectId: string | null, seq: n
   return data;
 }
 
+/** В завершённый цикл задачу не добавляют. */
+export const openCycles = (planning: Planning): readonly HostCycle[] | null => planning.cycles?.filter(cycle => cycle.state !== 'closed') ?? null;
+
 /** Запись с причиной отказа на экране; `false` — не записано, набранное остаётся. */
 export async function planningWrite(run: () => Promise<unknown>): Promise<'done' | 'conflict' | 'failed'> {
   try {

@@ -15,6 +15,7 @@ import { relativeTimeAgo } from '../lib/relative-time.js';
 import { useActivityStore } from '../store/activity.js';
 import { useWorksStore } from '../store/works.js';
 import { columnTitle } from './move-text.js';
+import { usePlanningData } from './planning.js';
 import { taskCard } from './task-activity.js';
 import { isOverdue, type FlowTask } from './task-model.js';
 import { selectionProps, type TaskCardActions } from './TaskCard.js';
@@ -44,6 +45,7 @@ const Row = memo(function Row({ bridge, projectPath, task, today, actions, rule,
   index: number; measure(node: Element | null): void; selected: boolean;
 }): JSX.Element {
   const card = taskCard(task, projectPath);
+  const planning = usePlanningData();
   const entries = useWorksStore(s => s.entries);
   const byRef = useActivityStore(s => s.byRef);
   const run = useCardRun(bridge, card, task.column === 'review' ? null : targetInfo(resolveTaken(task.taken, card.project, entries), byRef, new Date()));
@@ -65,6 +67,10 @@ const Row = memo(function Row({ bridge, projectPath, task, today, actions, rule,
       <td className={`${cell} whitespace-nowrap ${isOverdue(task, today) ? 'text-destructive' : ''}`}>
         {task.dueDate === null ? '' : displayCalendarDay(task.dueDate)}
       </td>
+      {([[planning.goals, task.goalId], [planning.cycles, task.cycleId]] as const).map(([list, id], at) => {
+        const found = list?.find(item => item.id === id)?.name ?? '';
+        return list !== null && <td key={at} className={`${cell} max-w-40 truncate`} title={found}>{found}</td>;
+      })}
       <td className={`${cell} max-w-48 truncate`} title={who}>{who}</td>
       <td className={`${cell} whitespace-nowrap text-muted-foreground`}>{started === null ? '' : relativeTimeAgo(started, new Date())}</td>
       <td className={cell}><TaskMenu bridge={bridge} projectPath={projectPath} task={task} card={card} run={run} actions={actions} rule={rule} selected={selected} /></td>
@@ -86,14 +92,17 @@ export function FlowTable({ bridge, projectPath, tasks, today, empty, actions = 
   const before = rows[0]?.start ?? 0;
   const after = virtualizer.getTotalSize() - (rows.at(-1)?.end ?? 0);
   const words = S.flow.table;
+  const planning = usePlanningData();
+  const names = [words.number, words.title, words.status, S.flow.panel.priority, S.flow.panel.due,
+    ...(planning.goals === null ? [] : [S.flow.view.goal]), ...(planning.cycles === null ? [] : [S.flow.view.cycle]), words.agent, words.since];
   const head = 'sticky top-0 z-10 bg-background px-2 py-1.5 text-left text-xs font-medium text-muted-foreground whitespace-nowrap';
-  const gap = (height: number): JSX.Element | null => (height > 0 ? <tr aria-hidden="true"><td colSpan={8} style={{ height }} /></tr> : null);
+  const gap = (height: number): JSX.Element | null => (height > 0 ? <tr aria-hidden="true"><td colSpan={names.length + 1} style={{ height }} /></tr> : null);
   return (
     <div ref={setScroller} data-flow-table="" className="scrollbar-sleek min-h-0 flex-1 overflow-auto">
       <table className="w-full min-w-[720px] border-collapse text-sm" aria-label={words.label} aria-rowcount={tasks.length + 1}>
         <thead>
           <tr aria-rowindex={1}>
-            {[words.number, words.title, words.status, S.flow.panel.priority, S.flow.panel.due, words.agent, words.since].map(name => (
+            {names.map(name => (
               <th key={name} scope="col" className={head}>{name}</th>
             ))}
             <th scope="col" className={head}><span className="sr-only">{S.board.cardMenu}</span></th>
