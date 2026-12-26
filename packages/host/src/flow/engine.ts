@@ -71,6 +71,8 @@ export interface RunningFlowEngine extends FlowEngine {
 
 /** Через сколько повторить поручение, которое терминал не принял, и сколько терпеть неудачный снимок. */
 const RESEND_MS = 5_000;
+/** Сколько живому агенту начинать ход. Дольше он, скорее всего, стоит на экране запуска: доверие к папке, новые хуки, вход. */
+const STARTUP_MS = 60_000;
 /** Сколько имён файлов оставленной копии показать; всего их сколько угодно. */
 const SHOWN_FILES = 200;
 /** Команду git и его советы человеку не показываем: причина — в строках между ними, имена файлов — в последних. */
@@ -305,7 +307,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
   // --- Что с попыткой ---
 
   /** Лимит, запрос к человеку и его черновик: открыть причину, а прошла — закрыть. */
-  async function waits(attempt: FlowAttempt, need: SessionNeed | null, draft = false): Promise<void> {
+  async function waits(attempt: FlowAttempt, need: Pick<SessionNeed, 'kind' | 'resetsAt'> | null, draft = false): Promise<void> {
     const run = attempt.runId === null ? null : readFlowRun(db(), attempt.runId);
     if (run?.state === 'stopping') return;
     const proposal = run === null ? readFlowProposal(db(), attempt.taskId) : null;
@@ -373,7 +375,9 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       const need = now.need !== null && !pending.some(({ begun }) => !begun) && Date.parse(now.need.since) >= since(ref, attempt) ? now.need : null;
       const signIn = need?.kind === 'sign-in';
       const draft = pending.some(({ begun }) => !begun) && turnOver(ref, attempt, now) && pty.get(ref)?.hasDraft() === true;
-      await waits(attempt, signIn ? null : need, draft);
+      // Что на экране, не читаем и за человека не отвечаем: зовём его, а начнётся ход — ожидание уйдёт само.
+      const silent = !asked && now.activity !== 'working' && pending.some(({ begun }) => begun) && Date.now() - since(ref, attempt) >= STARTUP_MS;
+      await waits(attempt, need !== null && !signIn ? need : silent ? { kind: 'startup', resetsAt: null } : null, draft);
       if ((need !== null && !signIn) || asked || pending.length > 0 || !turnOver(ref, attempt, now)) return;
       // Ошибка вендора — не «не сдано»: повторять за человека нельзя, он продолжит ту же сессию.
       const broken = signIn ? need.detail ?? 'sign in to the provider again' : now.failure && (now.failure.text || (now.failure.error ?? 'the provider reported an error'));

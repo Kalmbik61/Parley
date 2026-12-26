@@ -77,14 +77,6 @@ async function kimiFolderTrusted(home: string, folder: string): Promise<boolean>
   }
 }
 
-function grokFolderTrust(folders: Record<string, unknown> | null, cwd: string): boolean | undefined {
-  for (let folder = cwd; ; folder = path.dirname(folder)) {
-    const trust = object(folders?.[folder])?.trusted;
-    if (typeof trust === 'boolean') return trust;
-    if (folder === path.dirname(folder)) return undefined;
-  }
-}
-
 interface ScheduledLaunchTrust {
   problem: HostText | null;
   qwenTrust?: Record<string, unknown>;
@@ -126,8 +118,10 @@ export async function scheduledLaunchTrust(
       try {
         const file = path.join(await grokProfilePath(), 'trusted_folders.toml');
         const folders = object(parseToml(await readFile(file, 'utf8')).folders);
-        const trust = grokFolderTrust(folders, checkout) ?? grokFolderTrust(folders, project);
-        return { problem: trust === true ? null : problem };
+        // Grok 1.0.116 reads one record: of the main checkout in Git, of the very folder outside it. A linked worktree and
+        // a subfolder inherit it; a record of a parent folder does not cover a repository inside (`grok inspect` shows it).
+        const root = await resolveMainCheckout(project) ?? project;
+        return { problem: object(folders?.[root])?.trusted === true ? null : problem };
       } catch {
         return { problem };
       }

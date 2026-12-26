@@ -716,7 +716,7 @@ const en = {
       ready: 'The team proposal waits for Start.', round: (count: number): string => `round ${count}`, place: (place: number): string => `in queue: #${place}`,
       state: { queued: 'in queue', working: 'working', waiting: 'waiting', paused: 'paused', stopping: 'stopping', review: 'result to accept' },
       reason: {
-        question: 'The team asks you a question.', permission: 'An agent is asking for permission in its session.',
+        question: 'The team asks you a question.', permission: 'An agent is waiting for your answer on its screen.',
         limit: 'The usage limit ran out. The work done so far is kept.', 'not-submitted': 'The agent finished without handing in a result.',
         criterion: 'The same check has failed three times in a row.', rework: 'The task came back for rework six times in this round.',
         setup: 'The agent for this stage is not ready.', capture: 'The work copy could not be saved as it is.',
@@ -1942,7 +1942,7 @@ const ru = {
       ready: 'Предложение команды ждёт «Начать».', round: (count: number): string => `круг ${count}`, place: (place: number): string => `в очереди: №${place}`,
       state: { queued: 'в очереди', working: 'работает', waiting: 'ждёт', paused: 'на паузе', stopping: 'останавливается', review: 'результат на приёмке' },
       reason: {
-        question: 'У команды есть к вам вопрос.', permission: 'Агент просит разрешение в своей сессии.',
+        question: 'У команды есть к вам вопрос.', permission: 'Агент ждёт вашего ответа на своём экране.',
         limit: 'Кончился лимит. Сделанное сохранено.', 'not-submitted': 'Агент закончил, но не сдал результат.',
         criterion: 'Одна и та же проверка не пройдена три раза подряд.', rework: 'Задача возвращалась в разработку шесть раз за этот круг.',
         setup: 'Агент этого этапа не готов.', capture: 'Рабочую копию не удалось сохранить как есть.',
