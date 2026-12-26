@@ -232,6 +232,7 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
           {(proposal.reason === 'limit' || proposal.reason === 'interrupted') && proposal.attempt?.reason != null && (
             <p className="m-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{S.flow.team.vendorSaid(proposal.attempt.reason)}</p>
           )}
+          {proposal.reason === 'interrupted' && proposal.attempt?.deliveryUnknown === true && <p className="m-0 text-xs text-muted-foreground">{S.flow.team.deliveryUnknown}</p>}
           {proposal.reason === 'limit' && proposal.attempt?.resetUnknown === true && <p className="m-0 text-xs text-muted-foreground">{S.flow.team.resetUnknown}</p>}
           {asked !== undefined && (
             <div className="flex min-w-0 flex-col gap-1.5" data-flow-action="answer">

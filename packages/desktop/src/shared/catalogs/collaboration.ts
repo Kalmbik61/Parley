@@ -760,7 +760,7 @@ const en = {
       },
       answer: 'Your answer', approve: 'Approve', rework: 'Rework', reworkPlan: 'What should change in the plan?', approved: 'Plan approved', reworked: (note: string): string => `Plan sent back: ${note}`, hint: 'What should the developer do differently?', send: 'Send', continue: 'Continue', askAgain: 'Ask to hand it in',
       startOver: 'Start this stage over', allowRework: 'Allow six more', openSession: 'Open session', stopProcess: 'Stop the process',
-      resets: (time: string): string => `The limit resets: ${time}`, resetUnknown: 'The reset time is unknown.', vendorSaid: (text: string): string => `The provider said: ${text}`, savedReply: 'Saved answer, not a result yet:', reviewRemarks: 'Review remarks', unchanged: 'The developer keeps handing in the same code.',
+      resets: (time: string): string => `The limit resets: ${time}`, resetUnknown: 'The reset time is unknown.', deliveryUnknown: 'Parley cannot tell whether the last message reached the agent, so it did not send it again. Press Continue: the same session goes on and gets your answers.', vendorSaid: (text: string): string => `The provider said: ${text}`, savedReply: 'Saved answer, not a result yet:', reviewRemarks: 'Review remarks', unchanged: 'The developer keeps handing in the same code.',
       expected: (expected: string, actual: string): string => `Expected: ${expected.replace(/\.+$/, '')}. Got: ${actual.replace(/\.+$/, '')}.`, returnN: (n: number): string => `Return ${n}`, reworks: (count: number): string => `Returns in this round: ${count}`,
       contested: {
         branch: 'The branch changed', history: 'The history was rewritten', changed: 'Files changed while saving', index: 'The index cannot be read',
@@ -2022,7 +2022,7 @@ const ru = {
       },
       answer: 'Ваш ответ', approve: 'Утвердить', rework: 'Переделать', reworkPlan: 'Что изменить в плане?', approved: 'План утверждён', reworked: (note: string): string => `План вернули на переделку: ${note}`, hint: 'Что разработчику сделать по-другому?', send: 'Отправить', continue: 'Продолжить', askAgain: 'Попросить сдать',
       startOver: 'Начать этап заново', allowRework: 'Разрешить ещё шесть', openSession: 'Открыть сессию', stopProcess: 'Остановить процесс',
-      resets: (time: string): string => `Лимит обновится: ${time}`, resetUnknown: 'Когда лимит обновится, неизвестно.', vendorSaid: (text: string): string => `Ответ провайдера: ${text}`, savedReply: 'Сохранённый ответ, это ещё не результат:', reviewRemarks: 'Замечания ревью', unchanged: 'Разработчик раз за разом сдаёт один и тот же код.',
+      resets: (time: string): string => `Лимит обновится: ${time}`, resetUnknown: 'Когда лимит обновится, неизвестно.', deliveryUnknown: 'Parley не знает, дошло ли до агента последнее сообщение, поэтому не отправил его второй раз. Нажмите «Продолжить»: та же сессия пойдёт дальше и получит ваши ответы.', vendorSaid: (text: string): string => `Ответ провайдера: ${text}`, savedReply: 'Сохранённый ответ, это ещё не результат:', reviewRemarks: 'Замечания ревью', unchanged: 'Разработчик раз за разом сдаёт один и тот же код.',
       expected: (expected: string, actual: string): string => `Ожидали: ${expected.replace(/\.+$/, '')}. Получили: ${actual.replace(/\.+$/, '')}.`, returnN: (n: number): string => `Возврат ${n}`, reworks: (count: number): string => `Возвратов за круг: ${count}`,
       contested: {
         branch: 'Ветка изменилась', history: 'История переписана', changed: 'Файлы менялись во время сохранения', index: 'Индекс не читается',

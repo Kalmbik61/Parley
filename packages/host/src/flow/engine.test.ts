@@ -18,6 +18,7 @@ import type { HostContext } from '../context.js';
 import { createPtyManager, type PtyManager } from '../pty/pty-manager.js';
 import { createSessionsService, type SessionsService } from '../sessions/sessions-service.js';
 import type { WorksService } from '../works/works-service.js';
+import { DELIVERY_UNKNOWN } from './actions.js';
 import { createFlowEngine, type RunningFlowEngine } from './engine.js';
 import { createFlowLaunches } from './launch.js';
 import { copyProcesses } from './processes.js';
@@ -671,7 +672,7 @@ describe('части одновременно (7.9в)', () => {
     expect(files((await stageOf(runId, 'test')).baseSha!)).toBe('a.txt\na2.txt\nb2.txt\nbase.txt');
   });
 
-  it('обрыв сразу после сдвига головы, а потом Stop: слитая часть сделана, продолжение начинает с тестов', async () => {
+  it.each([['сдвинул Parley: слитая часть сделана, продолжение начинает с тестов', false], ['сдвинули помимо Parley слиянием с теми же родителями, но без её работы: часть делают снова', true]])('обрыв, а потом Stop, голову %s', async (_name, foreign) => {
     const runId = await parallel('a', 'b');
     const [a, b] = [await partOf(runId, 'a'), await partOf(runId, 'b')];
     await write(a, 'a2.txt', 'a\n');
@@ -679,20 +680,26 @@ describe('части одновременно (7.9в)', () => {
     await done(a);
     await until(() => attemptsOf(runId).find(({ id }) => id === a.id)!.state === 'finished');
     await submit(b);
-    Object.assign(crash, { at: 'moveFlowHead', when: 'after' });
+    Object.assign(crash, { at: 'moveFlowHead', when: foreign ? 'before' : 'after' });
     await turn(b);
     await until(() => crash.dead);
     await engine.stop();
     crash.dead = false;
+    if (foreign) {
+      const head = runOf(runId).headSha!;
+      git('update-ref', `refs/parley/flow/${runId}/head`, git('commit-tree', `${head}^{tree}`, '-p', head, '-p', `refs/parley/flow/${runId}/${b.id}/1`, '-m', 'ours'));
+    }
     await stopFlow(db(), command(), runId, 'backlog');
     await reboot();
     await until(() => runOf(runId).releasedAt !== null);
-    expect([attemptsOf(runId).map(({ part, state }) => [part, state]), files(runOf(runId).headSha!)]).toEqual([[['base', 'finished'], ['a', 'finished'], ['b', 'finished']], 'a.txt\na2.txt\nb2.txt\nbase.txt']);
+    expect([attemptsOf(runId).map(({ part, state }) => [part, state]), files(runOf(runId).headSha!)]).toEqual([[['base', 'finished'], ['a', 'finished'], ['b', foreign ? 'cancelled' : 'finished']], `a.txt\na2.txt\n${foreign ? '' : 'b2.txt\n'}base.txt`]);
     const { taskId } = runOf(runId);
     const { run } = await resumeFlow(db(), command(), { taskId, version: readTask(db(), projectId, taskId)!.version }, runId);
     engine.wake(project);
+    if (foreign) await done(await partOf(run.id, 'b'));
     await stageOf(run.id, 'test');
-    expect(attemptsOf(run.id).map(({ stage }) => stage)).toEqual(['test']);
+    expect(attemptsOf(run.id).map(({ stage }) => stage)).toEqual(foreign ? ['develop', 'test'] : ['test']);
+    expect(files(runOf(run.id).headSha!)).toBe('a.txt\na2.txt\nb2.txt\nbase.txt');
     expect(readFlowSteps(db(), projectId).filter(({ effect }) => effect.kind === 'capture')).toEqual([]);
   });
 
@@ -1204,7 +1211,7 @@ describe('конец хода', () => {
     expect(sent[1]).toContain('Navy');
   });
 
-  it('агент вышел, пока ответ печатали: отправка не удалась, но ответ получает поднятая сессия', async () => {
+  it('агент вышел, пока ответ печатали: дошёл ли он, неизвестно, поэтому продолжает человек', async () => {
     const runId = await start([plan('develop')]);
     const attempt = await stageOf(runId, 'develop');
     const { questionId } = await askFlow(db(), command(`${attempt.workId}/${attempt.sessionId}`), { taskId: attempt.taskId, attemptId: attempt.id, text: 'Which blue?' });
@@ -1217,11 +1224,11 @@ describe('конец хода', () => {
     };
     await answerFlow(db(), command(), attempt.taskId, questionId, 'Navy');
     engine.wake(project);
-    await until(() => launched.length === 3 && pty.get(refOf(attempt)) !== undefined, 10_000);
-    expect([runOf(runId).state, waitsOf(runId), last(runId).state]).toEqual(['working', [], 'running']);
+    await until(() => last(runId).state === 'interrupted', 10_000);
+    expect([runOf(runId).waitReason, last(runId).reason, launched.length]).toEqual(['interrupted', DELIVERY_UNKNOWN, 2]);
   });
 
-  it('агент вышел, не прочитав ответ: его получает поднятая сессия, а потом и каждое следующее поручение', async () => {
+  it('агент вышел, и начал ли он ход по ответу, не видно: сам Parley ответ не повторяет, даже если журнал дочитали поздно; его несёт «Continue» и каждое следующее поручение', async () => {
     const runId = await start([plan('develop'), plan('review')]);
     const attempt = await stageOf(runId, 'develop');
     const { questionId } = await askFlow(db(), command(`${attempt.workId}/${attempt.sessionId}`), { taskId: attempt.taskId, attemptId: attempt.id, text: 'Which blue?' });
@@ -1230,12 +1237,11 @@ describe('конец хода', () => {
     await turn(attempt);
     await until(() => sent.length === 1);
     process.kill(pty.get(refOf(attempt))!.pid, 'SIGKILL');
-    await until(() => launched.length === 3 && pty.get(refOf(attempt)) !== undefined, 10_000);
-    expect([runOf(runId).state, last(runId).state]).toEqual(['working', 'running']);
-    await until(() => !sessions.starting(refOf(attempt)));
-    // Вторая смерть — уже настоящая остановка, но ответ остаётся в силе.
-    process.kill(pty.get(refOf(attempt))!.pid, 'SIGKILL');
-    await until(() => last(runId).state === 'interrupted');
+    await until(() => last(runId).state === 'interrupted' || launched.length > 2, 10_000);
+    // Журнал дочитали: ход по ответу всё-таки был.
+    await turn(attempt);
+    await engine.settled(project);
+    expect([runOf(runId).waitReason, last(runId).reason, launched.length, sent.length]).toEqual(['interrupted', DELIVERY_UNKNOWN, 2, 1]);
     await continueFlow(db(), command(), { taskId: attempt.taskId, kind: 'continue', reason: 'interrupted', attemptId: attempt.id });
     const [step] = readFlowSteps(db(), projectId).filter(({ effect }) => effect.kind === 'continue');
     const session = (await readMap(project, attempt.workId!)).sessions.find(({ id }) => id === attempt.sessionId)!;

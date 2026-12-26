@@ -54,7 +54,7 @@ export interface TaskFlowProps {
   run: Pick<FlowRun, 'state' | 'waitReason' | 'waits' | 'stages' | 'headSha' | 'branch' | 'branchSha'> & Partial<Pick<FlowRun, 'releasedAt' | 'route'>>;
   criteriaVersion: number;
   /** Попытки текущего круга по времени. */
-  attempts: readonly (Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath'> & Partial<Pick<FlowAttempt, 'part' | 'reason'>>)[];
+  attempts: readonly (Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath'> & Partial<Pick<TaskFlowView['attempts'][number], 'part' | 'reason' | 'deliveryUnknown'>>)[];
   criteria: readonly Pick<FlowCriterion, 'id' | 'text' | 'removedAt'>[];
   /** По времени. */
   checks: readonly Pick<FlowCheck, 'criterionId' | 'verdict' | 'codeSha' | 'criteriaVersion' | 'expected' | 'actual'>[];
@@ -339,6 +339,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
   const said = (reason: FlowWaitReason, wait: FlowWait | undefined): ReactNode => {
     if (reason !== 'limit' && reason !== 'interrupted') return null;
     const stopped = wait !== undefined && 'attemptId' in wait ? attempts.find(item => item.id === wait.attemptId) : work.findLast(item => item.state === 'interrupted');
+    if (stopped?.deliveryUnknown === true) return <p className={note}>{F.deliveryUnknown}</p>;
     return stopped?.reason != null && <p className={note}>{F.vendorSaid(stopped.reason)}</p>;
   };
 

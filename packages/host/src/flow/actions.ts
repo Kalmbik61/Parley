@@ -9,6 +9,8 @@ export const RESET_UNKNOWN = 'The reset time is unknown.';
 /** Причины остановки, названные самим Parley: панель не выдаёт их за ответ провайдера. */
 export const PROCESS_STOPPED = 'the process has stopped';
 export const STOPPED_BY_PERSON = 'stopped by the person';
+/** Сообщение напечатали, а начал ли агент ход по нему, неизвестно. Второй раз Parley его сам не отправляет. */
+export const DELIVERY_UNKNOWN = 'the process has stopped and the last message may not have reached the agent';
 
 export interface FlowCandidate { id: string; name: string; provider: string; model: string | null; permissionMode: FlowPermissionMode }
 
