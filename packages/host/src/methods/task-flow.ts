@@ -2,9 +2,9 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import {
-  FlowCommandError, TASK_HUMAN, TaskStoreError, acceptFlow, answerFlow, changeFlowCriteria, continueFlow, dismissFlowProposal, editFlowProposal, flowRemarks, isTaskCommandDone,
+  FlowCommandError, TASK_HUMAN, TaskStoreError, acceptFlow, answerFlow, canResumeFlow, changeFlowCriteria, changeFlowStages, continueFlow, dismissFlowProposal, editFlowProposal, flowHold, flowRemarks, flowRoundAttempts, isTaskCommandDone,
   loadProviders, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowKeptCopies, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readLastRun,
-  readTask, readTransaction, reportsHelpers, requestFlow, returnFlow, startFlow, stopFlow, workDb,
+  readTask, readTransaction, reportsHelpers, requestFlow, resumeFlow, returnFlow, startFlow, stopFlow, workDb,
 } from '@parley/core';
 import type { FlowAttempt, FlowAttemptState, Task, TaskCommand, TaskProject } from '@parley/core';
 import type { TaskFlowAgentView, TaskFlowAttemptView, TaskFlowErrorCode, TaskFlowMethodName, TaskFlowMethodParams, TaskFlowMethodResults, TaskFlowView } from '@parley/protocol';
@@ -20,7 +20,7 @@ import { guardTaskHandlers, storedProject, taskHostError } from './tasks.js';
 export type TaskFlowHandlers = {
   [M in TaskFlowMethodName]: (params: TaskFlowMethodParams<M>, request?: RequestInfo) => Promise<TaskFlowMethodResults[M]>
 };
-type Action = Extract<TaskFlowMethodName, `tasks.flow.${'request' | 'edit' | 'dismiss' | 'start' | 'answer' | 'continue' | 'criteria' | 'stopProcess' | 'stop' | 'accept' | 'return'}`>;
+type Action = Extract<TaskFlowMethodName, `tasks.flow.${'request' | 'edit' | 'dismiss' | 'start' | 'answer' | 'continue' | 'criteria' | 'change' | 'resume' | 'stopProcess' | 'stop' | 'accept' | 'return'}`>;
 
 const conflict = (): TaskStoreError => new TaskStoreError('task-conflict');
 const refusal = (code: TaskFlowErrorCode, text: HostText | string, data: Record<string, unknown> = {}): HostError => new HostError('conflict', text, { code, ...data });
@@ -35,8 +35,8 @@ function explained(error: unknown): unknown {
 /** Процесс есть или мог остаться: его и просят остановить. */
 const STOPPABLE: readonly FlowAttemptState[] = ['running', 'submitted', 'unknown'];
 
-const attemptView = ({ id, stage, state, agent, model, copyPath, workId, sessionId }: FlowAttempt): TaskFlowAttemptView =>
-  ({ id, stage, state, agent, model, copyPath, workId, sessionId });
+const attemptView = ({ id, stage, part, state, agent, model, copyPath, workId, sessionId }: FlowAttempt): TaskFlowAttemptView =>
+  ({ id, stage, part, state, agent, model, copyPath, workId, sessionId });
 
 async function agentViews(candidates: readonly FlowCandidate[], attempts: readonly FlowAttempt[]): Promise<TaskFlowAgentView[]> {
   const registry = await loadProviders();
@@ -76,7 +76,7 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
       const run = last && readFlowRun(db(), last.id);
       const proposal = readFlowProposal(db(), taskId);
       const all = readFlowAttempts(db(), taskId);
-      const round = all.filter((attempt) => run !== null && attempt.runId === run.id && attempt.round === run.round);
+      const round = run === null ? [] : flowRoundAttempts(db(), run);
       const parse = all.find(({ id }) => id === proposal?.attemptId);
       const developed = round.findLast(({ stage, state }) => stage === 'develop' && state === 'finished');
       return {
@@ -86,8 +86,8 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
           attempt: parse ? attemptView(parse) : null,
         },
         run: run && {
-          id: run.id, round: run.round, state: run.state, waitReason: run.waitReason, waits: run.waits, stages: run.stages, headSha: run.headSha,
-          branch: run.branch, branchSha: run.branchSha, releasedAt: run.releasedAt,
+          id: run.id, round: run.round, state: run.state, waitReason: run.waitReason, waits: run.waits, stages: run.stages, parts: run.parts, headSha: run.headSha,
+          branch: run.branch, branchSha: run.branchSha, releasedAt: run.releasedAt, held: flowHold(db(), run), canResume: canResumeFlow(db(), run),
         },
         round: round.map(attemptView),
         criteria: readFlowCriteria(db(), taskId).map(({ id, text, author, removedAt }) => ({ id, text, author, removedAt })),
@@ -180,6 +180,23 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
     'tasks.flow.continue': act<'tasks.flow.continue'>(({ commandId, taskId, kind, reason, attemptId, note }, { by }) =>
       continueFlow(db(), by(commandId), { taskId, kind, reason, attemptId, note })),
     'tasks.flow.criteria': act<'tasks.flow.criteria'>(({ commandId, taskId, version, criteria }, { by }) => changeFlowCriteria(db(), by(commandId), { taskId, version }, criteria)),
+    'tasks.flow.change': act<'tasks.flow.change'>(async ({ commandId, taskId, runId, attemptId, stages }, { flow, by, path: projectPath }) => {
+      const command = by(commandId);
+      // Проверяем только новых: чужая неготовность — причина самого этапа.
+      const chosen = stages.flatMap(({ stage, agent }) => (agent === null ? [] : [{ stage, agent, spares: [], why: '', namedByHuman: true }]));
+      const found = isTaskCommandDone(db(), command) || chosen.length === 0 ? [] : (await flow.startCheck(projectPath, chosen)).problems.filter(({ stage }) => stage !== null);
+      if (found[0]) throw refusal('flow-not-ready', found[0].text, { problems: found.map(({ stage }) => ({ stage })) });
+      await changeFlowStages(db(), command, { taskId, runId, attemptId }, stages);
+    }),
+    'tasks.flow.resume': act<'tasks.flow.resume'>(async ({ commandId, taskId, version, runId }, { flow, by, path: projectPath }) => {
+      const command = by(commandId);
+      if (isTaskCommandDone(db(), command)) return;
+      if (readFlowRun(db(), runId)?.taskId !== taskId) throw conflict();
+      // Неготового агента назовёт сам этап, а сменить его можно и там.
+      const problem = (await flow.startCheck(projectPath, [])).problems[0];
+      if (problem) throw refusal('flow-not-ready', problem.text, { problems: [{ stage: null }] });
+      await resumeFlow(db(), command, { taskId, version }, runId, await flow.unfinishedWork(projectPath, runId) ?? undefined);
+    }),
     'tasks.flow.stopProcess': act<'tasks.flow.stopProcess'>(async ({ projectId, taskId, attemptId }, { flow, path: projectPath }) => {
       if (!STOPPABLE.includes(attemptOf(projectId, taskId, attemptId).state)) throw conflict();
       await flow.stopProcess(projectPath, attemptId);

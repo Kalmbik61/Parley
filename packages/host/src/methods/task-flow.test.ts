@@ -38,6 +38,7 @@ const cardChanged = vi.fn();
 const engine = {
   wake: vi.fn<FlowEngine['wake']>(), planParse: vi.fn<FlowEngine['planParse']>(), startCheck: vi.fn<FlowEngine['startCheck']>(),
   candidates: vi.fn<FlowEngine['candidates']>(), stopProcess: vi.fn<FlowEngine['stopProcess']>(), removeCopy: vi.fn<FlowEngine['removeCopy']>(), branchHead: vi.fn<FlowEngine['branchHead']>(),
+  unfinishedWork: vi.fn<FlowEngine['unfinishedWork']>(),
 };
 const handlers = createTaskFlowHandlers({ engine, dispatcher: { cardChanged } });
 
@@ -242,8 +243,8 @@ describe('остановки', () => {
     const test = await stage(runId, 'test');
     const view = await open.call('tasks.flow.get', { projectId, taskId });
     expect(view.attempts).toEqual([
-      { id: develop, stage: 'develop', state: 'finished', agent: 'parley:dev', model: 'm-1', copyPath: `/copies/${develop}`, workId: 'w-9', sessionId: develop },
-      { id: test, stage: 'test', state: 'running', agent: 'parley:dev', model: 'm-1', copyPath: `/copies/${test}`, workId: 'w-9', sessionId: test },
+      { id: develop, stage: 'develop', part: '', state: 'finished', agent: 'parley:dev', model: 'm-1', copyPath: `/copies/${develop}`, workId: 'w-9', sessionId: develop },
+      { id: test, stage: 'test', part: '', state: 'running', agent: 'parley:dev', model: 'm-1', copyPath: `/copies/${test}`, workId: 'w-9', sessionId: test },
     ]);
     expect(view.result).toBe(`Done ${develop}`);
     // Агент разбора из списка пропал, но свою работу сделал.
@@ -313,6 +314,35 @@ describe('остановки', () => {
     await finishFlowStop(workDb(), system(), runId);
     expect((await call('tasks.flow.get', { projectId, taskId })).run?.releasedAt).toEqual(expect.any(String));
     expect(card(taskId).column).toBe('backlog');
+  });
+
+  it('состав меняют, пока этап не начат; неготовый агент — отказ. Остановленный запуск продолжают с несданной работы', async () => {
+    const open = await window();
+    const { call, send } = open;
+    const { taskId, runId } = await started(open);
+    const develop = await stage(runId, 'develop');
+    expect((await call('tasks.flow.get', { projectId, taskId })).run).toMatchObject({ held: { attemptId: develop, stages: ['develop'], droppable: false }, canResume: false, parts: [] });
+    const change = (stage: FlowStage, agent: string | null, was: string | null = 'parley:dev') => ({ ...command(taskId), runId, attemptId: null, stages: [{ stage, was, agent }] });
+    engine.startCheck.mockResolvedValueOnce({ headSha: HEAD, uncommitted: 0, problems: [{ stage: null, text: 'No commit' }, { stage: 'review', text: 'Sign in first' }] });
+    expect((await send('tasks.flow.change', change('review', 'parley:ann'))).error).toMatchObject({ message: 'Sign in first', data: { code: 'flow-not-ready', problems: [{ stage: 'review' }] } });
+    const input = change('review', 'parley:ann');
+    expect((await call('tasks.flow.change', input)).run?.stages.at(-1)).toMatchObject({ stage: 'review', agent: 'parley:ann', namedByHuman: true });
+    expect((await call('tasks.flow.change', input)).run?.stages).toHaveLength(3);
+    expect((await call('tasks.flow.change', change('test', null))).run?.stages.map((one) => one.stage)).toEqual(['develop', 'review']);
+    for (const stale of [change('develop', 'parley:ann'), change('test', null)]) expect((await send('tasks.flow.change', stale)).error).toMatchObject(code('task-conflict'));
+
+    await call('tasks.flow.stop', { ...command(taskId), runId, to: 'backlog' });
+    await finishFlowStop(workDb(), system(), runId);
+    expect((await call('tasks.flow.get', { projectId, taskId })).run).toMatchObject({ held: null, canResume: true });
+    const resume = { ...command(taskId), version: card(taskId).version, runId };
+    engine.startCheck.mockResolvedValueOnce({ headSha: '', uncommitted: 0, problems: [{ stage: null, text: 'No commit' }] });
+    expect((await send('tasks.flow.resume', resume)).error).toMatchObject({ message: 'No commit', data: { code: 'flow-not-ready' } });
+    engine.unfinishedWork.mockResolvedValueOnce(MOVED);
+    const { run, attempts } = await call('tasks.flow.resume', resume);
+    expect(run).toMatchObject({ headSha: MOVED, state: 'working', canResume: false });
+    expect(attempts).toMatchObject([{ id: develop, state: 'cancelled', part: '' }]);
+    expect((await call('tasks.flow.resume', resume)).run?.id).toBe(run!.id);
+    expect((await send('tasks.flow.resume', { ...resume, commandId: 'again', version: card(taskId).version })).error).toMatchObject(code('task-conflict'));
   });
 
   it('оставленная копия видна с причиной и файлами; убирает её только подтверждение человека и только у своей задачи', async () => {
@@ -431,6 +461,7 @@ describe('доступ', () => {
       'tasks.flow.request': { ...at, version: 1 }, 'tasks.flow.edit': { ...at, version: 1, content: content() }, 'tasks.flow.dismiss': { ...at, version: 1 },
       'tasks.flow.start': { ...at, version: 1, proposalVersion: 1 }, 'tasks.flow.answer': { ...at, questionId: 'q', answer: 'A' },
       'tasks.flow.continue': { ...at, kind: 'continue', reason: 'limit', attemptId: 'a' }, 'tasks.flow.criteria': { ...at, version: 1, criteria: [{ text: 'x' }] },
+      'tasks.flow.change': { ...at, runId: 'r', attemptId: null, stages: [{ stage: 'test', was: 'a', agent: null }] }, 'tasks.flow.resume': { ...at, version: 1, runId: 'r' },
       'tasks.flow.stopProcess': { projectId, taskId, attemptId: 'a' }, 'tasks.flow.removeCopy': { projectId, taskId, attemptId: 'a' }, 'tasks.flow.stop': { ...at, runId: 'r', to: 'done' },
       'tasks.flow.accept': { ...at, ...seen }, 'tasks.flow.return': { ...at, ...seen, version: 1, column: 'review', remark: 'x' },
     };

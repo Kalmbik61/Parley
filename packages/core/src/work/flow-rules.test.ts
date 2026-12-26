@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
-  FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowProposalTransition, flowRunTransition, flowStuck,
+  FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowPartOrder, flowProposalTransition, flowRunTransition, flowStuck,
   nextFlowStep, type FlowAttemptEvent, type FlowFailEvent, type FlowOutcome, type FlowProposalEvent, type FlowRunEvent,
   type FlowRunStatus, type FlowStepInput,
 } from './flow-rules.js';
@@ -179,6 +179,26 @@ describe('следующий этап', () => {
   it('ревью без решения или с вердиктами поверх тестов — ошибка, а не повтор и не публикация', () => {
     expect(() => step([developed, passed, outcome('review')])).toThrow('must hand in a decision');
     expect(() => step([developed, passed, { ...approved, verdicts: verdicts('pass', 'fail') }])).toThrow('verdicts only when there is no test stage');
+  });
+
+  it('тесты добавили после ревью: проверяют они, затем новое ревью', () => {
+    const judged = { ...approved, verdicts: verdicts('pass', 'not-checked') };
+    expect(step([developed, judged])).toEqual(stage('test'));
+    expect(step([developed, judged, passed])).toEqual(stage('review'));
+    expect(step([developed, judged, passed, approved])).toEqual({ kind: 'publish', checked: true });
+  });
+
+  it('части разрабатывают по порядку, проверяют все вместе; возвратами они не считаются', () => {
+    const parts = [{ id: 'c', after: ['a', 'b'] }, { id: 'a', after: [] }, { id: 'b', after: ['a'] }];
+    expect(flowPartOrder(parts)?.map(({ id }) => id)).toEqual(['a', 'b', 'c']);
+    expect(flowPartOrder([...parts, { id: 'd', after: ['e'] }])).toBeNull();
+    expect(flowPartOrder([{ id: 'a', after: ['b'] }, { id: 'b', after: ['a'] }])).toBeNull();
+    expect(step([], { parts: ['a', 'b'] })).toEqual({ ...stage('develop'), part: 'a' });
+    expect(step([developed], { parts: ['b'] })).toEqual({ ...stage('develop'), part: 'b' });
+    const failed = outcome('test', { verdicts: verdicts('pass', 'fail') });
+    const rounds = [...Array.from({ length: 7 }, () => developed), ...Array.from({ length: 6 }, () => [failed, developed]).flat(), failed];
+    expect(step(rounds.slice(0, -2), { parts: [] })).toEqual(stage('develop'));
+    expect(step(rounds, { parts: [] })).toEqual({ kind: 'rework-limit', reworks: 6 });
   });
 
   it('без тестов критерии проверяет ревьюер; без ревью хватает тестов; без обоих — «not checked»', () => {
