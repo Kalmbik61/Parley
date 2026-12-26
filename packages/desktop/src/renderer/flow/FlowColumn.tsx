@@ -11,6 +11,7 @@ import { ColumnRuleMenu, ColumnRuleStrips, type RuleControl } from '../board/Boa
 import type { FlowTask } from './task-model.js';
 import { useKeptFocus } from './use-kept-focus.js';
 import type { FlowColumnDrop } from './FlowDrag.js';
+import { laidOut } from './laid-out.js';
 
 interface FlowColumnProps {
   title: string;
@@ -43,6 +44,7 @@ export function FlowColumn({ title, empty, tasks, renderCard, rules = [], top, o
     count: tasks.length,
     getScrollElement: () => scroller,
     estimateSize: () => ESTIMATE_PX,
+    measureElement: laidOut(ESTIMATE_PX),
     getItemKey: index => tasks[index]?.id ?? index,
     initialRect: INITIAL_RECT,
     gap: GAP_PX,
