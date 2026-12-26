@@ -603,6 +603,30 @@ describe('неудачи и условия', () => {
     expect(names([first, second], true)).toEqual(['Works offline']);
   });
 
+  it('«не проверено» прежний провал не отменяет', async () => {
+    const { taskId, runId } = await started();
+    await develop(runId, 'sha-1');
+    const first = await test(runId, 'fail', 'fail');
+    const [works, fast] = criteria(taskId);
+    await changeFlowCriteria(db, command(), change(taskId), [{ id: works!.id, text: 'Works offline' }, { id: fast!.id, text: fast!.text }]);
+    const second = await test(runId, 'fail', 'not-checked');
+    expect(flowRemarks(db, taskId, [first, second], true)).toEqual(['Is fast: expected x, got y', 'Works offline: expected x, got y']);
+  });
+
+  it('замечания рецензента: до смены условий — с пометкой, после новой рецензии — только её', async () => {
+    const { taskId, runId } = await started();
+    await develop(runId, 'sha-1');
+    await test(runId);
+    const first = await review(runId, 'changes');
+    expect(flowRemarks(db, taskId, [first], true)).toEqual(['Rename']);
+    const [works, fast] = criteria(taskId);
+    await changeFlowCriteria(db, command(), change(taskId), [{ id: works!.id, text: 'Works offline' }, { id: fast!.id, text: fast!.text }]);
+    expect(flowRemarks(db, taskId, [first], true)).toEqual(['(said before the criteria changed) Rename']);
+    await test(runId);
+    const second = await review(runId, 'changes');
+    expect([flowRemarks(db, taskId, [first, second], true), flowRemarks(db, taskId, [first, second])]).toEqual([['Rename'], ['Rename', 'Rename']]);
+  });
+
   it('правка условий в Review возвращает карточку в работу к проверкам; тот же список ничего не меняет', async () => {
     const { taskId, runId } = await published();
     const before = dump();

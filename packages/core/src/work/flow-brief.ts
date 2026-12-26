@@ -52,11 +52,14 @@ const HAND_IN: Record<FlowAttemptStage, string> = {
 "changes" needs at least one note; write each as what you expected and what you got.`,
 };
 
+/** Составную команду вендор не может разобрать заранее и спрашивает человека; простую чаще пропускает сам. */
+const PLAIN_COMMANDS = 'Run one simple command at a time, without loops, shell variables or here-documents: the person has to approve anything more complex by hand. This is about the form of the commands, not about checking less.';
+
 const WHERE: Record<FlowAttemptStage, (folder: string) => string> = {
   parse: (folder) => `Read the project in ${folder}. Nothing you write there is kept.`,
   develop: (folder) => `Work only in ${folder}. It is a separate copy of the project for this task. Add new commits on top: do not amend, rebase or reset the ones that were there. Do not use git stash: stashed work is not part of the result. Files ignored by git are not part of it either: before you submit, look at \`git status --ignored\` and add the ones the task needs with \`git add -f\`. Nothing inside .omc, .omx or .parley becomes part of the result. Do not push, merge or publish.`,
-  test: (folder) => `Check the code in ${folder}. It is a throwaway copy: do not fix the code, nothing you write there becomes part of the result.`,
-  review: (folder) => `Review the code in ${folder}. It is a throwaway copy: do not fix the code, nothing you write there becomes part of the result.`,
+  test: (folder) => `Check the code in ${folder}. It is a throwaway copy: do not fix the code, nothing you write there becomes part of the result. ${PLAIN_COMMANDS}`,
+  review: (folder) => `Review the code in ${folder}. It is a throwaway copy: do not fix the code, nothing you write there becomes part of the result. ${PLAIN_COMMANDS}`,
 };
 
 export interface FlowBriefInput {

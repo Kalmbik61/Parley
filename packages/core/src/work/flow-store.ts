@@ -473,11 +473,12 @@ export function readFlowKeptCopies(db: DatabaseSync, projectId: string, taskId: 
 
 /**
  * Чем сданные проверки и рецензии недовольны: сначала непройденные условия, затем замечания. `current` — только то, что ещё
- * исправлять: условие с тех пор не менялось и не снято, а последняя из этих проверок его не засчитала.
+ * исправлять: условие с тех пор не менялось и не снято, и последний вердикт по нему — провал («не проверено» его не отменяет);
+ * замечания — последней рецензии, а данные до смены условий помечены.
  */
 export function flowRemarks(db: DatabaseSync, taskId: string, attemptIds: readonly string[], current = false): string[] {
   const criteria = new Map(readFlowCriteria(db, taskId).map((one) => [one.id, one]));
-  const checks = readFlowChecks(db, taskId).filter((check) => attemptIds.includes(check.attemptId));
+  const checks = readFlowChecks(db, taskId).filter((check) => attemptIds.includes(check.attemptId) && check.verdict !== 'not-checked');
   const stands = (check: FlowCheck): boolean => {
     const criterion = criteria.get(check.criterionId);
     return criterion?.removedAt === null && check.criteriaVersion >= criterion.sinceVersion
@@ -485,9 +486,12 @@ export function flowRemarks(db: DatabaseSync, taskId: string, attemptIds: readon
   };
   const failed = checks.filter((check) => check.verdict === 'fail' && (!current || stands(check)))
     .map((check) => `${criteria.get(check.criterionId)?.text ?? check.criterionId}: expected ${check.expected}, got ${check.actual}`);
-  const notes = attemptIds.flatMap((id) => {
+  const reviews = readFlowAttempts(db, taskId).filter(({ id, stage }) => stage === 'review' && attemptIds.includes(id));
+  const version = Number(sql(db, 'SELECT criteria_version FROM tasks WHERE id = ?').get(taskId)?.['criteria_version']);
+  const notes = (current ? reviews.slice(-1) : reviews).flatMap(({ id, criteriaVersion }) => {
     const output = readFlowResult(db, id)?.output as FlowReviewOutput | null | undefined;
-    return output?.verdict === 'changes' ? output.notes : [];
+    if (output?.verdict !== 'changes') return [];
+    return current && criteriaVersion < version ? output.notes.map((note) => `(said before the criteria changed) ${note}`) : output.notes;
   });
   return [...failed, ...notes];
 }

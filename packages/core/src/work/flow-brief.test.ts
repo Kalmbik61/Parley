@@ -20,9 +20,10 @@ describe('задание этапа', () => {
     expect(FLOW_ROLE_DRAFTS[stage]).not.toBe('');
   });
 
-  it('проверяющему сказано не править код и писать «ожидали / получили»', () => {
+  it('проверяющему сказано не править код, запускать простые команды и писать «ожидали / получили»', () => {
     for (const stage of ['test', 'review'] as const) {
       expect(buildFlowBrief({ ...input, stage })).toContain('do not fix the code');
+      expect(buildFlowBrief({ ...input, stage })).toContain('one simple command at a time');
       expect(FLOW_ROLE_DRAFTS[stage]).toContain('what you expected and what you got');
     }
     expect(buildFlowBrief({ ...input, stage: 'review' })).not.toContain('one entry in `checks`');
