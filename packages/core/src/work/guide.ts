@@ -297,7 +297,10 @@ The human keeps a project's tasks (b-NNN) in the Flow tab: Backlog, In progress,
 They are stored either in the project's files (\`.parley/backlog.md\`) or in Parley's database.
 Only the human moves a project between the two, in the project menu of the Flow tab: "Move tasks
 into Parley" and "Move tasks back to files". Parley checks first, stops nothing by itself and
-lists what holds the move, a running session included. After a move into Parley the file stays in
+lists what holds the move, a running session included. One exception: a project with no tasks and
+no suggestions moves into Parley by itself when its Flow tab opens, unless it was moved back to
+files before. While tasks are in files, "New task" says that a team needs them in Parley and
+offers the move. After a move into Parley the file stays in
 the project but Parley no longer updates it: do not read it as the current list and do not edit
 it. A move back writes the files again.
 
@@ -312,6 +315,10 @@ A team first shows how it understood the task: criteria and who builds, tests an
 Nothing runs until the human presses Start. It works in a separate copy on its own branch and
 publishes nothing. Its questions, its stops and the result show in the task panel and in
 "Waiting for you" on the Overview; only the human answers, continues, accepts or returns.
+
+Ignored files and files under \`.omc\`, \`.omx\` or \`.parley\` do not reach a team's result.
+When a work copy holds files that are not in the result, Parley keeps the copy: the task panel
+lists them and the human removes it with "Remove the copy…". Do not delete a copy yourself.
 
 Also in Flow: Overview (project numbers, what waits for the human, tokens by agent), Goals,
 Cycles (one runs at a time) and Flow settings (after how many days a task counts as stuck).
