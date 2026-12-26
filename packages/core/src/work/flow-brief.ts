@@ -64,7 +64,7 @@ const HAND_IN: Record<FlowAttemptStage, string> = {
   discuss: 'Put all you have to say in `summary`: only that text reaches the others and the person. Do not send `checks` or `output`.',
   findings: `Send your findings in \`output\`:
 {"answer": string, "options": [{"title": string, "text": string}], "disagreements": string[], "unknown": string[]}
-\`answer\` is the answer in two or three sentences. \`options\` are the ways to go on, the one you advise first, each with what speaks for and against it; [] if there is nothing to choose. The person may ask a team to carry out one of them, so each must make sense on its own.
+\`answer\` is the answer in two or three sentences. \`options\` are the ways to go on, the one you advise first (the window marks it, so leave that out of the title), each with what speaks for and against it; [] if there is nothing to choose. The person may ask a team to carry out one of them, so each must make sense on its own.
 \`disagreements\` say on what you and the others still differ and who thinks what; [] only if you all agree. \`unknown\` is what nobody could find out, or [].
 In \`summary\` say in one sentence how you came to this. Do not send \`checks\`.`,
   plan: 'Put the whole plan in `summary`: the developer reads it. Do not send `checks` or `output`.',
