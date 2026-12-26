@@ -24,7 +24,8 @@ import { ModelField } from './ModelField.js';
 import { OneTurnNote } from './OneTurnNote.js';
 import { useParleyAgentsStore } from './agents-store.js';
 import { okProviders, providerForMode } from './provider-for-mode.js';
-import { FullAccessConsent, needsFullAccess, ProposalSchedule } from './ProposalStrip.js';
+import { FullAccessConsent } from './FullAccessConsent.js';
+import { needsFullAccess, ProposalSchedule } from './ProposalStrip.js';
 
 export interface AgentFormProps {
   bridge: ParleyBridge;

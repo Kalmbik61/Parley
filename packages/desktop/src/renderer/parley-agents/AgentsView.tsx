@@ -13,6 +13,7 @@ import { AgentForm } from './AgentForm.js';
 import type { AgentInitialDraft } from './agent-draft.js';
 import { AgentGallery } from './AgentGallery.js';
 import { subscribeRunSessionChanges, useParleyAgentsStore } from './agents-store.js';
+import { ChangeList } from './ChangeList.js';
 import { ProposalStrip } from './ProposalStrip.js';
 import { RunDetails } from './RunDetails.js';
 import { RunNowForm } from './RunNowForm.js';
@@ -40,7 +41,9 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   const budget = useParleyAgentsStore(s => s.budget);
   const schedulesFailed = useParleyAgentsStore(s => s.schedulesFailed);
   const proposals = useParleyAgentsStore(s => s.proposals);
+  const changes = useParleyAgentsStore(s => s.changes);
   const load = useParleyAgentsStore(s => s.load);
+  const loadChanges = useParleyAgentsStore(s => s.loadChanges);
   const loadProposals = useParleyAgentsStore(s => s.loadProposals);
   const loadRuns = useParleyAgentsStore(s => s.loadRuns);
   const loadSchedules = useParleyAgentsStore(s => s.loadSchedules);
@@ -52,6 +55,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   const stepsAvailable = methods.has('agents.runSteps');
   const showProposals = methods.has('agents.proposals');
   const showSchedules = methods.has('agents.schedules');
+  const showChanges = methods.has('agents.changes');
   const gallerySchedules = !showSchedules ? [] : budget === null || schedulesFailed ? null : schedules;
   const canRunSchedule = showSchedules && methods.has('agents.runScheduleNow');
   const scheduleCan = { save: methods.has('agents.saveSchedule'), set: methods.has('agents.setSchedule'), remove: methods.has('agents.deleteSchedule'), run: canRunSchedule, cancel: methods.has('agents.cancelRun'), history: methods.has('agents.scheduleHistory') };
@@ -81,9 +85,10 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
     if (!listOnScreen || !showActivity || section !== 'runs') return;
     return subscribeRunSessionChanges(bridge, () => setActivityRefresh(value => value + 1));
   }, [bridge, listOnScreen, section, showActivity]);
-  const refresh = (): void => { void load(bridge); if (showProposals) void loadProposals(bridge); if (!showActivity && showRuns) void loadRuns(bridge); if (showSchedules) void loadSchedules(bridge); };
+  const refresh = (): void => { void load(bridge); if (showProposals) void loadProposals(bridge); if (!showActivity && showRuns) void loadRuns(bridge); if (showSchedules) void loadSchedules(bridge); if (showChanges) void loadChanges(bridge); };
   // Открытая вкладка перечитывает предложения: событие могли пропустить.
   useEffect(() => { if (showProposals) void loadProposals(bridge); }, [bridge, showProposals]);
+  useEffect(() => { if (showChanges) void loadChanges(bridge); }, [bridge, showChanges]);
   useEffect(() => {
     if (!listOnScreen) return;
     window.addEventListener('focus', refresh);
@@ -111,7 +116,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
   if (runNow !== null) return <RunNowForm bridge={bridge} stem={runNow} onClose={() => setRunNow(null)} />;
   if (openRun !== null) return <RunDetails bridge={bridge} runId={openRun} stepsAvailable={stepsAvailable} onClose={() => setOpenRun(null)} />;
   const reason = (code: string): string => S.parleyAgents.reasons[code] ?? S.parleyAgents.unknownReason;
-  const empty = status === 'ready' && agents.length === 0 && invalid.length === 0 && proposals.length === 0;
+  const empty = status === 'ready' && agents.length === 0 && invalid.length === 0 && proposals.length === 0 && changes.length === 0;
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 p-(--space-3)">
@@ -152,7 +157,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
                 <p className="text-muted-foreground">{S.parleyAgents.emptyHint}</p>
               </div>
             )}
-            <ProposalStrip bridge={bridge} proposals={proposals} onEdit={setProposalForm} />
+            <ProposalStrip bridge={bridge} proposals={proposals} changes={changes} onEdit={setProposalForm} />
             {gallerySchedules === null && agents.length > 0 && (schedulesFailed
               ? <p role="alert" className="text-sm text-destructive">{S.parleyAgents.schedules.readFailed}</p>
               : <p role="status" className="text-sm text-muted-foreground">{S.parleyAgents.schedules.loading}</p>)}
@@ -170,6 +175,7 @@ export function AgentsView({ bridge }: AgentsViewProps): JSX.Element {
               onEdit={(stem) => setForm({ stem })}
               onDuplicate={(initial) => setForm({ stem: null, initial })}
             />
+            <ChangeList bridge={bridge} changes={changes} />
             {invalid.length > 0 && (
               <section aria-label={S.parleyAgents.invalidTitle} className={BLOCK}>
                 <h3 className={BLOCK_HEADING}>{S.parleyAgents.invalidTitle}</h3>

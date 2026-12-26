@@ -4,14 +4,15 @@
  * эту же карточку.
  */
 import { useRef, useState } from 'react';
-import type { AgentProposalView } from '@parley/protocol';
+import type { AgentChangeView, AgentProposalView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { useWorksStore } from '../store/works.js';
 import { Button } from '../ui/button.js';
-import { Checkbox } from '../ui/checkbox.js';
 import { Textarea } from '../ui/textarea.js';
 import { BLOCK, BLOCK_HEADING } from './block-style.js';
+import { ProposedChanges } from './ChangeList.js';
+import { FullAccessConsent } from './FullAccessConsent.js';
 import { AgentProviderWords } from './AgentProvider.js';
 import { AgentAvatar } from './AgentAvatar.js';
 import { useParleyAgentsStore } from './agents-store.js';
@@ -36,15 +37,6 @@ export function ProposalSchedule({ proposal }: { proposal: AgentProposalView }):
     <span className="min-w-0 break-words" data-proposal-schedule title={planned.task}>
       {[work ?? planned.workId, rhythm, P.firstRun(localScheduleDate(first))].join(' · ')}
     </span>
-  );
-}
-
-export function FullAccessConsent({ checked, disabled, onChange }: { checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }): JSX.Element {
-  return (
-    <label className="flex items-start gap-2 text-xs">
-      <Checkbox checked={checked} disabled={disabled} onCheckedChange={value => onChange(value === true)} />
-      <span className="min-w-0 break-words">{S.parleyAgents.schedules.form.permissions.session}</span>
-    </label>
   );
 }
 
@@ -148,14 +140,17 @@ function ProposalCard({ bridge, proposal, onEdit }: { bridge: ParleyBridge; prop
   );
 }
 
-export function ProposalStrip({ bridge, proposals, onEdit }: ProposalStripProps): JSX.Element | null {
-  if (proposals.length === 0) return null;
+export function ProposalStrip({ bridge, proposals, changes = [], onEdit }: ProposalStripProps): JSX.Element | null {
+  const waiting = changes.filter(change => change.state === 'proposed');
+  const count = proposals.length + waiting.length;
+  if (count === 0) return null;
   const title = S.parleyAgents.proposals.title;
   return (
     <section aria-label={title} className={BLOCK}>
-      <h3 className={BLOCK_HEADING}>{title} <span className="text-muted-foreground">{proposals.length}</span></h3>
+      <h3 className={BLOCK_HEADING}>{title} <span className="text-muted-foreground">{count}</span></h3>
       <ul className="flex min-w-0 max-w-3xl flex-col gap-2">
         {proposals.map(proposal => <ProposalCard key={proposal.id} bridge={bridge} proposal={proposal} onEdit={onEdit} />)}
+        <ProposedChanges bridge={bridge} changes={waiting} />
       </ul>
     </section>
   );
@@ -164,6 +159,8 @@ export function ProposalStrip({ bridge, proposals, onEdit }: ProposalStripProps)
 export interface ProposalStripProps {
   bridge: ParleyBridge;
   proposals: AgentProposalView[];
+  /** Изменения агентов; карточками здесь стоят только ждущие решения. */
+  changes?: AgentChangeView[] | undefined;
   /** Edit открывает форму агента с полями предложения. */
   onEdit: (proposal: AgentProposalView) => void;
 }

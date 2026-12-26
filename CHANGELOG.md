@@ -8,6 +8,7 @@ All notable changes to Parley are documented in this file.
 
 ### Added
 
+- **Agents set up agents, schedules and vendors when you ask.** An agent can create, change or delete them, or run an agent once, from a session. Every change shows in Agents with who made it and the request, and you can undo it; a started run cannot be undone. What Parley cannot confirm you asked for, and anything that needs full access or would send a saved key to a new address, waits for your decision. Keys and sign-in are still entered only by you.
 - **An agent has a model.** Choose it in the agent itself next to the vendor, and override it in a schedule, in "Run now" or when you put the agent on a card; an empty field means the agent's model. The list of models is a hint: you can type your own ID. Changing only the model does not pause the agent's schedules.
 - **An agent can have a role in Flow.** Architect, Product, Builder, Tester, Reviewer or Analyst, set in the agent form and shown on its card. It is a hint for the Orchestrator when it picks the team, not a limit. Changing only the role does not pause the agent's schedules.
 - **A session can propose a whole agent.** The proposal names the vendor, model, permissions and schedule, and the card shows the first run. Accept creates the agent and its schedule together or neither; full access for a schedule stays your own tick. You can also edit the proposal, decline it or return it to its author with a note.
