@@ -141,11 +141,13 @@ export interface FlowBriefInput {
   decided?: { answer: string; option: { title: string; text: string } | null; note?: string | undefined };
 }
 export interface FlowAnswer { question: string; answer: string }
+const ROLE_HINT = 'An agent whose role matches a stage (architect: plan and split; builder: develop; tester: test; reviewer: review; product: report; analyst: discussion) is your first choice for it, but it is only a hint: what the person asked for wins, and any available agent may take any stage.';
 export interface FlowBriefAgent {
   id: string;
   name: string;
   description: string;
   vendor: string;
+  role?: string;
   /** Почему сейчас не может работать; null — готов. */
   unavailable: string | null;
 }
@@ -211,8 +213,8 @@ See it with \`git diff HEAD...${conflict.sha}\` and bring it into the current co
         said.map(({ speaker: name, text: words }) => `### ${name}\n${words}`).join('\n\n')}`));
   }
   if (input.agents?.length) {
-    parts.push(section('Agents to choose from', `Use the id before the brackets.\n${input.agents.map(({ id, name, vendor, description, unavailable }) =>
-      `- ${id} (${[...(name === id ? [] : [`"${name}"`]), ...(vendor === '' ? [] : [`vendor ${vendor}`]), ...(unavailable === null ? [] : [`NOT AVAILABLE: ${unavailable}`])].join(', ')}): ${description}`).join('\n')}`));
+    parts.push(section('Agents to choose from', `Use the id before the brackets.${input.agents.some(({ role }) => role !== undefined) ? ` ${ROLE_HINT}` : ''}\n${input.agents.map(({ id, name, vendor, role, description, unavailable }) =>
+      `- ${id} (${[...(name === id ? [] : [`"${name}"`]), ...(vendor === '' ? [] : [`vendor ${vendor}`]), ...(role === undefined ? [] : [`role ${role}`]), ...(unavailable === null ? [] : [`NOT AVAILABLE: ${unavailable}`])].join(', ')}): ${description}`).join('\n')}`));
   }
   parts.push(section('Where to work', WHERE[input.stage](input.folder)));
   const handIn = input.stage === 'review' && input.judgesCriteria

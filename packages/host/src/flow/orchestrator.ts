@@ -61,8 +61,8 @@ export function createFlowOrchestrator(deps: FlowOrchestratorDeps) {
     async lead(projectPath: string, stem: string | null, settings: Pick<TaskFlowSettings, 'provider' | 'model' | 'vendors'> = DEFAULT_FLOW_SETTINGS): Promise<Problem | { agent: FlowAgent; roster: FlowBriefAgent[] }> {
       const all = await library(projectPath, settings.vendors);
       const registry = await loadProviders();
-      const roster = all.map(({ agent: { stem: id, name, description, provider = '' }, problem }): FlowBriefAgent => ({
-        id, name, description, vendor: Object.hasOwn(registry, provider) ? registry[provider]!.label : provider, unavailable: problem && english(problem),
+      const roster = all.map(({ agent: { stem: id, name, description, provider = '', role }, problem }): FlowBriefAgent => ({
+        id, name, description, vendor: Object.hasOwn(registry, provider) ? registry[provider]!.label : provider, ...(role === undefined ? {} : { role }), unavailable: problem && english(problem),
       }));
       if (stem !== null) {
         const chosen = await choose(projectPath, stem);
