@@ -104,3 +104,13 @@ export function proposeAgentChange(change: NewAgentChange, reason: AgentChangeRe
 /** Новые сверху. */
 export const listAgentChanges = (state?: AgentChangeState, db = workDb()): AgentChange[] =>
   db.prepare('SELECT * FROM agent_changes WHERE ? IS NULL OR state = ? ORDER BY id DESC').all(state ?? null, state ?? null).map(changeOf);
+
+export function getAgentChange(id: string, db = workDb()): AgentChange | null {
+  const row = db.prepare('SELECT * FROM agent_changes WHERE id = ?').get(rowId(id));
+  return row === undefined ? null : changeOf(row);
+}
+
+/** Смена состояния по решению человека; `false` — строка уже не в `from`. */
+export const moveAgentChange = (id: string, from: AgentChangeState, to: AgentChangeState, db = workDb()): boolean =>
+  db.prepare('UPDATE agent_changes SET state = ?, updated_at = ? WHERE id = ? AND state = ?')
+    .run(to, new Date().toISOString(), rowId(id), from).changes === 1;

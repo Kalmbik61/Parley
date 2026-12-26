@@ -375,7 +375,17 @@ function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: 
   };
 }
 
-/** Методы `agents.*` (задача 1.4): файлы `<дом>/agents/<stem>.md` — папка 0700, файлы 0600, запись через временный файл. */
+/**
+ * Возврат записи в прежнее состояние для Undo (этап 4, задача 4.3а): заполняют обработчики, потому что проверка отпечатка и
+ * запись обязаны идти там же, где обычное сохранение. Не методы протокола: снаружи их не вызвать.
+ */
+export interface AgentRestore {
+  /** Вернуть файл агента целиком; `seen: null` — файла быть не должно. */
+  file?: (stem: string, text: string, seen: string | null, request: RequestInfo) => Promise<void>;
+  /** Вернуть строку расписания; `seen: null` — создать с прежним id. */
+  schedule?: (row: AgentSchedule, seen: string | null, request: RequestInfo) => void;
+}
+
 /** Предложения кладёт чужой процесс (MCP сессии): окно узнаёт о них по событию, а не по фокусу. */
 export function watchAgentProposals(home: string, changed: () => void): () => void {
   const dir = agentsDir(home);
@@ -389,7 +399,8 @@ export function watchAgentProposals(home: string, changed: () => void): () => vo
   }
 }
 
-export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMethodDeps): Record<string, AnyHandler> {
+/** Методы `agents.*` (задача 1.4): файлы `<дом>/agents/<stem>.md` — папка 0700, файлы 0600, запись через временный файл. */
+export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMethodDeps, restore?: AgentRestore): Record<string, AnyHandler> {
   const dir = agentsDir(home);
 
   const takenStems = async (): Promise<Set<string>> => {
@@ -488,6 +499,25 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
 
   const fileText = (stem: string): Promise<string | null> => readFile(path.join(dir, `${stem}.md`), 'utf8').catch(() => null);
   const fileSeen = async (stem: string): Promise<string | null> => agentSeen(await fileText(stem));
+
+  if (restore !== undefined) {
+    restore.file = (stem, text, seen, request) => serialized(async () => {
+      requireSeen(seen, await fileSeen(stem));
+      const file = path.join(dir, `${stem}.md`);
+      const temporary = path.join(dir, `.${stem}.${randomUUID()}.tmp`);
+      try {
+        await mkdir(dir, { recursive: true, mode: 0o700 });
+        await writeFile(temporary, text, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+        // Занятое имя жёсткая ссылка не затрёт.
+        await (seen === null ? link(temporary, file) : rename(temporary, file));
+      } catch {
+        throw new HostError('internal', hostText('agentSaveFailed'));
+      } finally {
+        await rm(temporary, { force: true });
+      }
+      request.host.broadcast('agents.changed', { what: 'agents' });
+    });
+  }
 
   const save: Handler<'agents.save'> = (params, request) =>
     serialized(async () => {
@@ -917,6 +947,20 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     id: store.list().find((row) => row.agent === params.agent && row.projectPath === params.projectPath
       && row.workId === params.workId && row.task.trim() === params.task.trim())?.id ?? null,
   }, request);
+  if (restore !== undefined) {
+    // Без `await`: между сверкой отпечатка и записью чужой запрос не вклинится.
+    restore.schedule = (row, seen, request) => {
+      requireSeen(seen, scheduleSeen(store.get(row.id)));
+      const at = now();
+      const patch = { ...row, ...(row.state === 'active' && row.when !== null && { nextDueAt: nextDue(row.when, at) }), updatedAt: iso(at) };
+      if (seen === null) store.insert(patch);
+      else {
+        cancelQueued(row.id);
+        store.update(row.id, { ...patch, sessionAccess: patch.sessionAccess ?? null });
+      }
+      changed(request);
+    };
+  }
   return {
     ...withRuns,
     'agents.schedules': schedulesList as AnyHandler, 'agents.saveSchedule': saveSchedule as AnyHandler,

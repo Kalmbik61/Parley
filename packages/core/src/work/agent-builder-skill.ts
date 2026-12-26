@@ -88,6 +88,10 @@ The answers:
 
 The human accepts, edits or dismisses the proposal in the Agents tab. Tell them the name of the proposal and where to look.
 
+## Change what already exists
+
+\`agents_list\` shows the agents, schedules and vendors with \`seen\`; \`agents_change\` creates, edits, deletes, runs, pauses and resumes them. Set \`apply\` to "execute" only when the human asked for exactly this in their own message; for options and your own ideas use "propose". \`execute\` can still come back as a proposal: keys, sign-in and full access are always the human's. Tell the human what was done or what waits for them in Agents.
+
 ## The boundary
 
 The file in the Parley home is created only by the window, on the human's word. Do not write into the Parley home and do not look for another way to create the file. If \`propose_agent\` is refused, say so and give the human the text of the file to place themselves.

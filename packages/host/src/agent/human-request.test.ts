@@ -91,6 +91,41 @@ describe.each(Object.entries(VENDORS))('кто начал ход: %s', (vendorNa
     expect(await current()).toBe('Create another one');
   });
 
+  it('ход, начатый указателем, подтверждён, только пока все полученные в нём письма — просьбы человека', async () => {
+    const ask = { text: 'Create an agent', at: iso(time) };
+    host(POINTER);
+    expect(await current()).toBeNull();
+    requests.asked(REF, ask);
+    expect(await requests.begin(REF)()).toEqual(ask);
+    // Первое чужое письмо снимает подтверждение до конца хода.
+    time += 100; requests.foreign(REF);
+    time += 100; requests.asked(REF, ask);
+    expect(await current()).toBeNull();
+    ends();
+    // Следующий ход по указателю без новой просьбы прежней не наследует.
+    host(POINTER);
+    expect(await current()).toBeNull();
+  });
+
+  it('начало хода вытеснено из ленты — указатель посреди него ничего не подтверждает', async () => {
+    host('Scheduled task');
+    state = { ...state, items: [...state.items, { kind: 'text', id: 'work', at: iso(time), text: 'Working' } as never] };
+    time += 60_000;
+    host(POINTER);
+    const first = state.items.findIndex((item) => item.kind === 'prompt');
+    state = { ...state, items: state.items.slice(first + 1) };
+    requests.asked(REF, { text: 'Delete the agent', at: iso(time) });
+    expect(await current()).toBeNull();
+  });
+
+  it('письмо человека посреди хода, который начал не указатель и не человек, ничего не подтверждает', async () => {
+    host('background task finished');
+    requests.asked(REF, { text: 'Create an agent', at: iso(time) });
+    expect(await current()).toBeNull();
+    host(POINTER);
+    expect(await current()).toBeNull();
+  });
+
   it('до начала хода и после отмены отправки подтверждения нет', async () => {
     const settle = requests.sending(REF, 'Create an agent');
     settle(false);

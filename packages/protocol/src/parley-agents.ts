@@ -105,6 +105,11 @@ export const parleyAgentsMethodSchemas = {
   'agents.run': z.object({ runId: z.string().min(1) }),
   'agents.runSteps': z.object({ runId: z.string().min(1), afterSeq: z.number().int().nonnegative().optional() }),
   'agents.cancelRun': z.object({ runId: z.string().min(1) }),
+  'agents.changes': z.object({}),
+  'agents.undoChange': z.strictObject({ id: z.string().min(1) }),
+  // Полный доступ — отдельное согласие человека, как в `agents.acceptProposal`.
+  'agents.acceptChange': z.strictObject({ id: z.string().min(1), fullAccess: z.literal(true).optional() }),
+  'agents.dismissChange': z.strictObject({ id: z.string().min(1) }),
   'agents.schedules': z.object({}),
   // Границы интервала, длину задания, модель, провайдера и предел числа расписаний проверяет обработчик своими ошибками: пределы живут в хосте.
   'agents.saveSchedule': z.object({
@@ -152,6 +157,27 @@ export interface AgentSummary {
 
 export interface AgentDetail extends AgentSummary {
   instructions: string;
+}
+
+/** Изменение, которое агент внёс или предложил (этап 4, задача 4.3): строка в Agents. */
+export interface AgentChangeView {
+  id: string;
+  state: 'running' | 'unknown' | 'proposed' | 'applied' | 'undone';
+  action: 'create' | 'edit' | 'delete' | 'run' | 'pause' | 'resume';
+  object: 'agent' | 'schedule' | 'vendor';
+  objectId: string | null;
+  why: string;
+  /** Слова человека, по которым действие выполнено. */
+  request: string | null;
+  reason: 'asked' | 'not-confirmed' | 'key-address' | 'full-access' | null;
+  by: { projectPath: string; workId: string; sessionId: string };
+  createdAt: string;
+  updatedAt: string;
+  fields: { field: string; before: unknown; after: unknown }[];
+  /** Сохранённый ключ провайдера уйдёт на другой адрес. */
+  keyAddress: { before: string; after: string } | null;
+  /** Принять можно только с согласием на полный доступ. */
+  fullAccess: boolean;
 }
 
 /** Предложение агента, которое показывает окно: поля сохранённого предложения без поисков по сессиям. */
@@ -290,6 +316,11 @@ export interface ParleyAgentsMethodResults {
   'agents.acceptProposal': { status: 'saved'; id: string } | { status: 'exists' };
   'agents.returnProposal': { ok: true };
   'agents.dismissProposal': { ok: true };
+  'agents.changes': { changes: AgentChangeView[] };
+  /** `resume` — столько расписаний агента остались на паузе из-за отменённой правки: возобновить их должен человек. */
+  'agents.undoChange': { ok: true; resume: number };
+  'agents.acceptChange': { ok: true };
+  'agents.dismissChange': { ok: true };
   'agents.runNow': { kind: 'run'; runId: string } | { kind: 'card'; cardId: string; dispatchId: string };
   'agents.runScheduleNow': ParleyAgentsMethodResults['agents.runNow'];
   'agents.runs': { runs: AgentRunView[] };
@@ -325,5 +356,5 @@ export interface ParleyAgentsMethodResults {
 
 /** Что изменилось: файлы агентов, их запуски или расписания. */
 export interface ParleyAgentsEvents {
-  'agents.changed': { what: 'agents' | 'runs' | 'schedules' } | { what: 'run-steps'; runId: string };
+  'agents.changed': { what: 'agents' | 'runs' | 'schedules' | 'changes' } | { what: 'run-steps'; runId: string };
 }

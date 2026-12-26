@@ -238,6 +238,8 @@ describe('список инструментов', () => {
 
     expect(tools.map((tool) => tool.name).sort()).toEqual([
       'add_to_room',
+      'agents_change',
+      'agents_list',
       'archive_room',
       'attempt_status',
       'attempt_submit',

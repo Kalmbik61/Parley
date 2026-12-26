@@ -1538,7 +1538,7 @@ describe('hostToolContext', () => {
     const lettersDelivered = vi.fn();
     const context = await hostToolContext(scope(), {}, { providerRows: noRows, onWorksChange: () => () => {}, lettersDelivered });
     context.lettersDelivered!();
-    expect(lettersDelivered).toHaveBeenCalledWith(scope());
+    expect(lettersDelivered).toHaveBeenCalledWith(scope(), undefined);
   });
 
   it('builds the context of the host-side executor from the token scope, with no agent channel', async () => {

@@ -97,6 +97,7 @@ import { AGENT_SWITCH_UNAVAILABLE, CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOO
 import { CREATE_SWARM_TOOL, SWARM_ADD_TOOL, SWARM_UNAVAILABLE, createSwarm, swarmAdd } from './swarm-tools.js';
 import { RECIPE_START_UNAVAILABLE, START_RECIPE_TOOL, startRecipe } from './recipe-tools.js';
 import { fetchProviderRows } from './provider-rows.js';
+import { MANAGE_AGENTS_TOOLS, manageAgentsTool } from './manage-agents-tool.js';
 import { buildRoomPacket, type PacketTarget, type RoomPacketResult } from '../work/room-packet.js';
 import { addMemberByLead, addRoom, archiveAgentRoom, canReadRoom, isCreatedDescendant, isMember, isRoomArchived, joinNotice, leaveOtherRooms, liveLead, requireOpenRoom } from '../work/rooms.js';
 import { agentStatus, asleepHint } from '../work/session-state.js';
@@ -534,6 +535,7 @@ export const TOOLS: Tool[] = [
       schedule: { type: 'object', description: '{task, every: minutes} or {task, at: "HH:MM", days: [1-7]}' },
     }, required: ['stem', 'name', 'description', 'instructions', 'why'], additionalProperties: false },
   },
+  ...MANAGE_AGENTS_TOOLS,
   {
     name: 'memory_read', annotations: READS,
     description: 'Read the project memory with details: all entries or only the given ids (m-NNN).',
@@ -1634,19 +1636,25 @@ function takeInbox(
     if (revision !== null && revision !== context.agentRevision) throw new Error(STALE_AGENT);
     // Сессию усыпляет хост или уже усыпил (`inboxFenced`): письма не выдаются и не помечаются, но и ошибки нет — они поднимут её
     // после сна. Тоже в этой записи: отметка, поставленная после проверки в `waitFor`, письма не заберёт.
-    if (inboxFenced(requireSession(current, sessionId))) return { messages: [], extras: {} };
+    if (inboxFenced(requireSession(current, sessionId))) return { messages: [], extras: {}, mail: [] };
     // Одна страница (`inboxPage`): прочитанными помечается только отданное, остальное ждёт следующего вызова.
+    const unread = letters.unreadFor(sessionId);
     const page = inboxPage(
-      letters.unreadFor(sessionId),
+      unread,
       (message) => inboxView(message, current, sessionId, (id) => letters.byId(id)),
       openAssignmentsNotice(current, sessionId),
       limit,
     );
     letters.markRead(sessionId, page.ids, at);
-    return { messages: page.messages, extras: page.extras };
+    return { messages: page.messages, extras: page.extras, mail: unread.filter((message) => page.ids.includes(message.id)) };
   }, lockTimeoutMs === undefined ? undefined : { lockTimeoutMs });
-  if (taken.messages.length > 0) context.lettersDelivered?.();
-  return taken;
+  const { mail, ...answer } = taken;
+  if (mail.length > 0) {
+    const asked = mail.every((message) => message.typed === true && message.to.length === 1 && message.to[0] === sessionId);
+    const last = mail.at(-1)!;
+    context.lettersDelivered?.(asked ? { text: last.text, at: last.at } : undefined);
+  }
+  return answer;
 }
 
 /** Первая строка текста, которым хост доставляет письма вместе с указателем (`takeInlineMail`). */
@@ -2143,6 +2151,7 @@ async function dispatch(
   if (name === TEAM_TASK_TOOL.name) return teamTaskTool(context, args, callId);
   if (name === 'remember' || name === 'memory_read' || name === 'search_history') return memoryTool(context, name, args);
   if (name === 'propose_agent') return proposeAgentTool(context, args);
+  if (name === 'agents_list' || name === 'agents_change') return manageAgentsTool(context, name, args, () => providerCatalog(context, signal));
   if (name === 'get_map') return getMap(context, args, signal);
   if (name === 'get_capacity') {
     if (Object.keys(args).length > 0) throw new Error('get_capacity takes no arguments');

@@ -7,7 +7,8 @@ import { AGENT_RECIPES_PATH, createRecipeEndpoint } from './agent/recipe-endpoin
 import { createRecipeStarter } from './recipes/start-recipe.js';
 import { AGENT_SWARMS_PATH, createSwarmEndpoint } from './agent/swarm-endpoint.js';
 import { AGENT_ATTEMPTS_PATH, createAttemptsEndpoint } from './agent/attempts-endpoint.js';
-import { createManageAgents } from './agent/manage-agents.js';
+import { createAgentChangeMethods, createManageAgents } from './agent/manage-agents.js';
+import type { AgentRestore } from './methods/parley-agents.js';
 import { createHumanRequests } from './agent/human-request.js';
 import { hostToolContext, mapChangeSignal, turnBoundarySource } from './agent/tool-context.js';
 import { isRestrictedSessionRef, refuseOwnSessions } from './agent/own-guard.js';
@@ -886,7 +887,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       providerRows: listProviderRows,
       onWorksChange: mapChangeSignal(worksService),
       roleCatalog: (cwd) => roleCatalog(cwd, { codex: true }),
-      lettersDelivered: (ref) => humanRequests.foreign(ref),
+      lettersDelivered: (ref, request) => (request === undefined ? humanRequests.foreign(ref) : humanRequests.asked(ref, request)),
       attempts: (ref, request) => attemptsEndpoint.perform(ref, request, () => browserEndpoint.isRegistered(ref)),
       // Собирается ниже, вместе с обработчиками методов.
       manage: (ref, request) => manageAgents(ref, request),
@@ -1750,6 +1751,8 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   await agentRuns.recover().catch((error: unknown) => {
     log.warn('agent runs: recovery after the restart failed', { error: String(error) });
   });
+  // Заполняют обработчики `agents.*`: возврат записей для Undo изменений агента.
+  const agentRestore: AgentRestore = {};
   // Расписания агентов (план агентов, 4.4): планировщик строится после очереди, но стартует только после чтения работ (ниже, рядом с напоминаниями).
   const agentSchedules = createScheduleStore(sideDb);
   // Диспетчер доски (план доски, 1.8b): строится рядом с планировщиком агентов, стартует после чтения работ (ниже).
@@ -2116,6 +2119,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     taskGate,
     taskTransitions,
     mcpOAuth,
+    agentRestore,
     agentRuns: {
       runs: agentRuns,
       providers: () => loadProviders(),
@@ -2205,6 +2209,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   });
   const runSteps: Handler<'agents.runSteps'> = async ({ runId, afterSeq }) => ({ steps: runJournal.listSteps(runId, afterSeq) });
   handlers.methods['agents.runSteps'] = runSteps;
+  Object.assign(handlers.methods, createAgentChangeMethods({
+    handlers: () => handlers.methods, host: () => handle.context, schedules: agentSchedules, restore: agentRestore, db: sideDb,
+  }));
   const manageAgents = createManageAgents({
     handlers: () => handlers.methods, host: () => handle.context, humanRequests, schedules: agentSchedules, db: sideDb,
     session: (ref) => worksService.entry(ref.projectPath, ref.workId)?.map.sessions.find((session) => session.id === ref.sessionId),

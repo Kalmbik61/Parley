@@ -68,7 +68,7 @@ export async function hostToolContext(
     /** Каталог ролей для `list_roles` (кэш хоста, тот же, что у `roles.list`); нет — исполнитель читает каталог сам. */
     roleCatalog?: (cwd: string) => Promise<RoleCatalog>;
     /** Сессии отдан чужой текст (`McpContext.lettersDelivered`). */
-    lettersDelivered?: (ref: SessionRef) => void;
+    lettersDelivered?: (ref: SessionRef, request?: { text: string; at: string }) => void;
     /** Канал попыток внутри хоста: область задаёт токен, а не аргументы инструмента. */
     attempts?: (ref: SessionRef, request: unknown, signal?: AbortSignal) => Promise<unknown>;
     /** Агенты, расписания и провайдеры человека (`manage-agents.ts`); область так же даёт токен. */
@@ -108,7 +108,7 @@ export async function hostToolContext(
     mapChanges: deps.onWorksChange,
     ...(deps.roleCatalog === undefined ? {} : { roleCatalog: deps.roleCatalog }),
     ...(deps.capacity === undefined ? {} : { capacity: () => deps.capacity!(ref) }),
-    ...(deps.lettersDelivered === undefined ? {} : { lettersDelivered: () => deps.lettersDelivered!(ref) }),
+    ...(deps.lettersDelivered === undefined ? {} : { lettersDelivered: (request) => deps.lettersDelivered!(ref, request) }),
     ...(deps.attempts === undefined ? {} : { attempts: (request, signal) => deps.attempts!(ref, request, signal) }),
     ...(deps.manage === undefined ? {} : { manage: (request) => deps.manage!(ref, request) }),
     ...(deps.flow === undefined ? {} : { flow: (request) => deps.flow!(ref, request) }),
