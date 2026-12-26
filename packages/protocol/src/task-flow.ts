@@ -9,6 +9,8 @@ import type {
   FlowAttempt, FlowCheck, FlowCriterion, FlowFindings, FlowPermissionMode, FlowProposal, FlowHold, FlowProposalContent, FlowQuestion, FlowRemark, FlowRun, FlowStage, FlowWaitReason,
 } from '@parley/core';
 
+/** Те же, что `FLOW_STAGES` ядра: протокол берёт из него только типы. */
+export const FLOW_STAGE_NAMES = ['discuss', 'findings', 'plan', 'split', 'develop', 'test', 'review', 'report'] as const satisfies readonly FlowStage[];
 const id = z.string().min(1).max(128);
 const version = z.int().min(1);
 const sha = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
@@ -42,8 +44,8 @@ export const taskFlowMethodSchemas = {
       title: line, route: z.enum(['change', 'analysis', 'analysis-change']),
       criteria: z.array(z.strictObject({ text: line, author: z.enum(['human', 'team']) })).max(100),
       stages: z.array(z.strictObject({
-        stage: z.enum(['discuss', 'findings', 'develop', 'test', 'review']), agent: id, spares: z.array(id).max(100), why: z.string().max(65536), namedByHuman: z.boolean(),
-      })).max(3),
+        stage: z.enum(FLOW_STAGE_NAMES), approve: z.boolean().optional(), agent: id, spares: z.array(id).max(100), why: z.string().max(65536), namedByHuman: z.boolean(),
+      })).max(6),
     }),
   }),
   'tasks.flow.dismiss': z.strictObject({ ...command, version }),
@@ -66,7 +68,7 @@ export const taskFlowMethodSchemas = {
    */
   'tasks.flow.change': z.strictObject({
     ...command, runId: id, attemptId: id.nullable(),
-    stages: z.array(z.strictObject({ stage: z.enum(['develop', 'test', 'review']), was: id.nullable(), agent: id.nullable() })).min(1).max(3),
+    stages: z.array(z.strictObject({ stage: z.enum(FLOW_STAGE_NAMES).exclude(['discuss', 'findings']), was: id.nullable(), agent: id.nullable() })).min(1).max(6),
   }),
   /** Продолжить остановленный запуск (`run.canResume`) с того же места, вместе с несданной работой. */
   'tasks.flow.resume': z.strictObject({ ...command, version, runId: id }),

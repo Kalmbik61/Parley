@@ -11,6 +11,21 @@ export interface FlowFilters {
   query: string;
   goalId?: string | null | undefined;
   cycleId?: string | null | undefined;
+  /** Вид «With a team»: только задачи команды, все или одного рода. В сохранённый вид не входит. */
+  team?: TeamKind | undefined;
+}
+
+export type TeamKind = 'all' | 'change' | 'analysis';
+export const TEAM_KINDS: readonly TeamKind[] = ['all', 'change', 'analysis'];
+
+/** Род задачи, которую ведёт команда; null — сейчас она не у команды и ею не сделана. */
+export function teamKind(task: FlowTask): Exclude<TeamKind, 'all'> | null {
+  const { column, execution: { flow, proposal } } = task;
+  // Маршрут отдаёт хост с анализом (7.9б); без него всё — изменения.
+  const route = (task.execution as { route?: string }).route;
+  const team = (flow !== undefined && flow.state !== 'released') || (column === 'done' && (flow !== undefined || route !== undefined))
+    || (column === 'backlog' && proposal !== undefined);
+  return !team ? null : route === 'analysis' ? 'analysis' : 'change';
 }
 
 export const NO_FILTERS: FlowFilters = { priorities: [], labelIds: [], who: null, query: '' };
@@ -35,7 +50,7 @@ export const PRIORITIES: readonly TaskPriority[] = ['urgent', 'high', 'medium', 
 export interface TaskWho { agent?: string | undefined; owner?: string | undefined }
 
 export const hasFilters = (filters: FlowFilters): boolean =>
-  filters.priorities.length > 0 || filters.labelIds.length > 0 || filters.who !== null || filters.query.trim() !== '' || filters.goalId != null || filters.cycleId != null;
+  filters.priorities.length > 0 || filters.labelIds.length > 0 || filters.who !== null || filters.query.trim() !== '' || filters.goalId != null || filters.cycleId != null || filters.team !== undefined;
 
 export function filterTasks(tasks: readonly FlowTask[], filters: FlowFilters, whoOf: (task: FlowTask) => TaskWho): FlowTask[] {
   const query = filters.query.trim().toLowerCase();
@@ -44,6 +59,10 @@ export function filterTasks(tasks: readonly FlowTask[], filters: FlowFilters, wh
     if (filters.labelIds.length > 0 && !filters.labelIds.some(label => task.labelIds.includes(label))) return false;
     if (filters.goalId != null && task.goalId !== filters.goalId) return false;
     if (filters.cycleId != null && task.cycleId !== filters.cycleId) return false;
+    if (filters.team !== undefined) {
+      const kind = teamKind(task);
+      if (kind === null || (filters.team !== 'all' && kind !== filters.team)) return false;
+    }
     if (query !== '' && !`${task.number} ${task.title}`.toLowerCase().includes(query)) return false;
     if (filters.who === null) return true;
     const who = whoOf(task);

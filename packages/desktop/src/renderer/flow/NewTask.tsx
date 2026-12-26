@@ -135,12 +135,14 @@ export interface NewTaskProps {
   preset?: { goalId?: string; cycleId?: string } | undefined;
   /** Почему «A team» сейчас нельзя; нет — можно. */
   teamUnavailable?: string | undefined;
+  /** «Check before the start» выключен (§7.8): команда начинает без подтверждения. */
+  teamStartsNow?: boolean | undefined;
   onCreate?: ((task: NewTaskRequest) => Promise<void>) | undefined;
   /** Открыть вкладку «Агенты», когда работать некому. */
   onCreateAgent?: (() => void) | undefined;
 }
 
-export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspaces, preset, teamUnavailable: hostReason, onCreate, onCreateAgent }: NewTaskProps): JSX.Element {
+export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspaces, preset, teamUnavailable: hostReason, teamStartsNow = false, onCreate, onCreateAgent }: NewTaskProps): JSX.Element {
   const N = S.flow.newTask;
   const draft = useNewTaskDrafts(state => state.drafts[projectPath]) ?? EMPTY_DRAFT;
   const chosen = useNewTaskDrafts(state => state.who);
@@ -393,9 +395,9 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
 
           {failed !== null && <p role="alert" className="m-0 text-xs text-destructive [overflow-wrap:anywhere]">{failed}</p>}
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-            <span className="min-w-0 flex-1 text-xs text-muted-foreground">{missing ?? N.note[who]}</span>
+            <span className="min-w-0 flex-1 text-xs text-muted-foreground">{missing ?? (who === 'team' && teamStartsNow ? N.noteTeamNow : N.note[who])}</span>
             {onCreate !== undefined && (
-              <Button type="button" size="sm" disabled={busy || missing !== null} data-new-task-create onClick={() => { void submit(); }}>{who === 'agent' ? N.createAndStart : N.create}</Button>
+              <Button type="button" size="sm" disabled={busy || missing !== null} data-new-task-create onClick={() => { void submit(); }}>{who === 'agent' || (who === 'team' && teamStartsNow) ? N.createAndStart : N.create}</Button>
             )}
           </div>
         </div>

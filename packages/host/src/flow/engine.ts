@@ -10,11 +10,11 @@ import { access, constants, lstat, statfs } from 'node:fs/promises';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  FLOW_ROLE_DRAFTS, TASK_SYSTEM, beginFlowCapture, beginFlowStage, buildFlowBrief, finishFlowStage, finishFlowStop, flowAnswers, flowAttemptEnded, flowCopyLoad, flowRemarks, flowReminded, flowRoundAttempts, flowRunsBeside, flowStagePlan, flowTalker, keepFlowCopy, knownTaskProject,
+  FLOW_ROLE_DRAFTS, TASK_HUMAN, TASK_SYSTEM, beginFlowCapture, beginFlowStage, buildFlowBrief, finishFlowStage, finishFlowStop, flowAnswers, flowAttemptEnded, flowCopyLoad, flowRemarks, flowReminded, flowRoundAttempts, flowRunChain, flowRunsBeside, flowStagePlan, flowTalker, keepFlowCopy, knownTaskProject,
   lastFlowCapture, openFlowRuns, projectFlowAttempts, publishFlow, readFlowAttempt, readFlowAttempts, readFlowChoice, readFlowCriteria, readFlowDecisions, readFlowDiscussion, readFlowPartConflicts,
   readFlowProcess, readFlowProcessStep, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readFlowStep, readFlowSteps, readMap, readTask, readTaskProject, recordFlowAttempt,
-  redoFlowPart, remindFlow, settleFlowStep, supportsMergeTree, waitFlow,
-  type FlowAttempt, type FlowAttemptStage, type FlowChoice, type FlowEngineWait, type FlowFindings, type FlowLaunch, type FlowPendingStep, type FlowRun,
+  isTaskCommandDone, readTaskViews, redoFlowPart, remindFlow, settleFlowStep, startFlow, supportsMergeTree, waitFlow,
+  type FlowAttempt, type FlowAttemptStage, type FlowChoice, type FlowEngineWait, type FlowFindings, type FlowLaunch, type FlowPendingStep, type FlowRun, type FlowStage, type FlowStagePlan,
   type ParsedAgent, type ParleyAgent, type SessionActivity, type SessionNeed, type TaskCommand, type WorktreeInfo,
 } from '@parley/core';
 import type { SendResult, SessionRef, TaskFlowCopyRemoval } from '@parley/protocol';
@@ -429,6 +429,17 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     ...(brief.remarks?.length || brief.hint ? { input: { ...(brief.remarks?.length ? { remarks: [...brief.remarks] } : {}), ...(brief.hint ? { hint: brief.hint } : {}) } } : {}),
   });
 
+  /** Тексты законченных сдач этапа в этом флоу, вместе с тем, что сделано до Stop. */
+  const flowChainResults = (run: FlowRun, stage: FlowStage): string[] => {
+    const chain = new Set(flowRunChain(db(), run).map(({ id }) => id));
+    return readFlowAttempts(db(), run.taskId).filter((one) => one.stage === stage && one.state === 'finished' && chain.has(one.runId!))
+      .flatMap(({ id }) => readFlowResult(db(), id)?.text ?? []);
+  };
+  const handedIn = (run: FlowRun, stage: 'plan'): { plan?: string } => {
+    const text = flowChainResults(run, stage).at(-1);
+    return text === undefined ? {} : { plan: text };
+  };
+
   /** Что разработчику исправить: провалы проверок и замечания ревью после прошлой разработки и подсказка. Замечание при Return уже стало критерием. */
   function feedback(run: FlowRun): { remarks: string[]; hint?: string } {
     const round = flowRoundAttempts(db(), run).filter(({ state }) => state === 'finished');
@@ -512,6 +523,9 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
         taskId: task.id, criteriaVersion: task.criteriaVersion, title: task.title, request: task.description,
         criteria: readFlowCriteria(db(), task.id).filter(({ removedAt }) => removedAt === null), judgesCriteria: !run.stages.some((one) => one.stage === 'test'),
         ...(stage === 'develop' ? { remarks, ...(hint === undefined ? {} : { hint }), unfinished: baseSha !== headSha } : {}),
+        ...(stage === 'split' || stage === 'develop' ? handedIn(run, 'plan') : {}),
+        ...(stage === 'plan' && plan.approve ? { approvePlan: true } : {}),
+        ...(stage === 'report' ? { handIns: flowChainResults(run, 'develop') } : {}),
         ...(run.route === 'analysis' ? { talk: talkOf(run, part ?? '', task.criteriaVersion) } : {}),
         ...(decided === null ? {} : { decided: decidedOf(decided.findings, decided.choice) }),
         ...(at < 0 ? {} : { part: { ...run.parts[at]!, number: at + 1, total: run.parts.length, done: run.parts.filter(({ id }) => made.has(id)).map(({ title }) => title), ...(conflict ? { conflict } : {}) } }),
@@ -564,6 +578,26 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
   let timer: NodeJS.Timeout | undefined;
   const unsubscribe: (() => void)[] = [];
 
+  const readyProposals = (projectId: string): string[] =>
+    db().prepare("SELECT task_id AS id FROM flow_proposals WHERE project_id = ? AND state = 'ready'").all(projectId).map((row) => String(row['id']));
+  /** Что не стартовало само, ждёт человека: иначе команда начала бы позже, когда он этого не ждёт. */
+  const refused = new Set<string>();
+
+  /** «Check before the start» выключен (§7.8): готовое предложение запускается как по кнопке Start, один раз на разбор. */
+  async function autoStart(projectPath: string, projectId: string, taskId: string): Promise<void> {
+    const proposal = readFlowProposal(db(), taskId);
+    if (proposal?.content?.route !== 'change' || proposal.attemptId === null) return;
+    const input = readFlowAttempt(db(), proposal.attemptId)?.input;
+    const commandId = `auto-start:${proposal.attemptId}`;
+    const command: TaskCommand = { projectId, commandId, actor: TASK_HUMAN, generation: readTaskProject(db(), projectId).generation };
+    if (input?.autoStart !== true || refused.has(commandId) || isTaskCommandDone(db(), command)) return;
+    const task = readTask(db(), projectId, taskId);
+    if (task === null || task.column !== 'backlog') return;
+    const { headSha, problems } = await startCheck(projectPath, proposal.content.stages);
+    if (problems.length > 0) return void refused.add(commandId);
+    await startFlow(db(), command, { taskId, version: task.version }, { proposalVersion: proposal.version, headSha, rename: input.created });
+  }
+
   async function pass(projectId: string): Promise<void> {
     const { path: projectPath, mode } = readTaskProject(db(), projectId);
     if (mode !== 'db') return;
@@ -585,6 +619,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       const rank = ({ effect: { kind }, subject }: FlowPendingStep): number => (kind === 'stop' || kind === 'cancel' ? -1 : order.get(subject) ?? 0);
       for (const step of readFlowSteps(db(), projectId).sort((a, b) => rank(a) - rank(b))) await each(step.key, () => take(projectPath, step, projectId));
       for (const { id } of projectFlowAttempts(db(), projectId, 'active')) await each(id, () => observe(projectPath, id));
+      for (const taskId of readyProposals(projectId)) await each(taskId, () => autoStart(projectPath, projectId, taskId));
       for (const { id } of openFlowRuns(db(), projectId)) await each(id, () => advance(projectPath, id));
     }
   }
@@ -619,6 +654,17 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     return typeof head === 'object' ? head : hostText(({ 'no-git': 'flowNoGit', subfolder: 'flowSubfolder', 'no-commit': 'flowNoCommit' } as const)[head]);
   }
 
+  async function startCheck(projectPath: string, stages: readonly FlowStagePlan[]): ReturnType<FlowEngine['startCheck']> {
+    const head = await requireHead(projectPath);
+    const problems: Awaited<ReturnType<FlowEngine['startCheck']>>['problems'] = 'head' in head ? [] : [{ stage: null, text: head }];
+    for (const { stage, agent, spares, namedByHuman } of stages) {
+      const found = await Promise.all([agent, ...(namedByHuman ? [] : spares)].map((stem) => orchestrator.choose(projectPath, stem)));
+      const [main] = found;
+      if (main !== undefined && 'problem' in main && !found.some((one) => 'agent' in one)) problems.push({ stage, text: main.problem });
+    }
+    return { headSha: 'head' in head ? head.head : '', uncommitted: 'head' in head ? head.uncommitted : 0, problems };
+  }
+
   return {
     start() {
       stopped = false;
@@ -647,7 +693,8 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       if (!('head' in head)) throw new HostError('conflict', head);
       const task = readTask(db(), knownTaskProject(db(), projectPath)!.id, taskId);
       if (task === null) throw new HostError('not_found', 'The task no longer exists.');
-      const lead = await orchestrator.lead(projectPath, agent);
+      const settings = readTaskViews(db(), knownTaskProject(db(), projectPath)!.id).flow;
+      const lead = await orchestrator.lead(projectPath, agent ?? settings.lead, settings);
       if ('problem' in lead) throw new HostError('conflict', lead.problem);
       await tidy(projectPath, taskId);
       const request = [task.description,
@@ -655,16 +702,20 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
         ...(ask.wishes.trim() ? [`Wishes of the person about the team:\n${ask.wishes.trim()}`] : [])].join('\n\n');
       const found = ask.chosen && readFlowResult(db(), ask.chosen.attemptId)?.output as FlowFindings | null | undefined;
       if (ask.chosen && (!found || (ask.chosen.option !== null && found.options[ask.chosen.option] === undefined))) throw new HostError('conflict', hostText('flowChanged'));
-      return { baseSha: head.head, launch: launchOf(randomUUID(), 'parse', lead.agent, {
+      const launch = launchOf(randomUUID(), 'parse', lead.agent, {
         // Условия анализа говорили, что должен покрыть ответ: к изменению они не относятся.
         taskId, criteriaVersion: task.criteriaVersion, title: task.title, request, criteria: found ? [] : readFlowCriteria(db(), taskId).filter(({ removedAt }) => removedAt === null),
         agents: lead.roster, ...(found ? { decided: decidedOf(found, ask.chosen!) } : {}),
-      }) };
+      });
+      // Настройку берёт тот разбор, что начат сейчас: её смена идущие задачи не трогает.
+      const flags = { ...(settings.checkBeforeStart ? {} : { autoStart: true }), ...(settings.approvePlan ? { approvePlan: true } : {}) };
+      return { baseSha: head.head, launch: Object.keys(flags).length === 0 ? launch : { ...launch, input: { ...launch.input, ...flags } } };
     },
     proposalProblems(projectPath, attempt, output) {
       const implement = attempt.input?.chosen !== undefined;
       const criteria = implement ? [] : readFlowCriteria(db(), attempt.taskId).filter(({ author, removedAt }) => author === 'human' && removedAt === null).map(({ text }) => text);
-      return orchestrator.problems(projectPath, output, [...new Set([...attempt.input?.criteria ?? [], ...criteria])], implement);
+      const { vendors } = readTaskViews(db(), attempt.projectId).flow;
+      return orchestrator.problems(projectPath, output, [...new Set([...attempt.input?.criteria ?? [], ...criteria])], { vendors, approvePlan: attempt.input?.approvePlan === true, implement });
     },
     questionProblems(projectPath, attempt, question) {
       const task = readTask(db(), attempt.projectId, attempt.taskId);
@@ -672,16 +723,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
         ...readFlowQuestions(db(), attempt.taskId).map(({ answer }) => answer)];
       return orchestrator.questionProblems(projectPath, question, said.join('\n'));
     },
-    async startCheck(projectPath, stages) {
-      const head = await requireHead(projectPath);
-      const problems: Awaited<ReturnType<FlowEngine['startCheck']>>['problems'] = 'head' in head ? [] : [{ stage: null, text: head }];
-      for (const { stage, agent, spares, namedByHuman } of stages) {
-        const found = await Promise.all([agent, ...(namedByHuman ? [] : spares)].map((stem) => orchestrator.choose(projectPath, stem)));
-        const [main] = found;
-        if (main !== undefined && 'problem' in main && !found.some((one) => 'agent' in one)) problems.push({ stage, text: main.problem });
-      }
-      return { headSha: 'head' in head ? head.head : '', uncommitted: 'head' in head ? head.uncommitted : 0, problems };
-    },
+    startCheck,
     async candidates() {
       const { agents } = await deps.listAgents();
       return agents.flatMap(({ stem, name, provider, model }) => (provider === undefined ? [] : [{ id: stem, name, provider, model: model ?? null, permissionMode: 'ask' as const }]));

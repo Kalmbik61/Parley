@@ -123,7 +123,7 @@ export function stageProgress<T extends Pick<FlowAttempt, 'stage' | 'state'>>(at
   const work = attempts.filter(item => item.stage !== 'parse');
   // Проверки, начатые до последней разработки, устарели: этап пойдёт заново.
   const developed = work.findLastIndex(item => item.stage === 'develop');
-  const attemptOf = (stage: FlowStage): T | undefined => work.slice(stage === 'develop' ? 0 : developed + 1).findLast(item => item.stage === stage);
+  const attemptOf = (stage: FlowStage): T | undefined => work.slice(['plan', 'split', 'develop'].includes(stage) ? 0 : developed + 1).findLast(item => item.stage === stage);
   const stageState = (stage: FlowStage): keyof typeof S.flow.team.stageState => {
     switch (attemptOf(stage)?.state) {
       case 'finished': return 'done';

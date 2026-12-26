@@ -366,6 +366,70 @@ describe('этапы', () => {
   });
 });
 
+describe('план, деление и отчёт', () => {
+  const full: FlowStage[] = ['plan', 'split', 'develop', 'test', 'review', 'report'];
+  const step = (runId: string): unknown => readFlowStep(db, runId);
+  async function hand(runId: string, name: FlowStage, extra: Partial<FlowSubmit> = {}): Promise<string> {
+    const id = await stage(runId, name);
+    await submitFlow(db, agent(id), submission(run(runId).taskId, id, extra));
+    await finishFlowStage(db, system(), id);
+    return id;
+  }
+
+  it('план, потом деление; части разрабатываются по порядку, отчёт перед выдачей ветки', async () => {
+    const { taskId, runId } = await started(full);
+    expect(step(runId)).toEqual({ kind: 'stage', stage: 'plan' });
+    await hand(runId, 'plan');
+    expect(step(runId)).toEqual({ kind: 'stage', stage: 'split' });
+    const [first, second] = criteria(taskId).map(({ id }) => id) as [string, string];
+    const split = await stage(runId, 'split');
+    const parts = [{ id: 'b', title: 'Second', criterionIds: [second], after: ['a'] }, { id: 'a', title: 'First', criterionIds: [first], after: [] }];
+    await submitFlow(db, agent(split), submission(taskId, split, { output: { parts } }));
+    await finishFlowStage(db, system(), split);
+    expect(run(runId).parts.map(({ id }) => id)).toEqual(['a', 'b']);
+    expect(step(runId)).toEqual({ kind: 'stage', stage: 'develop', part: 'a' });
+    for (const [part, sha] of [['a', 'sha-1'], ['b', 'sha-2']] as const) {
+      const { attempt } = await beginFlowStage(db, system(), { runId, stage: 'develop', part, headSha: run(runId).headSha! }, launch());
+      await begin(attempt.id);
+      await submitFlow(db, agent(attempt.id), submission(taskId, attempt.id));
+      await finishFlowStage(db, system(), attempt.id, sha);
+    }
+    await test(runId);
+    await review(runId);
+    expect(step(runId)).toEqual({ kind: 'stage', stage: 'report' });
+    await hand(runId, 'report');
+    expect(step(runId)).toEqual({ kind: 'publish', checked: true });
+  });
+
+  it('деление без критерия или с циклом отклонено и ничего не записывает', async () => {
+    const { taskId, runId } = await started(['split', 'develop']);
+    const [first, second] = criteria(taskId).map(({ id }) => id) as [string, string];
+    const split = await stage(runId, 'split');
+    const hand = (parts: unknown) => submitFlow(db, agent(split), submission(taskId, split, { output: { parts } }));
+    await expect(hand([{ id: 'a', title: 'A', criterionIds: [first], after: [] }])).rejects.toMatchObject({ code: 'flow-invalid' });
+    await expect(hand([
+      { id: 'a', title: 'A', criterionIds: [first], after: ['b'] }, { id: 'b', title: 'B', criterionIds: [second], after: ['a'] },
+    ])).rejects.toMatchObject({ code: 'flow-invalid' });
+    expect(run(runId).parts).toEqual([]);
+  });
+
+  it('с утверждением плана сдать его можно только после ответа человека', async () => {
+    const approve = content(['plan', 'develop']);
+    approve.stages[0] = { ...approve.stages[0]!, approve: true };
+    const { taskId } = await proposed(approve);
+    // Отметку ставит настройка на разборе, а не Оркестратор.
+    expect(readFlowProposal(db, taskId)!.content!.stages[0]).not.toHaveProperty('approve');
+    await editFlowProposal(db, command(), { taskId, version: readFlowProposal(db, taskId)!.version }, approve);
+    const { run: { id: runId } } = await startFlow(db, command(), change(taskId), begun(taskId));
+    const plan = await stage(runId, 'plan');
+    await expect(submitFlow(db, agent(plan), submission(taskId, plan))).rejects.toMatchObject({ code: 'flow-invalid' });
+    await askFlow(db, agent(plan), { taskId, attemptId: plan, text: 'The plan', options: ['Approve', 'Change it'] });
+    const [question] = readFlowQuestions(db, taskId);
+    await answerFlow(db, command(), taskId, question!.id, 'Approve');
+    await submitFlow(db, agent(plan), submission(taskId, plan));
+  });
+});
+
 describe('процесс этапа', () => {
   const stepKeys = (attemptId: string, kind: string): string[] =>
     db.prepare('SELECT effect_key FROM task_outbox WHERE effect_key LIKE ? ORDER BY rowid').all(`flow:${attemptId}:${kind}:%`).map((row) => String(row['effect_key']));

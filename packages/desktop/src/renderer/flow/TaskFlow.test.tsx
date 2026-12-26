@@ -50,6 +50,13 @@ describe('панель команды', () => {
     expect(document.querySelector('[data-verdict]')?.getAttribute('data-verdict')).toBe('not-checked');
   });
 
+  it('готовый план остаётся готовым, когда началась разработка', () => {
+    const attempt = (id: string, stage: 'plan' | 'develop', state: 'finished' | 'running') => ({ id, stage, state, agent: 'dev', model: null, copyPath: null });
+    show({ stages: ['plan', 'develop', 'test'].map(stage => ({ stage: stage as 'develop', agent: 'dev', spares: [], why: '', namedByHuman: false })) },
+      { attempts: [attempt('p', 'plan', 'finished'), attempt('d', 'develop', 'running')] });
+    expect([...document.querySelectorAll('[data-stage-state]')].map(item => item.getAttribute('data-stage-state'))).toEqual(['done', 'now', 'todo']);
+  });
+
   it.each(REASONS)('у причины %s свой текст и действие', reason => {
     const open = WAITS[reason];
     show({ state: open === null ? 'paused' : 'waiting', waitReason: reason, waits: open === null ? [] : [open] }, { actions: actions() });

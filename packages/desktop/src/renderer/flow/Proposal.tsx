@@ -5,13 +5,12 @@
 import { Chevron, SUMMARY } from './disclosure.js';
 import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import type { FlowPermissionMode, FlowProposalContent, FlowStage, FlowStagePlan } from '@parley/core';
+import type { FlowChangeStage, FlowPermissionMode, FlowProposalContent, FlowStage, FlowStagePlan } from '@parley/core';
 import type { AgentSummary } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
 
-const STAGES = ['develop', 'test', 'review'] as const;
-type ChangeStage = (typeof STAGES)[number];
+const STAGES: readonly FlowChangeStage[] = ['plan', 'split', 'develop', 'test', 'review', 'report'];
 /** Сколько агентов обсуждают вопрос: столько же допускает хост. */
 const TALKERS = { min: 2, max: 3 };
 
@@ -37,7 +36,7 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
   const [added, setAdded] = useState('');
   const editable = onChange !== undefined;
   // Снятый этап помнит прежнего агента: возврат галочки не подменяет его первым из списка.
-  const removed = useRef<Partial<Record<ChangeStage, FlowStagePlan>>>({});
+  const removed = useRef<Partial<Record<FlowChangeStage, FlowStagePlan>>>({});
   // Команда другого маршрута: передумавший человек получает её обратно.
   const other = useRef<FlowStagePlan[] | null>(null);
   // Крестик убранного критерия уносит с собой фокус: переводим на соседний или на поле добавления.
@@ -53,7 +52,7 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
   const change = (next: Partial<FlowProposalContent>): void => onChange?.({ ...proposal, ...next });
   const analysis = proposal.route === 'analysis';
   const stageOf = (kind: FlowStage) => proposal.stages.find(item => item.stage === kind);
-  const setStage = (kind: ChangeStage, next: FlowStagePlan | null): void => change({
+  const setStage = (kind: FlowChangeStage, next: FlowStagePlan | null): void => change({
     stages: STAGES.flatMap(item => (item === kind ? (next === null ? [] : [next]) : stageOf(item) ?? [])),
   });
   const picked = (stage: FlowStage, agent: string): FlowStagePlan => ({ stage, agent, spares: [], why: '', namedByHuman: false });

@@ -164,6 +164,29 @@ test('вопрос на разборе, пауза с Continue, приёмка �
   await expect(panel.locator('[data-proposal-start]')).toHaveCount(0);
   expect(errors).toEqual([]);
 
+  // 7.6б: вид «With a team» показывает те же карточки; настройки команды переживают закрытие окна настроек.
+  await window.locator('[data-with-team]:visible').click();
+  await expect(window.locator('[data-team-count]:visible')).toHaveText('1');
+  await window.locator('[data-team-kind="analysis"]:visible').click();
+  await expect(window.locator('article[data-task]:visible')).toHaveCount(0);
+  await window.locator('[data-team-kind="change"]:visible').click();
+  await expect(window.locator('article[data-task]:visible')).toHaveCount(1);
+  await window.screenshot({ path: test.info().outputPath('team-view.png') });
+  const settings = async (): Promise<void> => { await window.locator('[data-flow-menu]:visible').click(); await window.locator('[data-flow-settings]').click(); };
+  await settings();
+  await window.locator('[data-flow-check]').uncheck();
+  await window.screenshot({ path: test.info().outputPath('flow-settings.png') });
+  await window.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+  await expect(window.getByRole('dialog')).toHaveCount(0);
+  await settings();
+  await expect(window.locator('[data-flow-check]')).not.toBeChecked();
+  await window.keyboard.press('Escape');
+  await window.locator('[data-new-task]:visible').click();
+  await window.getByRole('dialog').getByRole('radio', { name: /A team/ }).click();
+  await expect(window.getByRole('dialog').getByRole('button', { name: 'Create and start' })).toBeVisible();
+  await window.keyboard.press('Escape');
+  await window.locator('[data-with-team]:visible').click();
+
   // К1: после команды в списке есть скрытая работа, а перезапуск всё равно открывает прежнюю с вкладкой Flow.
   await app!.evaluate(({ session }) => session.defaultSession.flushStorageData());
   await window.waitForTimeout(1_000);

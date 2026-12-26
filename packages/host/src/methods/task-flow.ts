@@ -97,7 +97,9 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
       // Запуск вместе с теми, которые он продолжает: прошлые круги не пропадают после resume и Return из Done.
       const chain = new Set(run === null ? [] : flowRunChain(db(), run).map(({ id }) => id));
       const parse = all.find(({ id }) => id === proposal?.attemptId);
-      const developed = round.findLast(({ stage, state }) => stage === 'develop' && state === 'finished');
+      // Отчёт команды, а без него — слова разработчика.
+      const developed = round.findLast(({ stage, state }) => stage === 'report' && state === 'finished')
+        ?? round.findLast(({ stage, state }) => stage === 'develop' && state === 'finished');
       return {
         path: project.path, attempts: [...(parse ? [parse] : []), ...round], projectId, seq: project.seq, criteriaVersion: task.criteriaVersion,
         proposal: proposal && {

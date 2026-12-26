@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   answerFlow, askFlow, changeFlowCriteria, changeFlowStages, closeWorkDb, continueFlow, createTask, implementFlow, grantTrust, isAlive, openTaskProject, processStartedAt, readFlowAttempts, readFlowCriteria, readFlowFindings, readFlowKeptCopies, readFlowProcess,
   readFlowProposal, readFlowQuestions, readFlowRun, readFlowSteps, readMap, readTask, recordFlowAttempt, requestFlow, resumeFlow, returnFlow, saveConfig, splitFlow, startFlow, stopFlow, submitFlow, workDb,
-  type FlowAttempt, type FlowRun, type FlowStage, type FlowStagePlan, type ParleyAgent, type SessionActivity, type TaskCommand,
+  type FlowAttempt, type FlowRun, type FlowStage, type FlowStagePlan, type ParleyAgent, type SessionActivity, type TaskCommand, DEFAULT_FLOW_SETTINGS, setTaskSettings,
 } from '@parley/core';
 import { refKey, type SessionRef } from '@parley/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -611,6 +611,33 @@ describe('части одновременно (7.9в)', () => {
   });
 });
 
+describe('план, деление и отчёт (7.9а.2)', () => {
+  it('план доходит до деления и разработчика, отчёт идёт последним и с тем, что сдал разработчик', async () => {
+    const runId = await start([plan('plan'), plan('split'), plan('develop'), plan('report')]);
+    const hand = async (attempt: FlowAttempt, summary: string, output?: unknown): Promise<void> => {
+      await submitFlow(db(), command(`${attempt.workId}/${attempt.sessionId}`), {
+        taskId: attempt.taskId, attemptId: attempt.id, criteriaVersion: attempt.criteriaVersion, summary, artifacts: [], ...(output === undefined ? {} : { output }),
+      });
+      await turn(attempt);
+    };
+    await hand(await stageOf(runId, 'plan'), 'Paint it in theme.css');
+    const split = await stageOf(runId, 'split');
+    expect(split.brief).toContain('Paint it in theme.css');
+    const [criterion] = readFlowCriteria(db(), runOf(runId).taskId);
+    await hand(split, 'One part', { parts: [{ id: 'a', title: 'Theme', criterionIds: [criterion!.id], after: [] }] });
+    const develop = await stageOf(runId, 'develop');
+    expect(develop.brief).toContain('Paint it in theme.css');
+    expect(develop.brief).toContain('You do part 1: Theme.');
+    await writeFile(path.join(develop.copyPath!, 'b.txt'), 'blue\n');
+    await hand(develop, 'Painted the button');
+    const report = await stageOf(runId, 'report');
+    expect(report.brief).toContain('Painted the button');
+    await hand(report, 'The button is blue');
+    await until(() => runOf(runId).state === 'review');
+    expect(attemptsOf(runId).map(({ stage, state }) => [stage, state])).toEqual([['plan', 'finished'], ['split', 'finished'], ['develop', 'finished'], ['report', 'finished']]);
+  });
+});
+
 describe('Оркестратор', () => {
   it('встроенный ведёт разбор без чужой инструкции; условия человека из формы и с карточки в предложении обязательны', async () => {
     const runId = await start([plan('develop')]);
@@ -628,6 +655,33 @@ describe('Оркестратор', () => {
     expect(await engine.proposalProblems(project, fresh, { ...output, criteria: [{ text: 'Fast', author: 'human' }] })).toEqual([]);
     expect(await engine.questionProblems(project, fresh, 'May dev test it?')).toHaveLength(1);
     expect(await engine.questionProblems(project, { ...fresh, input: { wishes: 'Let dev build it' } }, 'May dev test it?')).toEqual([]);
+  });
+
+  it('«Check before the start» выключен: готовое предложение стартует само и один раз; включённую проверку смена настройки не отменяет', async () => {
+    const off = { ...DEFAULT_FLOW_SETTINGS, checkBeforeStart: false };
+    const ask = async (): Promise<FlowAttempt> => {
+      const { task } = await createTask(db(), command(), { title: 'Blue button' });
+      const { launch, baseSha } = await engine.planParse(project, task.id, 'planner', { criteria: ['It is blue'], wishes: '' });
+      await requestFlow(db(), command(), { taskId: task.id, version: task.version }, launch, baseSha);
+      return running(() => readFlowAttempts(db(), task.id)[0]!);
+    };
+    const answer = async (parse: FlowAttempt): Promise<void> => {
+      await submitFlow(db(), command(`${parse.workId}/${parse.sessionId}`), {
+        taskId: parse.taskId, attemptId: parse.id, criteriaVersion: parse.criteriaVersion, summary: 'Plan', artifacts: [],
+        output: { title: 'Blue button', route: 'change', criteria: [{ text: 'It is blue', author: 'human' }], stages: [plan('develop')] },
+      });
+      await turn(parse);
+      await until(() => readFlowAttempts(db(), parse.taskId)[0]!.state === 'finished');
+    };
+    const checked = await ask();
+    await setTaskSettings(db(), command(), { stallHours: 72, previous: 72, flow: off, previousFlow: DEFAULT_FLOW_SETTINGS });
+    await answer(checked);
+    expect(readTask(db(), projectId, checked.taskId)!.column).toBe('backlog');
+
+    const unchecked = await ask();
+    await answer(unchecked);
+    await until(() => readTask(db(), projectId, unchecked.taskId)!.column === 'in-progress');
+    expect(readTask(db(), projectId, checked.taskId)!.column).toBe('backlog');
   });
 });
 

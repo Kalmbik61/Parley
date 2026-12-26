@@ -64,6 +64,19 @@ describe('кто ведёт разбор', () => {
   });
 });
 
+describe('настройки Flow (§7.8)', () => {
+  it('выключенного вендора Оркестратору не предлагают, а свой вендор и модель Оркестратора заменяют модель агента', async () => {
+    const lead = await orchestrator.lead('/project', null, { provider: null, model: null, vendors: ['two'] });
+    expect(lead).toMatchObject({ agent: { provider: 'two', model: 'large' } });
+    expect('roster' in lead && lead.roster[0]!.unavailable).toContain('switched off');
+    const own = await orchestrator.lead('/project', null, { provider: 'three', model: null, vendors: null });
+    expect('agent' in own && [own.agent.provider, own.agent.model]).toEqual(['three', undefined]);
+    busy = { three: { reason: 'setup', text: 'Sign in first' } };
+    expect(await orchestrator.lead('/project', null, { provider: 'three', model: null, vendors: null })).toEqual({ problem: 'Sign in first' });
+    expect(await orchestrator.problems('/project', proposal(), [], { vendors: ['two'] })).toEqual([expect.stringContaining('switched off')]);
+  });
+});
+
 describe('что принять', () => {
   it('верное предложение проходит', async () => {
     expect(await problems()).toEqual([]);
@@ -79,8 +92,10 @@ describe('что принять', () => {
   it('анализу тесты и ревью не нужны, а агенты проверяются те же; решённое человеком изменение анализом не станет', async () => {
     const analysis = { route: 'analysis' as const, criteria: [], stages: [stage('discuss'), stage('discuss', { agent: 'tester' })] };
     expect(await problems(analysis)).toEqual([]);
+    // Утверждают план изменения: у анализа плана нет.
+    expect(await orchestrator.problems('/project', proposal(analysis), [], { approvePlan: true })).toEqual([]);
     expect(await problems({ ...analysis, stages: [stage('discuss'), stage('discuss', { agent: 'ghost' })] })).toEqual([expect.stringContaining('output.stages[1].agent "ghost"')]);
-    expect(await orchestrator.problems('/project', proposal(analysis), [], true)).toEqual([expect.stringContaining('output.route must be "change"')]);
+    expect(await orchestrator.problems('/project', proposal(analysis), [], { implement: true })).toEqual([expect.stringContaining('output.route must be "change"')]);
   });
 
   it('агент и запасной не из списка, без провайдера, не готовый или с негодной моделью отклонены', async () => {
