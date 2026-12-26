@@ -1,7 +1,7 @@
 /** Git флоу (7.3в): только настоящие временные репозитории. */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -160,7 +160,7 @@ describe('снимок', () => {
     write(copy.path, '.env', 'KEY=1');
     write(copy.path, 'local/data.json', '{}');
     write(copy.path, '.claude/commands/mine.md', 'mine');
-    const kept = { removed: false, reason: 'excluded', files: ['.env', 'local/', '.claude/commands/mine.md'] };
+    const kept = { removed: false, reason: 'excluded', files: ['.claude/commands/mine.md', '.env', 'local/data.json'] };
     expect(await removeFlowCopy(project, copy, 'none')).toEqual(kept);
     await taken({ number: 2 });
     expect(await removeFlowCopy(project, copy, { ...snapshot, number: 2 })).toEqual(kept);
@@ -182,12 +182,24 @@ describe('снимок', () => {
     write(copy.path, '.env.test', 'KEY=2');
     write(copy.path, 'local/deep/edited.json', '[]');
     write(copy.path, 'src/build/plan.ts', 'x');
-    const files = ['.env.test', 'local/deep/edited.json', 'src/build/'];
+    const files = ['.env.test', 'local/deep/edited.json', 'src/build/plan.ts'];
     expect(await copyLeftovers(project, copy, snapshot)).toEqual(files);
     expect(await removeFlowCopy(project, copy, snapshot)).toMatchObject({ removed: false, reason: 'excluded' });
     for (const [name, text] of [['.env.test', 'KEY=1'], ['local/deep/edited.json', '{}']] as const) write(copy.path, name, text);
     rmSync(path.join(copy.path, 'src'), { recursive: true });
     expect(await removeFlowCopy(project, copy, snapshot)).toEqual({ removed: true, branchDeleted: true });
+  });
+
+  it('внутри закрытой папки данных называет и out, и журналы, кроме кэшей; непрочитанную папку — одной строкой', async () => {
+    appendFileSync(path.join(project, '.git/info/exclude'), '\ndata/\nout/\n*.log\n');
+    for (const name of ['data/out/result.csv', 'data/logs/run.jsonl', 'data/report.log', 'data/node_modules/x.js', 'data/closed/x', 'out/main.js', 'debug.log']) write(copy.path, name, 'x');
+    const closed = path.join(copy.path, 'data/closed');
+    chmodSync(closed, 0);
+    const files = ['data/closed', 'data/logs/run.jsonl', 'data/out/result.csv', 'data/report.log'];
+    expect(await copyLeftovers(project, copy, null)).toEqual(files);
+    const kept = await removeFlowCopy(project, copy, 'none');
+    chmodSync(closed, 0o755);
+    expect(kept).toMatchObject({ removed: false, reason: 'excluded', files: expect.arrayContaining(files) });
   });
 
   it('повтор берёт ту же ссылку и копию не читает; без изменений снимок — сама база', async () => {
@@ -572,8 +584,11 @@ describe('уборка', () => {
     git(copy.path, 'add', 'staged.txt');
     rmSync(path.join(copy.path, 'staged.txt'));
     write(copy.path, 'ignored/data.json', '{}');
+    write(copy.path, 'ignored/node_modules/x.js', 'x');
+    write(copy.path, 'nested/inner/work.txt', 'w');
+    git(path.join(copy.path, 'nested/inner'), 'init', '-q');
     write(copy.path, '.omc/noise.json', '{}');
-    expect(await copyLeftovers(project, copy, snapshot)).toEqual(['a.txt', 'ignored/', 'staged.txt']);
+    expect(await copyLeftovers(project, copy, snapshot)).toEqual(['a.txt', 'ignored/data.json', 'nested/inner', 'nested/inner/.git', 'nested/inner/work.txt', 'staged.txt']);
     const owner = { runId: 'run-1', attemptId: 'dev-1' };
     rmSync(path.join(git(copy.path, 'rev-parse', '--absolute-git-dir'), 'parley-flow'));
     await expect(copyLeftovers(project, copy, snapshot)).rejects.toMatchObject({ code: 'copy-replaced' });

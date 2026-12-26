@@ -188,8 +188,9 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
       const flow = ready();
       const { project, task } = cardOf(projectId, taskId);
       try {
-        attemptOf(projectId, taskId, attemptId);
-        if (!readFlowKeptCopies(db(), projectId, taskId).has(attemptId)) throw conflict();
+        const { copyPath } = attemptOf(projectId, taskId, attemptId);
+        // Папки уже нет — ответит движок: повтор удачного удаления не ошибка.
+        if (copyPath === null || (existsSync(path.resolve(project.path, copyPath)) && !readFlowKeptCopies(db(), projectId, taskId).has(attemptId))) throw conflict();
         const answer = await flow.removeCopy(project.path, attemptId, seen ?? null);
         if (answer.removed) dispatcher?.cardChanged(project.path, task.number);
         return answer;

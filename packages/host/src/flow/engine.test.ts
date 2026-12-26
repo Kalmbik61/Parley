@@ -1,6 +1,6 @@
 /** Движок флоу (7.3г): настоящие база, git, карта и процессы-заглушки; обрыв хоста до и после каждой границы. */
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { appendFile, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -40,7 +40,7 @@ const mortal = vi.hoisted(() => (names: string[], module: Record<string, unknown
 vi.mock('@parley/core', async (original) => mortal([
   'createPendingSession', 'recordFlowAttempt', 'beginFlowProcess', 'recordFlowProcess', 'settleFlowStep', 'beginFlowStage', 'beginFlowCapture', 'finishFlowStage', 'publishFlow', 'finishFlowStop',
 ], await original()));
-vi.mock('./git.js', async (original) => mortal(['claimCopy', 'takeSnapshot', 'moveFlowHead', 'issueBranch', 'removeFlowCopy'], await original()));
+vi.mock('./git.js', async (original) => mortal(['claimCopy', 'takeSnapshot', 'moveFlowHead', 'issueBranch', 'removeFlowCopy', 'discardFlowCopy'], await original()));
 
 /** Система, где не узнать, кто работает в папке. */
 const blind = vi.hoisted(() => ({ on: false }));
@@ -422,8 +422,84 @@ describe('обрыв хоста', () => {
     await writeFile(path.join(attempt.copyPath!, 'late.txt'), 'late');
     const second = await engine.removeCopy(project, attempt.id, first.removed ? null : first.seen);
     expect(second).toMatchObject({ removed: false, files: ['late.txt', 'only-here.txt'] });
-    expect(await engine.removeCopy(project, attempt.id, second.removed ? null : second.seen)).toEqual({ removed: true });
+    // Те же имена, но другое содержимое: согласие тоже новое.
+    await writeFile(path.join(attempt.copyPath!, 'late.txt'), 'edited');
+    const third = await engine.removeCopy(project, attempt.id, second.removed ? null : second.seen);
+    expect(third).toMatchObject({ removed: false, files: ['late.txt', 'only-here.txt'], total: 2 });
+    const seen = third.removed ? null : third.seen;
+    blind.on = true;
+    await expect(engine.removeCopy(project, attempt.id, seen)).rejects.toThrow(/could not check which programs work in/);
+    blind.on = false;
+    expect(await Promise.all([engine.removeCopy(project, attempt.id, seen), engine.removeCopy(project, attempt.id, seen)])).toEqual([{ removed: true }, { removed: true }]);
     expect([existsSync(attempt.copyPath!), readFlowKeptCopies(db(), attempt.projectId, attempt.taskId).size]).toEqual([false, 0]);
+  });
+
+  describe('оставленная копия', () => {
+    /** Копия разработки, оставленная из-за файла под .gitignore. */
+    async function leftover(prepare: (local: string) => void = () => {}): Promise<{ attempt: FlowAttempt; local: string }> {
+      await appendFile(path.join(project, '.git', 'info', 'exclude'), 'local/\n');
+      const runId = await start([plan('develop')]);
+      const { copyPath, ...develop } = await stageOf(runId, 'develop');
+      const local = path.join(copyPath!, 'local');
+      mkdirSync(local);
+      writeFileSync(path.join(local, 'data.json'), 'only here');
+      prepare(local);
+      await finish({ copyPath, ...develop });
+      await until(() => attemptsOf(runId)[0]!.reason?.startsWith('copy kept') === true);
+      return { attempt: attemptsOf(runId)[0]!, local };
+    }
+    async function listed(attempt: FlowAttempt, seen: string | null = null) {
+      const answer = await engine.removeCopy(project, attempt.id, seen);
+      if (answer.removed) throw new Error('The copy is gone');
+      return answer;
+    }
+
+    it('показаны первые 200 имён, а согласия заново просит и правка непоказанного файла, и правка того же размера', async () => {
+      const { attempt, local } = await leftover((at) => { for (let i = 0; i < 300; i += 1) writeFileSync(path.join(at, `f${String(i).padStart(3, '0')}`), 'x'); });
+      const first = await listed(attempt);
+      expect([first.files.length, first.total, first.files.includes('local/f299')]).toEqual([200, 301, false]);
+      writeFileSync(path.join(local, 'f299'), 'xy');
+      const second = await listed(attempt, first.seen);
+      writeFileSync(path.join(local, 'data.json'), 'ONLY HERE');
+      const third = await listed(attempt, second.seen);
+      expect(await engine.removeCopy(project, attempt.id, third.seen)).toEqual({ removed: true });
+    });
+
+    it('новый коммит во вложенном репозитории просит согласия заново', async () => {
+      const inner = (local: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-C', path.join(local, 'repo'), ...args], { stdio: 'ignore' });
+      const { attempt, local } = await leftover((at) => { mkdirSync(path.join(at, 'repo')); inner(at, 'init', '-q'); inner(at, 'commit', '-q', '--allow-empty', '-m', '1'); });
+      const { files, seen } = await listed(attempt);
+      expect(files).toEqual(['local/data.json', 'local/repo/.git']);
+      await sleep(20);
+      inner(local, 'commit', '-q', '--allow-empty', '-m', '2');
+      expect((await listed(attempt, seen)).seen).not.toBe(seen);
+    });
+
+    it('папку, которую не прочесть, называет и не начинает удалять то, что не сотрёт', async () => {
+      const closed = path.join('local', 'closed');
+      const { attempt, local } = await leftover((at) => { mkdirSync(path.join(at, 'closed')); writeFileSync(path.join(at, 'closed/x'), 'x'); chmodSync(path.join(at, 'closed'), 0); });
+      try {
+        const { files, seen } = await listed(attempt);
+        expect(files).toEqual([closed, 'local/data.json']);
+        expect(readFlowKeptCopies(db(), attempt.projectId, attempt.taskId).get(attempt.id)?.files).toEqual(files);
+        await expect(engine.removeCopy(project, attempt.id, seen)).rejects.toThrow(/could not remove .*EACCES/);
+        expect(existsSync(path.join(local, 'data.json'))).toBe(true);
+      } finally {
+        chmodSync(path.join(attempt.copyPath!, closed), 0o755);
+      }
+    });
+
+    it.each(['before', 'after'] as const)('обрыв хоста вокруг удаления (%s): повтор доводит до конца', async (when) => {
+      const { attempt } = await leftover();
+      const { seen } = await listed(attempt);
+      crash.at = 'discardFlowCopy';
+      crash.when = when;
+      await expect(engine.removeCopy(project, attempt.id, seen)).rejects.toThrow();
+      await reboot();
+      expect(existsSync(attempt.copyPath!)).toBe(when === 'before');
+      expect(await engine.removeCopy(project, attempt.id, seen)).toEqual({ removed: true });
+      expect(existsSync(attempt.copyPath!)).toBe(false);
+    });
   });
 
   it('две готовые задачи идут в порядке Start при медленной подготовке первой и после перезапуска', async () => {

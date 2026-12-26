@@ -50,15 +50,20 @@ const SERVICE_DIRS = [...STATE_DIRS, ...HOOK_DIRS];
 /** Вместо папки может стоять ссылка: маска берёт и само имя. */
 const masksOf = (dirs: readonly string[], magic: string): string[] => dirs.flatMap((dir) => [`:(${magic})**/${dir}`, `:(${magic})**/${dir}/**`]);
 const SERVICE_EXCLUDES = masksOf(SERVICE_DIRS, 'exclude,glob');
-/** Игнорируемое, которое появляется само: зависимости, сборка, кэши, журналы и то, что пишет себе Claude Code. */
-const ORDINARY_DIRS = new Set([
-  'node_modules', 'bower_components', '.venv', 'venv', 'dist', 'obj', 'out-tsc', 'coverage', '.nyc_output', 'test-results', 'playwright-report', 'logs', 'tmp',
-  '.next', '.nuxt', '.svelte-kit', '.turbo', '.nx', '.cache', '.parcel-cache', '.vite', '.gradle', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox',
+/** Зависимости и кэши: игнорируемое, которое появляется само, где бы ни лежало. */
+const CACHE_DIRS = new Set([
+  'node_modules', 'bower_components', '.venv', 'venv', '.nyc_output', '.next', '.nuxt', '.svelte-kit', '.turbo', '.nx', '.cache', '.parcel-cache', '.vite', '.gradle',
+  '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox',
 ]);
+const CACHE_FILE = /\.(?:pyc|tsbuildinfo)$|(?:^|\/)(?:\.DS_Store|\.eslintcache)$/;
+const isCache = (name: string): boolean => name.split('/').some((part) => CACHE_DIRS.has(part)) || CACHE_FILE.test(name);
+/** Сборка и журналы — только когда их закрыло само правило `.gitignore`: внутри закрытой папки данных такое же имя носят и данные. */
+const OUTPUT_DIRS = new Set(['dist', 'obj', 'out-tsc', 'coverage', 'test-results', 'playwright-report', 'logs', 'tmp']);
 /** Так называют и папку исходников: под `src` она не обычная. */
 const BUILD_DIRS = new Set(['build', 'bin', 'out', 'target', 'vendor']);
-const isOrdinary = (name: string): boolean => name.split('/').some((part, i, parts) => ORDINARY_DIRS.has(part) || (BUILD_DIRS.has(part) && !parts.slice(0, i).includes('src')));
-const ORDINARY_FILE = /\.(?:log|pyc|tsbuildinfo)$|(?:^|\/)(?:\.DS_Store|\.eslintcache)$/;
+const isOutput = (name: string): boolean => name.endsWith('.log')
+  || name.split('/').some((part, i, parts) => OUTPUT_DIRS.has(part) || (BUILD_DIRS.has(part) && !parts.slice(0, i).includes('src')));
+/** То, что пишет себе Claude Code. */
 const CLAUDE_FILE = /^\.claude\/(?:settings\.local\.json|scheduled_tasks\.(?:lock|json)|agent-registry\.json|assistant-daemon-state\.json|first-run|routines|worktrees|checkpoints|mailbox|agent-memory-local)(?:\/|$)/;
 
 interface GitOptions { env?: NodeJS.ProcessEnv; input?: string }
@@ -697,9 +702,13 @@ export async function copyLeftovers(projectPath: string, copy: WorktreeInfo, sna
     const base = await treeEntries(projectPath, copy.base);
     const { full, entries, contested } = await buildTree(at, file, base, temp);
     const [names, contents] = [new Set(entries.map((entry) => entry.name)), new Set([...entries, ...base].map((entry) => entry.oid))];
+    const inner: string[] = [];
+    for (const { path: name } of contested) {
+      if (name !== null) inner.push(name, ...existsSync(path.join(at.dir, name)) ? await ownFiles(at.dir, path.resolve(projectPath), name) : []);
+    }
     return [...new Set([
       ...fields(await git(projectPath, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', saved?.sha ?? copy.base, full])),
-      ...contested.flatMap((item) => item.path ?? []),
+      ...inner,
       ...(index?.entries ?? []).filter((entry) => !names.has(entry.name) && !isHookFile(entry.name) && !contents.has(entry.oid)).map((entry) => entry.name),
       ...await ignoredFiles(projectPath, copy),
     ])].sort();
@@ -744,32 +753,32 @@ export async function removeUnclaimedCopy(projectPath: string, copy: WorktreeInf
 
 /**
  * Новое под `.gitignore`, кроме обычного: снимок такое не берёт, `git status` не показывает, а копия — единственное место, где оно
- * есть. Папку, закрытую целиком, git называет одной строкой; `.claude` и `.agents` смотрим по файлам: туда Parley ставит свои навыки.
+ * есть. Папку, закрытую целиком, git называет одной строкой, а мы — по файлам: человек соглашается на то, что видит.
  * Такое же, как в папке проекта, не в счёт: его принёс `.worktreeinclude`.
  */
 async function ignoredFiles(projectPath: string, copy: WorktreeInfo): Promise<string[]> {
   const at = await openCopy(projectPath, copy);
   const status = fields(await git(at.dir, [...at.pin, 'status', '--porcelain', '-z', '--no-renames', '--ignored=matching', '--untracked-files=all', '--ignore-submodules=all']));
-  const agents = ['.claude', '.agents'];
-  const names = status.filter((line) => line.startsWith('!! ')).map((line) => line.slice(3)).filter((name) => !agents.includes(name.split('/')[0]!));
-  names.push(...fields(await git(at.dir, [...at.pin, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', ...agents])));
-  const found = names.filter((name) => !isServiceFile(name) && !isOrdinary(name) && !ORDINARY_FILE.test(name) && !CLAUDE_FILE.test(name) && !isBuiltinSkillPath(name));
   const own: string[] = [];
-  for (const name of found) own.push(...await unlike(at.dir, path.resolve(projectPath), name));
+  for (const line of status) if (line.startsWith('!! ') && !isOutput(line.slice(3))) own.push(...await ownFiles(at.dir, path.resolve(projectPath), line.slice(3)));
   return own;
 }
 
-/** Что из `name` не совпадает с таким же путём в `project`. Папки там нет — она называется целиком. */
-async function unlike(dir: string, project: string, name: string): Promise<string[]> {
+/** Файлы `name` и всего внутри, кроме кэшей и таких же, как в `project`. Каталог `.git` вложенного репозитория и папка, которую не прочесть, — одной строкой. */
+async function ownFiles(dir: string, project: string, name: string): Promise<string[]> {
+  if (isServiceFile(name) || isCache(name) || CLAUDE_FILE.test(name) || isBuiltinSkillPath(name)) return [];
   const [mine, theirs] = [path.join(dir, name), path.join(project, name)];
-  const [here, there] = [await lstat(mine), await lstat(theirs).catch(() => null)];
-  if (here.isDirectory() && there?.isDirectory()) {
+  const [here, there] = [await lstat(mine).catch(() => null), await lstat(theirs).catch(() => null)];
+  if (here === null) return [name];
+  if (here.isDirectory() && path.basename(name) !== '.git') {
     const inside: string[] = [];
-    for (const entry of await readdir(mine)) inside.push(...await unlike(dir, project, path.posix.join(name, entry)));
+    const entries = await readdir(mine).catch(() => null);
+    if (entries === null) return [name];
+    for (const entry of entries) inside.push(...await ownFiles(dir, project, path.posix.join(name, entry)));
     return inside;
   }
   const same = here.isSymbolicLink() ? there?.isSymbolicLink() === true && await readlink(mine) === await readlink(theirs)
-    : here.isFile() && there?.isFile() === true && here.size === there.size && await hashFile(mine) === await hashFile(theirs);
+    : here.isFile() && there?.isFile() === true && here.size === there.size && await Promise.all([hashFile(mine), hashFile(theirs)]).then(([a, b]) => a === b, () => false);
   return same ? [] : [name];
 }
 

@@ -6,6 +6,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { access, constants, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
@@ -16,7 +17,7 @@ import {
   type FlowAttempt, type FlowAttemptStage, type FlowEngineWait, type FlowLaunch, type FlowPendingStep, type FlowRun,
   type ParsedAgent, type ParleyAgent, type SessionActivity, type SessionNeed, type TaskCommand, type WorktreeInfo,
 } from '@parley/core';
-import type { SendResult, SessionRef } from '@parley/protocol';
+import type { SendResult, SessionRef, TaskFlowCopyRemoval } from '@parley/protocol';
 import type { ActivityService } from '../activity/activity-service.js';
 import { HostError } from '../errors.js';
 import { hostText, type HostText } from '../host-text.js';
@@ -64,6 +65,11 @@ export interface RunningFlowEngine extends FlowEngine {
 
 /** Через сколько повторить поручение, которое терминал не принял, и сколько терпеть неудачный снимок. */
 const RESEND_MS = 5_000;
+/** Сколько имён файлов оставленной копии показать; всего их сколько угодно. */
+const SHOWN_FILES = 200;
+/** Команду git и его советы человеку не показываем: причина — в строках между ними, имена файлов — в последних. */
+const saidBy = (error: unknown): string =>
+  (error as Error).message.split('\n').filter((line) => line.trim() !== '' && !/^(?:Command failed|hint):/.test(line)).slice(0, 8).join(' ').slice(0, 500);
 const copyOf = (attempt: FlowAttempt): WorktreeInfo | null =>
   (attempt.copyPath === null || attempt.branch === null || attempt.baseSha === null ? null : { path: attempt.copyPath, branch: attempt.branch, base: attempt.baseSha, createdAt: null } as WorktreeInfo);
 
@@ -205,9 +211,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
         unsaved.set(attempt.id, since);
         if (Date.now() - since >= RESEND_MS) {
           unsaved.delete(attempt.id);
-          // Команду git и его советы человеку не показываем: причина — в строках между ними, имена файлов — в последних.
-          const said = (error as Error).message.split('\n').filter((line) => line.trim() !== '' && !/^(?:Command failed|hint):/.test(line)).slice(0, 8).join(' ').slice(0, 500);
-          await wait(attempt, { reason: 'setup', stage: attempt.stage, agent: attempt.agent, detail: hostText('flowSaveFailed', { error: said }).english });
+          await wait(attempt, { reason: 'setup', stage: attempt.stage, agent: attempt.agent, detail: hostText('flowSaveFailed', { error: saidBy(error) }).english });
         }
         throw error;
       });
@@ -240,12 +244,14 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     try {
       await sessions.close(ref);
       const taken = snapshotOf(attempt);
-      const removed = await removeFlowCopy(projectPath, copy, attempt.stage === 'develop' ? taken ?? 'none' : null);
+      const removed = await removeFlowCopy(projectPath, copy, attempt.stage === 'develop' ? taken ?? 'none' : null)
+        // Не вышло даже сверить: копия на месте, и человек должен о ней узнать.
+        .catch((error: unknown) => { deps.log.warn('копия этапа не убрана', { attemptId, error: String(error) }); return { removed: false, reason: 'refused' } as const; });
       if (removed.removed) return;
       const files = await copyLeftovers(projectPath, copy, taken).catch(() => []);
       const reason = [`copy kept: ${removed.reason}`, files.join(', ')].filter(Boolean).join(' ').slice(0, 500);
       if (attempt.reason === reason) return;
-      await keepFlowCopy(db(), commandOf(attempt.projectId), attemptId, reason, { why: removed.reason, files: files.slice(0, 200), total: files.length, bytes: await duSize(path.resolve(projectPath, copy.path)) });
+      await keepFlowCopy(db(), commandOf(attempt.projectId), attemptId, reason, { why: removed.reason, files: files.slice(0, SHOWN_FILES), total: files.length, bytes: await duSize(path.resolve(projectPath, copy.path)) });
     } catch (error) {
       deps.log.warn('копия этапа не убрана', { attemptId, error: String(error) });
     }
@@ -441,6 +447,38 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
 
   /** Попытки, о которых человек уже прочёл, что проверить их процесс нечем. */
   const unchecked = new Set<string>();
+
+  /** Убирают оставленные копии по одной: второй запрос видит итог первого. */
+  let removing: Promise<unknown> = Promise.resolve();
+  async function removeKept(projectPath: string, attemptId: string, seen: string | null): Promise<TaskFlowCopyRemoval> {
+    const attempt = readFlowAttempt(db(), attemptId);
+    const [ref, copy] = attempt ? [refOf(projectPath, attempt), copyOf(attempt)] : [null, null];
+    if (!attempt || !ref || !copy || attempt.projectId !== projectOf(projectPath) || !flowAttemptEnded(attempt.state) || busy(ref)) throw new HostError('conflict', hostText('flowStepStale'));
+    const folder = path.resolve(projectPath, copy.path);
+    if (!existsSync(folder)) return { removed: true };
+    const working = await copyProcesses(folder);
+    if (working === null) throw new HostError('conflict', hostText('flowCopyUnchecked', { path: folder }));
+    if (working.length > 0) throw new HostError('conflict', hostText('flowCopyBusy', { pid: working.join(', '), path: folder }));
+    try {
+      const files = await copyLeftovers(projectPath, copy, snapshotOf(attempt));
+      // Правка уже показанного файла тоже просит согласия заново.
+      const states = await Promise.all(files.map(async (name) => {
+        const now = await lstat(path.join(folder, name)).catch(() => null);
+        // Папку без прав git не сотрёт, а остальное к тому времени уже удалит: отказываем до начала.
+        if (seen !== null && now?.isDirectory()) await access(path.join(folder, name), constants.R_OK | constants.W_OK | constants.X_OK);
+        return [name, now && now.size, now && now.mtimeMs];
+      }));
+      const now = createHash('sha256').update(JSON.stringify(states)).digest('hex');
+      if (seen !== now) return { removed: false, path: folder, files: files.slice(0, SHOWN_FILES), total: files.length, bytes: await duSize(folder), seen: now };
+      await discardFlowCopy(projectPath, copy, { runId: attempt.runId ?? attempt.id, attemptId });
+    } catch (error) {
+      throw new HostError('conflict', error instanceof FlowGitError && error.code === 'copy-replaced'
+        ? hostText('flowCopyForeign', { path: folder }) : hostText('flowCopyNotRemoved', { path: folder, error: saidBy(error) }));
+    }
+    await keepFlowCopy(db(), commandOf(attempt.projectId), attemptId, 'copy removed by the person');
+    return { removed: true };
+  }
+
   const passes = new Map<string, Promise<void>>();
   const again = new Set<string>();
   const swept = new Set<string>();
@@ -577,24 +615,10 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       if (going()) await died(readFlowAttempt(db(), attemptId)!, 'stopped by the person').catch((error: unknown) => { if (going()) throw error; });
       wake(projectPath);
     },
-    async removeCopy(projectPath, attemptId, seen) {
-      const attempt = readFlowAttempt(db(), attemptId);
-      const [ref, copy] = attempt ? [refOf(projectPath, attempt), copyOf(attempt)] : [null, null];
-      if (!attempt || !ref || !copy || attempt.projectId !== projectOf(projectPath) || !flowAttemptEnded(attempt.state) || busy(ref)) throw new HostError('conflict', hostText('flowStepStale'));
-      const folder = path.resolve(projectPath, copy.path);
-      const working = await copyProcesses(folder);
-      if (working?.length) throw new HostError('conflict', hostText('flowCopyBusy', { pid: working.join(', '), path: folder }));
-      try {
-        const files = await copyLeftovers(projectPath, copy, snapshotOf(attempt));
-        const now = createHash('sha256').update(JSON.stringify(files)).digest('hex');
-        if (seen !== now) return { removed: false, path: folder, files, bytes: await duSize(folder), seen: now };
-        await discardFlowCopy(projectPath, copy, { runId: attempt.runId ?? attempt.id, attemptId });
-      } catch (error) {
-        if (error instanceof FlowGitError && error.code === 'copy-replaced') throw new HostError('conflict', hostText('flowCopyForeign', { path: folder }));
-        throw error;
-      }
-      await keepFlowCopy(db(), commandOf(attempt.projectId), attemptId, 'copy removed by the person');
-      return { removed: true };
+    removeCopy(projectPath, attemptId, seen) {
+      const next = removing.then(() => removeKept(projectPath, attemptId, seen));
+      removing = next.catch(() => {});
+      return next;
     },
     branchHead: (projectPath, branch) => readCommit(projectPath, `refs/heads/${branch}`),
   };
