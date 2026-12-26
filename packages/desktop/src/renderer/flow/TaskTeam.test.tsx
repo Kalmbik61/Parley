@@ -10,7 +10,7 @@ afterEach(cleanup);
 
 const task = makeTask(1);
 const view = (patch: Partial<TaskFlowView>): TaskFlowView => ({
-  projectId: task.projectId, seq: 1, criteriaVersion: 1, proposal: null, run: null, attempts: [], criteria: [], checks: [], questions: [], result: null,
+  projectId: task.projectId, seq: 1, criteriaVersion: 1, proposal: null, run: null, attempts: [], criteria: [], checks: [], questions: [], result: null, returns: [],
   agents: [{ id: 'builtin:developer', name: 'Developer', vendor: 'Claude', model: null, permission: 'auto', reportsHelpers: true }], ...patch,
 });
 const proposal: TaskFlowView['proposal'] = {
@@ -58,6 +58,12 @@ describe('TaskTeam', () => {
     expect(await screen.findByText('Which file?')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'a.md' }));
     await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.answer', expect.objectContaining({ questionId: 'q-1', answer: 'a.md' })));
+  });
+
+  it('причины возврата названы по кругам', async () => {
+    show(view({ run, returns: [{ round: 1, attemptId: 'attempt-2', stage: 'review', remarks: ['No tests'] }] }));
+    expect(await screen.findByText('No tests')).toBeTruthy();
+    expect(screen.getByText(S.flow.team.returns)).toBeTruthy();
   });
 
   it('сдвинутая ветка: приёмка спрашивает и повторяется только с согласия и с новым коммитом', async () => {

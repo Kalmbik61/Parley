@@ -220,7 +220,7 @@ describe('клавиши доски (6.6в)', () => {
     const onAdd = setup();
     for (const modifier of ['metaKey', 'ctrlKey', 'altKey', 'shiftKey']) press('KeyN', { [modifier]: true });
     expect(onAdd).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: S.flow.newTask.title }).getAttribute('aria-keyshortcuts')).toBe('N');
+    // Кнопка «New task» — в шапке Flow; доске остаётся её клавиша.
     cleanup();
     const hidden = setup({ keys: false });
     press('KeyN');

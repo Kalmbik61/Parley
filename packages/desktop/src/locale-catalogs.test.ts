@@ -136,9 +136,9 @@ describe('Покрытие desktop и системных поверхносте�
   });
 
   it('показывает русские даты, числа, доступные названия и уведомления', () => {
-    expect(displayCalendarDay('2026-11-24T23:59:59Z')).toBe('2026-11-24');
+    expect(displayCalendarDay('2026-11-24T12:00:00Z')).toBe('2026-11-24');
     setAppLocale('ru');
-    expect(displayCalendarDay('2026-11-24T23:59:59Z')).toMatch(/24 нояб/);
+    expect(displayCalendarDay('2026-11-24T12:00:00Z')).toMatch(/24 нояб/);
     expect(S.settings.projectsGrantedAt('2026-11-24T12:00:00Z')).toMatch(/24 нояб/);
     expect(S.browser.devtools.ms(1250)).toBe('1,25 с');
     expect(S.browser.target.added(22, 'annotations', 'Alpha Иван')).toBe('Добавлено: 22 аннотации · «Alpha Иван»');

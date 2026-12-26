@@ -20,7 +20,6 @@ import { ViewsMenu } from './ViewsMenu.js';
 import { fromSettings, viewSettings, type ViewsControl } from './views.js';
 import { FlowColumn } from './FlowColumn.js';
 import { useBoardKeys } from './board-keys.js';
-import { KeyHint } from './KeyHint.js';
 import { NO_SELECTION, keepVisible, selectTask } from './selection.js';
 import { DraggableTask, FlowDrag, type FlowColumnDrop, type FlowDragControl } from './FlowDrag.js';
 import { FlowLanes } from './FlowLanes.js';
@@ -242,7 +241,7 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
       if (event.key === 'Escape' && !event.defaultPrevented && selection.ids.length > 0) { event.preventDefault(); setSelection(NO_SELECTION); }
       else onMoveKey(event);
     }}>
-    {/* Панель задачи — под этим рядом: на узкой ширине она лежит поверх колонок и «New task» не закрывает. */}
+    {/* Панель задачи — под этим рядом: на узкой ширине она лежит поверх колонок, но не поверх этого ряда. */}
     <div className="flex min-w-0 flex-col gap-2 px-(--space-3) pt-(--space-3) empty:hidden">
       {problem !== null && (
         <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -261,11 +260,6 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
             </Button>
           )}
           <DisplayMenu display={display} onChange={next => { setDisplay(next); if (next.sort !== display.sort) onSortChange?.(next.sort); }} />
-          {onAdd !== undefined && (
-            <Button type="button" size="sm" className="ml-auto" data-new-task="" aria-keyshortcuts="N" onClick={() => onAdd('backlog')}>
-              {S.flow.newTask.title}<KeyHint>N</KeyHint>
-            </Button>
-          )}
           {views !== undefined && (
             <ViewsMenu control={views} current={viewSettings(display, filters)} selected={viewId} onSelect={view => {
               setViewId(view.id);

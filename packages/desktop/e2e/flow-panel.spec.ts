@@ -61,23 +61,20 @@ for (const [width, theme, locale] of [[1440, 'light', 'en'], [1440, 'dark', 'ru'
 }
 
 for (const [width, height] of [[800, 500], [800, 900], [400, 800]] as const) {
-  test(`панель задачи не закрывает «New task», ${width}×${height}`, async () => {
+  test(`панель задачи не закрывает верхний ряд доски, ${width}×${height}`, async () => {
     const page = await browser.newPage({ viewport: { width, height } });
     await page.goto(`${base}?count=14&theme=dark&locale=ru`);
     await page.locator('article[data-task="b-001"] button').filter({ hasText: 'Fixture task 1' }).click();
     const panel = page.locator('[data-task-panel]');
     await expect(panel).toBeVisible();
-    const add = page.locator('[data-new-task]');
-    const [button, box] = [(await add.boundingBox())!, (await panel.boundingBox())!];
+    const filter = page.locator('button[aria-keyshortcuts="F"]');
+    const [button, box] = [(await filter.boundingBox())!, (await panel.boundingBox())!];
     expect(button.y + button.height).toBeLessThanOrEqual(box.y + 1);
     expect(box.y + box.height).toBeLessThanOrEqual(height + 1);
     expect(box.height).toBeGreaterThan(height / 2);
-    // Щелчок мышью попадает в кнопку, а не в панель; с клавиатуры — Enter.
-    await add.click({ timeout: 2000 });
-    await add.focus();
-    await page.keyboard.press('Enter');
-    await expect(page.locator('body')).toHaveAttribute('data-added', '2');
-    if (shots !== undefined) await page.screenshot({ path: path.join(shots, `flow-panel-new-task-${width}x${height}.png`) });
+    // Щелчок мышью попадает в кнопку, а не в панель.
+    await filter.click({ trial: true, timeout: 2000 });
+    if (shots !== undefined) await page.screenshot({ path: path.join(shots, `flow-panel-top-row-${width}x${height}.png`) });
     await panel.focus();
     await page.keyboard.press('Escape');
     await expect(panel).toHaveCount(0);

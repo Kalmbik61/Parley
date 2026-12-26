@@ -16,10 +16,12 @@ import { useDispatchStore } from '../board/dispatch-store.js';
 import { useBoardStore } from '../board/board-store.js';
 import { columnRule } from '../board/column-rule.js';
 import { SuggestedStrip } from '../board/SuggestedStrip.js';
-import { Settings } from 'lucide-react';
+import { MoreHorizontal } from 'lucide-react';
 import { toast } from 'sonner';
 import { useHostSupports } from '../lib/capabilities.js';
 import { Button } from '../ui/button.js';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu.js';
+import { KeyHint } from './KeyHint.js';
 import { FlowSettings } from './FlowSettings.js';
 import { useParleyAgentsStore } from '../parley-agents/agents-store.js';
 import { ScheduleForm } from '../parley-agents/ScheduleForm.js';
@@ -54,12 +56,14 @@ import { decodeIpcError } from '../../shared/ipc-error.js';
 type RuleColumn = 'in-progress' | 'review';
 type FlowSection = 'overview' | 'board' | 'goals' | 'cycles';
 
-export function FlowProject({ bridge, project, header, fallback, visible }: {
+export function FlowProject({ bridge, project, header, fallback, visible, menu }: {
   bridge: ParleyBridge; project: BoardProject;
   /** Вкладка активна: доске достаются её клавиши. */
   visible?: boolean | undefined;
   /** Выбор проекта над доской. */
   header: ReactNode; fallback: ReactNode;
+  /** Пункты меню проекта «•••» помимо настроек Flow. */
+  menu?: ReactNode;
 }): JSX.Element {
   const { projectPath } = project;
   const [store] = useState(() => createTaskStore(bridge, projectPath));
@@ -280,10 +284,28 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
             ))}
           </nav>
         )}
-        {settingsSupported && state.projectId !== null && (
-          <Button type="button" size="icon-xs" variant="ghost" className="ml-auto shrink-0" data-flow-settings="" aria-label={S.flow.settings.title} title={S.flow.settings.title}
-            onClick={() => setSettingsOpen(true)}><Settings aria-hidden="true" /></Button>
-        )}
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {state.projectId !== null && (
+            <Button type="button" size="sm" data-new-task="" aria-keyshortcuts="N" onClick={() => { preset.current = {}; setAdding(true); }}>
+              {S.flow.newTask.title}<KeyHint>N</KeyHint>
+            </Button>
+          )}
+          {(menu !== undefined || settingsSupported) && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button type="button" size="icon-xs" variant="ghost" data-flow-menu="" aria-label={S.board.projectMenu} title={S.board.projectMenu}>
+                  <MoreHorizontal aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {settingsSupported && state.projectId !== null && (
+                  <DropdownMenuItem data-flow-settings="" onSelect={() => setSettingsOpen(true)}>{S.flow.settings.title}</DropdownMenuItem>
+                )}
+                {menu}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </div>
       </div>
       {settingsOpen && state.projectId !== null && <FlowSettings bridge={bridge} projectId={state.projectId} onClose={() => setSettingsOpen(false)} />}
       {/* Overview, как и доска, не размонтируется: возврат с доски сохраняет место прокрутки и набранный ответ. */}

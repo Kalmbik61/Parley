@@ -3,7 +3,6 @@
  * получает новую доску, проект в файлах и хост без `tasks.*` — прежнюю.
  */
 import { useEffect, useRef, useState } from 'react';
-import { MoreHorizontal } from 'lucide-react';
 import type { ParleyBridge } from '../../../shared/bridge.js';
 import { S } from '../../../shared/strings.js';
 import { workKey } from '../../../shared/work-keys.js';
@@ -12,7 +11,7 @@ import { useBoardProjects, useBoardStore } from '../../board/board-store.js';
 import { FlowProject } from '../../flow/FlowProject.js';
 import { TransitionBanner } from '../../flow/TransitionBanner.js';
 import { TransitionDialog } from '../../flow/TransitionDialog.js';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../ui/dropdown-menu.js';
+import { DropdownMenuItem } from '../../ui/dropdown-menu.js';
 import { useHostSupports } from '../../lib/capabilities.js';
 import { useWorksStore } from '../../store/works.js';
 import { useLayoutStore } from '../store.js';
@@ -61,23 +60,13 @@ export function FlowBody({ bridge, active }: { bridge: ParleyBridge; active: boo
         onChange={event => useBoardStore.getState().setFilter({ kind: 'project', path: event.target.value })}>
         {projects.filter(row => !row.inbox).map(row => <option key={row.key} value={row.key}>{row.title}</option>)}
       </select>
-      {transitions && (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button type="button" aria-label={S.board.projectMenu} title={S.board.projectMenu}
-              className="ml-auto inline-flex size-8 shrink-0 items-center justify-center rounded-full hover:bg-foreground/10">
-              <MoreHorizontal className="size-4" aria-hidden="true" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem data-transition-action="to-files" onSelect={() => setTransition({ projectPath: project.projectPath, to: 'files' })}>
-              {S.board.transition.confirm.files}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
     </>
   );
+  const menu = transitions && project !== undefined ? (
+    <DropdownMenuItem data-transition-action="to-files" onSelect={() => setTransition({ projectPath: project.projectPath, to: 'files' })}>
+      {S.board.transition.confirm.files}
+    </DropdownMenuItem>
+  ) : undefined;
   return (
     <div className="flex h-full min-h-0 flex-col">
       {transitions && project !== undefined && (
@@ -86,7 +75,7 @@ export function FlowBody({ bridge, active }: { bridge: ParleyBridge; active: boo
       )}
       <div className="min-h-0 flex-1">
         {!supported || project === undefined ? old
-          : <FlowProject key={`${project.projectPath}:${epoch}`} bridge={bridge} project={project} header={header} fallback={old} visible={active} />}
+          : <FlowProject key={`${project.projectPath}:${epoch}`} bridge={bridge} project={project} header={header} fallback={old} visible={active} menu={menu} />}
       </div>
       {transition !== null && (
         <TransitionDialog open bridge={bridge} projectPath={transition.projectPath} to={transition.to}

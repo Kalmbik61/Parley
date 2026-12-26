@@ -4,6 +4,7 @@
  * кнопки нет. Действие возвращает промис: пока он не завершён, панель другого не запускает, отказ показывает у кнопки и не
  * стирает набранное. Из core берутся только типы: значения тянут за собой чтение базы.
  */
+import type { TaskFlowView } from '@parley/protocol';
 import { useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import type {
   FlowAttempt, FlowCheck, FlowCriterion, FlowQuestion, FlowRun, FlowStage, FlowWait, FlowWaitReason,
@@ -57,6 +58,8 @@ export interface TaskFlowProps {
   checks: readonly Pick<FlowCheck, 'criterionId' | 'verdict' | 'codeSha' | 'criteriaVersion' | 'expected' | 'actual'>[];
   questions: readonly Pick<FlowQuestion, 'id' | 'text' | 'options' | 'state' | 'answer'>[];
   result?: string | null | undefined;
+  /** Почему тесты или ревью возвращали работу, по времени. */
+  returns?: TaskFlowView['returns'] | undefined;
   agents: readonly TaskFlowAgent[];
   actions?: TaskFlowActions | undefined;
 }
@@ -113,7 +116,7 @@ export function Send({ label, button, options = [], initial = '', pending, onSen
 
 const Heading = ({ children }: { children: ReactNode }): JSX.Element => <h4 className="m-0 text-xs font-medium text-muted-foreground">{children}</h4>;
 
-export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, questions, result, agents, actions = {} }: TaskFlowProps): JSX.Element {
+export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, questions, result, returns = [], agents, actions = {} }: TaskFlowProps): JSX.Element {
   const F = S.flow.team;
   // `back` — форму закрыли отменой: фокус возвращается на кнопку, которая её открыла.
   const [returning, setReturning] = useState<boolean | 'back'>(false);
@@ -375,6 +378,17 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
         </div>
       )}
 
+      {returns.length > 0 && (
+        <div className="flex min-w-0 flex-col gap-1" data-flow-returns>
+          <Heading>{F.returns}</Heading>
+          {returns.map(item => (
+            <div key={item.attemptId} className={note}>
+              {F.round(item.round)} · {F.stageName[item.stage]}
+              <ul className="m-0 list-disc pl-4">{item.remarks.map((remark, at) => <li key={at} className="whitespace-pre-wrap [overflow-wrap:anywhere]">{remark}</li>)}</ul>
+            </div>
+          ))}
+        </div>
+      )}
       {answered.length > 0 && (
         <div className="flex min-w-0 flex-col gap-1">
           <Heading>{F.answered}</Heading>

@@ -200,7 +200,7 @@ export function TaskTeam({ bridge, projectPath, task, seq }: {
       {/* Отпущенный после Stop или отказа запуск ничего не держит и ни о чём не говорит. */}
       {run !== null && !(run.releasedAt !== null && run.state === 'stopping') && (
         <TaskFlow run={run} criteriaVersion={view.criteriaVersion} attempts={view.attempts.filter(item => item.stage !== 'parse')} criteria={view.criteria}
-          checks={view.checks} questions={view.questions} result={view.result} agents={agents} actions={run.releasedAt === null ? actions : {}} />
+          checks={view.checks} questions={view.questions} result={view.result} returns={view.returns} agents={agents} actions={run.releasedAt === null ? actions : {}} />
       )}
       {question !== null && <MoveDialog question={question} onAnswer={question.answer} />}
     </div>
