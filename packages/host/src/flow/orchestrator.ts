@@ -104,7 +104,7 @@ export function createFlowOrchestrator(deps: FlowOrchestratorDeps) {
       const asked = (await deps.listAgents()).agents.filter((agent) => names(question, agent));
       if (asked.length === 0 || asked.some((agent) => names(said, agent))) return [];
       if ((await Promise.all(asked.map(({ stem }) => choose(projectPath, stem)))).some((one) => 'problem' in one)) return [];
-      return ['The person does not choose between the agents, you do. Take the one whose description fits best, say in `why` what is not ideal about it, for example the same vendor as the developer, and hand in your proposal. If your question is about something else, ask it again without naming agents.'];
+      return ['The person does not choose between the agents, you do. Take the one whose description fits best, say in `why` what is not ideal about it, for example the same vendor as the developer, and hand in your proposal. If your question is about something else, send it again and it will reach the person.'];
     },
   };
 }

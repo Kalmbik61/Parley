@@ -66,6 +66,8 @@ export interface FlowParseChecks {
 }
 
 export function createFlowEndpoint(database: () => DatabaseSync, log: Pick<Log, 'warn'>, parse: () => FlowParseChecks): (ref: SessionRef, request: FlowToolRequest) => Promise<object> {
+  /** Разборы, которым вопрос уже возвращали: имя агента бывает и обычным словом, поэтому второй раз вопрос идёт к человеку. */
+  const returned = new Set<string>();
   async function perform(ref: SessionRef, request: FlowToolRequest): Promise<object> {
     const db = database();
     const project = knownTaskProject(db, ref.projectPath);
@@ -76,7 +78,10 @@ export function createFlowEndpoint(database: () => DatabaseSync, log: Pick<Log, 
       if (!isTaskCommandDone(db, command)) {
         const { attempt } = ownFlowAttempt(db, command, request);
         const problems = attempt.stage === 'parse' ? await parse().questionProblems(project.path, attempt, [request.text, ...request.options ?? []].join('\n')) : [];
-        if (problems.length > 0) throw invalid(problems);
+        if (problems.length > 0 && !returned.has(attempt.id)) {
+          returned.add(attempt.id);
+          throw invalid(problems);
+        }
       }
       const { questionId, state } = await askFlow(db, command, { taskId, attemptId, text: request.text, options: request.options });
       return { questionId, state, next: 'End your turn now. The answer comes back to you.' };

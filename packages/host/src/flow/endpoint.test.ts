@@ -123,7 +123,7 @@ beforeEach(async () => {
   await saveConfig({ worktreeRoot: path.join(root, 'copies') });
   warn.mockClear();
   proposals.mockClear();
-  questions.mockClear();
+  questions.mockReset().mockResolvedValue([]);
   const log = { info() {}, warn, error() {} };
   registry = createBrowserEndpoint({ log, clients: () => [], roomsOf: () => [] });
   endpoint = createToolsEndpoint({
@@ -291,10 +291,16 @@ describe('вопрос', () => {
     expect(await call(parse, 'task_ask', args)).toMatch(/^invalid: Choose the agent yourself/);
     expect(questions).toHaveBeenCalledWith(project, expect.objectContaining({ id: parse.attemptId }), 'May dev test it?\nYes\nNo');
     expect(readFlowQuestions(db(), parse.taskId)).toEqual([]);
-    const asked = await call(parse, 'task_ask', { commandId: 'q-1', text: 'Which blue?' });
-    expect(asked).toMatchObject({ state: 'open' });
-    questions.mockResolvedValueOnce(['Late']);
-    expect(await call(parse, 'task_ask', { commandId: 'q-1', text: 'Which blue?' })).toEqual(asked);
+  });
+
+  it('второй раз тот же вопрос доходит до человека как есть; у другого разбора счёт свой', async () => {
+    const [parse, other] = [await parsing(), await parsing()];
+    questions.mockResolvedValue(['Choose the agent yourself.']);
+    const args = { commandId: 'q-1', text: 'Who sees the button: developer or admin?', options: ['Developer', 'Admin'] };
+    expect(await call(parse, 'task_ask', args)).toMatch(/^invalid/);
+    expect(await call(parse, 'task_ask', args)).toMatchObject({ state: 'open' });
+    expect(readFlowQuestions(db(), parse.taskId)).toMatchObject([{ text: args.text, options: args.options, state: 'open' }]);
+    expect(await call(other, 'task_ask', { ...args, commandId: 'q-2' })).toMatch(/^invalid/);
   });
 });
 
