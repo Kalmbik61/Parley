@@ -15,7 +15,7 @@ import { hostText, type HostText } from '../host-text.js';
  */
 
 export const AGENT_COPIES_DIR = 'agent-copies';
-/** Папки рантайма агентов, которые захват не берёт (только в корне копии, как `autonomous-engine.ts:62`), и `.git`. */
+/** Папки рантайма агентов, которые захват не берёт (только в корне копии), и `.git`. */
 const CAPTURE_EXCLUDED = ['.git', '.omc', '.omx', '.claude', '.codex', '.agents', '.parley-tmp'] as const;
 const TEMP_DIR = '.parley-tmp';
 const RECORD_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -71,7 +71,7 @@ function checkObjectId(value: string, name: string) {
 
 /**
  * Git хоста: частный HOME, без глобальной и системной настройки, без хуков, fsmonitor, подписи и фонового обслуживания
- * (`autonomous-engine.ts:240-248`). Подмодули не опрашиваются и не обходятся, транспорт `file` — только по прямому
+ *. Подмодули не опрашиваются и не обходятся, транспорт `file` — только по прямому
  * вызову хоста, не из подмодулей. Переменные git родителя не наследуются: окружение собрано с нуля.
  */
 function hostGit(gitDir: string, run: GitRunner) {

@@ -9,8 +9,8 @@ const catalog = defineCatalog(
     invalidSessionRef: 'invalid session ref',
     progressRateLimit: 'progress request rate limited',
     sessionNotRunning: 'session is not running',
-    engineAssignWorkspace: 'Only the engine may assign an autonomous workspace.',
-    engineDeferLaunch: 'Only the engine may defer a session launch.',
+    boardAssignsWorkspace: 'Only the board may assign a session workspace.',
+    boardDefersLaunch: 'Only the board may defer a session launch.',
     agentSessionNeedsTask: 'Agent-created sessions require a workspace and task.',
     childSessionsUnsupported:
       'Child sessions are no longer supported. Create a root session and add it to a room.',
@@ -426,8 +426,8 @@ const catalog = defineCatalog(
     invalidSessionRef: 'Некорректная ссылка на сессию',
     progressRateLimit: 'Превышен лимит запросов о прогрессе',
     sessionNotRunning: 'Сессия не запущена',
-    engineAssignWorkspace: 'Рабочую область для автономной задачи может назначить только движок.',
-    engineDeferLaunch: 'Отложить запуск сессии может только движок.',
+    boardAssignsWorkspace: 'Рабочую папку сессии может назначить только доска.',
+    boardDefersLaunch: 'Отложить запуск сессии может только доска.',
     agentSessionNeedsTask: 'Для сессии, создаваемой агентом, нужны работа и задача.',
     childSessionsUnsupported:
       'Дочерние сессии больше не поддерживаются. Создайте самостоятельную сессию и добавьте её в комнату.',

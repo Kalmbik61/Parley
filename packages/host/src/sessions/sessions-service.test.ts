@@ -34,8 +34,6 @@ import {
   setWorkStatus,
   SKILL_MD,
   SYSTEM,
-  ENGINE,
-  startAttempt,
   transitionSession,
   unresolvedIntents,
   updateMap,
@@ -3345,65 +3343,13 @@ describe('agent-created workspace peers', () => {
     expect((await readMap(project, work.work.id)).sessions.map((row) => row.lifecycle)).toEqual(['closed', 'closed']);
   });
 
-  it('charges plan-namespaced engine identities to their own room creation budgets', async () => {
-    setEnv('PARLEY_ROOM_NEW_SESSIONS', '1');
-    const work = await createWork(project, { title: 'Two engine plans', goal: '' });
-    const leads = await Promise.all([1, 2].map(i => createPendingSession(project, work.work.id, { provider: 'claude', label: `Lead ${i}`, task: 'Lead', parent: null, contextFrom: [] })));
-    const roomIds: string[] = [];
-    await updateMap(project, work.work.id, map => {
-      map.plans = leads.map((lead, index) => {
-        const room = addRoom(map, { title: `Plan ${index}`, creator: lead, members: [lead], lead }); room.mode = 'autonomous'; roomIds.push(room.id);
-        const at = new Date().toISOString(), sha = 'a'.repeat(40);
-        const plan: RoomPlan = {
-          id: `pl-0${index + 1}`, roomId: room.id, rev: 1, mode: 'autonomous', status: 'active', goal: 'Implement', backlog: [], acceptedAt: at, completedAt: null, cancelledAt: null, completionSummary: null,
-          items: [{ id: 1, title: 'Implement', owner: ENGINE, verifier: ENGINE, scope: 'src', after: [], criteria: ['Works'], status: 'ready', evidence: null, note: null, log: [] }],
-          autonomous: { criteriaVersion: { 1: 1 }, checks: [], coverage: { 1: { 0: ['verifier'] } },
-            budget: { limits: { attemptsPerItem: 3, repairWaves: 3, minutesPerAttempt: 30, sessions: 10, concurrent: 4 }, spent: { attempts: 0, repairWaves: 0, sessions: 0, verifiers: 0, minutes: 0, launches: 0 }, reservations: [] },
-            integration: { branch: `integration/pl-0${index + 1}`, baseSha: sha, verifiedHead: sha, candidateHead: null, queue: [], suspended: null }, attempts: [], ops: [], halted: null, seq: { attempt: 0, receipt: 0, check: 0, op: 0 } },
-        };
-        return startAttempt(plan, { actor: ENGINE, rev: 1, now: at, item: 1, branch: 'attempt', baseSha: sha });
-      });
-    });
-    const service = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
-    const input = { projectPath: project, workId: work.work.id, provider: 'claude', task: 'Implement', parent: null, requestedBy: ENGINE, deferLaunch: true };
-    for (const planId of ['pl-01', 'pl-02']) {
-      await service.create({ ...input, label: `${planId}/at-0001/worker/op-0001` });
-      await expect(service.create({ ...input, label: `${planId}/at-0001/worker/op-0001` })).rejects.toThrow();
-    }
-    await service.create({ ...input, label: 'pl-unknown/at-0001/worker/op-0001' });
-    const map = await readMap(project, work.work.id);
-    expect(map.resources?.spawnedByRoom).toEqual(Object.fromEntries(roomIds.map(id => [id, 1])));
-    expect(map.resources?.spawned).toBe(3);
-  });
-  it('defers engine creation until its separately journaled launch', async () => {
-    const work = await createWork(project, { title: 'Engine', goal: '' });
-    const pty = createPtyManager(fakeHost());
-    const start = vi.spyOn(pty, 'start');
-    const service = createSessionsService(fakeHost(), fakeWorks(), pty, fakeActivity());
-    const input = { projectPath: project, workId: work.work.id, provider: 'claude', label: 'at-0001 worker op-0001', task: 'Implement', parent: null, requestedBy: ENGINE, deferLaunch: true };
-    try {
-      const ref = await service.create(input);
-      const pending = await readMap(project, work.work.id);
-      expect(pending.sessions.find(row => row.id === ref.sessionId)?.lifecycle).toBe('pending');
-      expect(start).not.toHaveBeenCalled();
-      expect(pending.resources?.attempts ?? []).toEqual([]);
-      expect(pending.resources?.spawned).toBe(1);
-      await service.launch(ref, 'launch', { by: ENGINE });
-      expect(start).toHaveBeenCalledTimes(1);
-      expect((await readMap(project, work.work.id)).resources?.attempts.find(row => row.session === ref.sessionId)).toMatchObject({ actor: ENGINE, state: 'spent' });
-    } finally { await service.stopAll(); }
-  });
-
-  it('refuses deferLaunch for ordinary callers and preserves engine creation limits', async () => {
-    setEnv('PARLEY_WORK_NEW_SESSIONS', '1');
-    const work = await createWork(project, { title: 'Engine', goal: '' });
+  it('refuses deferLaunch for ordinary callers', async () => {
+    const work = await createWork(project, { title: 'Deferred', goal: '' });
     const caller = await createPendingSession(project, work.work.id, { provider: 'claude', label: 'Caller', task: 'Coordinate', parent: null, contextFrom: [] });
     const service = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
-    const input = { projectPath: project, workId: work.work.id, provider: 'claude', label: 'Engine', task: 'Implement', parent: null, deferLaunch: true };
-    await expect(service.create({ ...input, requestedBy: caller })).rejects.toThrow('engine');
-    await service.create({ ...input, requestedBy: ENGINE });
-    await expect(service.create({ ...input, requestedBy: ENGINE })).rejects.toThrow();
-    expect((await readMap(project, work.work.id)).sessions).toHaveLength(2);
+    const input = { projectPath: project, workId: work.work.id, provider: 'claude', label: 'Deferred', task: 'Implement', parent: null, deferLaunch: true };
+    await expect(service.create({ ...input, requestedBy: caller })).rejects.toThrow('board');
+    expect((await readMap(project, work.work.id)).sessions).toHaveLength(1);
   });
   it('identifies the recorded peer after launch failure and releases its reserved slot', async () => {
     const work = await createWork(project, { title: 'Peers', goal: '' });
@@ -3491,12 +3437,10 @@ describe('agent-created workspace peers', () => {
     try {
       const peer = await service.create({ ...input, requestedBy: caller });
       const manual = await service.create(input);
-      const engine = await service.create({ ...input, requestedBy: ENGINE, deferLaunch: true });
       const sessions = (await readMap(project, work.work.id)).sessions;
       expect(sessions.find(s => s.id === peer.sessionId)).toMatchObject({ parent: null, createdBy: caller });
       expect(sessions.find(s => s.id === manual.sessionId)).toMatchObject({ parent: null });
       expect(sessions.find(s => s.id === manual.sessionId)?.createdBy ?? null).toBeNull();
-      expect(sessions.find(s => s.id === engine.sessionId)?.createdBy ?? null).toBeNull();
     } finally { await service.stopAll(); }
   });
 
@@ -3567,9 +3511,9 @@ describe("launchBy: 'board' (спека диспетчера доски, Р11; �
     const service = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
     const input = { projectPath: project, workId: work.work.id, provider: 'claude', label: 'Board', task: 'Implement', parent: null };
     await expect(service.create({ ...input, launchBy: 'board', requestedBy: caller })).rejects.toMatchObject({ name: 'HostError', code: 'bad_request' });
-    await expect(service.create({ ...input, launchBy: 'board', requestedBy: ENGINE, deferLaunch: true })).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(service.create({ ...input, launchBy: 'board', requestedBy: caller, deferLaunch: true })).rejects.toMatchObject({ code: 'bad_request' });
     await expect(service.create({ ...input, launchBy: 'board', task: '  ' })).rejects.toMatchObject({ code: 'bad_request', message: 'Agent-created sessions require a workspace and task.' });
-    await expect(service.create({ ...input, requestedBy: 's-12', deferLaunch: true })).rejects.toMatchObject({ code: 'bad_request', message: 'Only the engine may defer a session launch.' });
+    await expect(service.create({ ...input, requestedBy: 's-12', deferLaunch: true })).rejects.toMatchObject({ code: 'bad_request', message: 'Only the board may defer a session launch.' });
     expect((await readMap(project, work.work.id)).sessions).toHaveLength(1);
   });
 });
@@ -3577,7 +3521,7 @@ describe("launchBy: 'board' (спека диспетчера доски, Р11; �
 describe('происхождение сессии при создании (спека запуска рецепта, 5.1)', () => {
   const START = { key: 'rk-1', row: 2, at: '2026-12-07T10:00:00.000Z' };
 
-  it('агент → agent, рой (агента и человека) → swarm, движок → engine, человек — без поля', async () => {
+  it('агент → agent, рой (агента и человека) → swarm, человек — без поля', async () => {
     const work = await createWork(project, { title: 'Origins', goal: '' });
     const workId = work.work.id;
     const caller = await createPendingSession(project, workId, { provider: 'claude', label: 'Caller', task: 'Coordinate', parent: null, contextFrom: [] });
@@ -3588,14 +3532,12 @@ describe('происхождение сессии при создании (сп�
       const agent = await service.create({ ...input, requestedBy: caller });
       const agentSwarm = await service.create({ ...input, label: '', requestedBy: caller, swarm });
       const humanSwarm = await service.create({ ...input, label: '', swarm: { ...swarm, tag: 'Audit2' } });
-      const engine = await service.create({ ...input, requestedBy: ENGINE, deferLaunch: true });
       const human = await service.create(input);
       const sessions = (await readMap(project, workId)).sessions;
       const of = (ref: SessionRef) => sessions.find(s => s.id === ref.sessionId)!;
       expect(of(agent).origin).toBe('agent');
       expect(of(agentSwarm).origin).toBe('swarm');
       expect(of(humanSwarm).origin).toBe('swarm');
-      expect(of(engine).origin).toBe('engine');
       expect(of(human)).not.toHaveProperty('origin');
       expect(of(human)).not.toHaveProperty('recipeStart');
       // Создающая сессия заведена мимо `create` — её запись не меняется.
@@ -4382,8 +4324,8 @@ describe('сессия доски для агента own (задача 11.2 п�
   it('копию доска даёт только агенту own; агент own без копии и с worktree — отказ; карта пуста', async () => {
     const { work, service, input } = await setup();
     const withoutCopy = { ...input, workspace: undefined };
-    await expect(service.create({ ...input, role: { source: 'parley', name: 'helper' } })).rejects.toMatchObject({ code: 'bad_request', message: 'Only the engine may assign an autonomous workspace.' });
-    await expect(service.create({ ...input, role: { source: 'builtin', name: 'executor' } })).rejects.toMatchObject({ code: 'bad_request', message: 'Only the engine may assign an autonomous workspace.' });
+    await expect(service.create({ ...input, role: { source: 'parley', name: 'helper' } })).rejects.toMatchObject({ code: 'bad_request', message: 'Only the board may assign a session workspace.' });
+    await expect(service.create({ ...input, role: { source: 'builtin', name: 'executor' } })).rejects.toMatchObject({ code: 'bad_request', message: 'Only the board may assign a session workspace.' });
     await expect(service.create(withoutCopy)).rejects.toMatchObject({ code: 'bad_request', message: 'An agent that works on its own starts only in a separate copy of the project.' });
     await expect(service.create({ ...input, worktree: true })).rejects.toMatchObject({ code: 'bad_request' });
     await expect(service.create({ ...input, workspace: { kind: 'artifacts', path: input.workspace.path } })).rejects.toMatchObject({ code: 'bad_request' });

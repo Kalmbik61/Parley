@@ -996,16 +996,6 @@ describe('вход в аккаунт подписки (спека подписо
   });
 });
 
-describe('explicit autonomous resume', () => {
-  const input = { projectPath: '/project', workId: 'w-01', roomId: 'r-01', planId: 'pl-01', rev: 4 };
-  it('requires the displayed plan identity and excludes actor impersonation', () => {
-    expect(METHODS['plans.resumeAutonomous']?.safeParse(input).success).toBe(true);
-    for (const invalid of [{ ...input, rev: -1 }, { ...input, rev: Number.MAX_SAFE_INTEGER + 1 }, { ...input, roomId: undefined }, { ...input, requestedBy: 'engine' }])
-      expect(METHODS['plans.resumeAutonomous']?.safeParse(invalid).success).toBe(false);
-    expectTypeOf<Result<'plans.resumeAutonomous'>>().toEqualTypeOf<{ ok: true }>();
-  });
-});
-
 it('accepts autonomous room creation and mode changes while rejecting unknown modes', () => {
   const create = { projectPath: '/p', workId: 'w-01', title: 'Engine', members: ['s-01', 's-02'] };
   const change = { projectPath: '/p', workId: 'w-01', roomId: 'r-01', reason: 'Human choice' };
