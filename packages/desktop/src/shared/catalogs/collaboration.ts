@@ -731,6 +731,7 @@ const en = {
       },
       needsText: 'Write what needs to be done.', needsAgent: 'Pick an agent.', tooManyFiles: (max: number): string => `No more than ${max} files.`, create: 'Create', createAndStart: 'Create and start', reopen: 'Open the form', notFile: 'Only files can be attached.', engineNotReady: 'A team is not available yet: the team engine is not ready.', doneWhen: 'It is done when:',
       failed: 'The task could not be created. Your text is kept; try again.',
+      teamRefused: (number: string, reason: string): string => `${number} is on the board, but the team did not take it: ${reason}`, askTeamAgain: 'Ask the team again',
     },
     proposal: {
       title: 'How the team understood it', idle: 'nothing runs yet', conflict: 'This proposal was changed in another window. Check it before you start.',
@@ -790,9 +791,10 @@ const en = {
     view: {
       search: 'Search by number or title', filter: 'Filter', display: 'Display', who: 'Who works on it', anyone: 'Anyone', nobody: 'Nobody',
       noPriority: 'No priority', order: 'Order', sort: { manual: 'Manual', priority: 'Priority', due: 'Due date' },
-      onCard: 'Show on cards', fields: { priority: 'Priority', due: 'Due date', agent: 'Who works on it', result: 'Result' },
-      noMatch: 'Nothing matches the filters.', labelGone: 'Unavailable label', clear: 'Clear filters', layout: 'Layout', layouts: { board: 'Board', table: 'Table' },
-      rows: 'Rows', rowKinds: { none: 'None', priority: 'By priority' },
+      onCard: 'Show on cards', fields: { priority: 'Priority', due: 'Due date', agent: 'Who works on it', result: 'Result', goal: 'Goal', cycle: 'Cycle' },
+      goal: 'Goal', cycle: 'Cycle', noGoal: 'No goal', noCycle: 'No cycle', currentCycle: 'Current cycle',
+      noMatch: 'Nothing matches the filters.', labelGone: 'Unavailable label', goalGone: 'Unavailable goal', cycleGone: 'Unavailable cycle', anyGoal: 'Any goal', anyCycle: 'Any cycle', sections: { board: 'Board', goals: 'Goals', cycles: 'Cycles' }, clear: 'Clear filters', layout: 'Layout', layouts: { board: 'Board', table: 'Table' },
+      rows: 'Rows', rowKinds: { none: 'None', priority: 'By priority', goal: 'By goal', cycle: 'By cycle' },
       searchFor: (query: string): string => `Search: ${query}`, remove: (filter: string): string => `Remove filter: ${filter}`,
       shown: (shown: number, total: number): string => `${shown} of ${total}`,
     },
@@ -841,7 +843,7 @@ const en = {
       readout: (when: string, scope: number, done: number, pace: number): string => `${when}: in the cycle ${scope} · done ${done} · even pace ${pace}`,
       chartLabel: (done: number, scope: number): string => `Done ${done} of ${scope} tasks by day`,
       waiting: 'Waiting the longest', noEvents: 'no events', addedMark: (day: string): string => `added ${day}`,
-      purpose: 'What the period is for', startDate: 'Starts', endDate: 'Ends', needs: 'A cycle needs a name and an end date not before the start.', create: 'Create the cycle',
+      purpose: 'What the period is for', startDate: 'Starts', endDate: 'Ends', needs: 'A cycle needs a name and an end date not before the start, within a year of it.', create: 'Create the cycle',
     },
     goals: {
       title: 'Goals', intro: 'A goal says why the tasks exist and how you will know it worked.', new: 'New goal', none: 'No goals yet. A goal is optional: tasks work without it.',
@@ -1906,6 +1908,7 @@ const ru = {
       notFile: 'Приложить можно только файлы.', engineNotReady: 'Команда пока недоступна: движок команды не готов.', doneWhen: 'Готово, когда:',
       needsText: 'Напишите, что нужно сделать.', needsAgent: 'Выберите агента.', tooManyFiles: (max: number): string => `Не больше ${max} файлов.`, create: 'Создать', createAndStart: 'Создать и начать', reopen: 'Открыть форму',
       failed: 'Не удалось создать задачу. Текст сохранён, попробуйте ещё раз.',
+      teamRefused: (number: string, reason: string): string => `${number} уже на доске, но команда её не взяла: ${reason}`, askTeamAgain: 'Ещё раз отдать команде',
     },
     proposal: {
       title: 'Как команда поняла задачу', idle: 'пока ничего не запущено', conflict: 'Это предложение изменили в другом окне. Проверьте его перед запуском.',
@@ -1965,9 +1968,10 @@ const ru = {
     view: {
       search: 'Поиск по номеру и названию', filter: 'Фильтр', display: 'Вид', who: 'Кто делает', anyone: 'Все', nobody: 'Никто',
       noPriority: 'Без приоритета', order: 'Порядок', sort: { manual: 'Вручную', priority: 'По приоритету', due: 'По сроку' },
-      onCard: 'Показывать на карточке', fields: { priority: 'Приоритет', due: 'Срок', agent: 'Кто делает', result: 'Результат' },
-      noMatch: 'Под фильтр ничего не подходит.', labelGone: 'Метка недоступна', clear: 'Сбросить фильтры', layout: 'Раскладка', layouts: { board: 'Доска', table: 'Таблица' },
-      rows: 'Строки', rowKinds: { none: 'Без строк', priority: 'По приоритету' },
+      onCard: 'Показывать на карточке', fields: { priority: 'Приоритет', due: 'Срок', agent: 'Кто делает', result: 'Результат', goal: 'Цель', cycle: 'Цикл' },
+      goal: 'Цель', cycle: 'Цикл', noGoal: 'Без цели', noCycle: 'Без цикла', currentCycle: 'Текущий цикл',
+      noMatch: 'Под фильтр ничего не подходит.', labelGone: 'Метка недоступна', goalGone: 'Цель недоступна', cycleGone: 'Цикл недоступен', anyGoal: 'Любая цель', anyCycle: 'Любой цикл', sections: { board: 'Доска', goals: 'Цели', cycles: 'Циклы' }, clear: 'Сбросить фильтры', layout: 'Раскладка', layouts: { board: 'Доска', table: 'Таблица' },
+      rows: 'Строки', rowKinds: { none: 'Без строк', priority: 'По приоритету', goal: 'По цели', cycle: 'По циклу' },
       searchFor: (query: string): string => `Поиск: ${query}`, remove: (filter: string): string => `Убрать фильтр: ${filter}`,
       shown: (shown: number, total: number): string => `${shown} из ${total}`,
     },
@@ -2016,7 +2020,7 @@ const ru = {
       readout: (when: string, scope: number, done: number, pace: number): string => `${when}: в цикле ${scope} · сделано ${done} · ровный темп ${pace}`,
       chartLabel: (done: number, scope: number): string => `Сделано ${done} задач из ${scope} по дням`,
       waiting: 'Дольше всего ждут', noEvents: 'без событий', addedMark: (day: string): string => `добавлена ${day}`,
-      purpose: 'Зачем этот период', startDate: 'Начало', endDate: 'Конец', needs: 'Циклу нужны название и конец не раньше начала.', create: 'Создать цикл',
+      purpose: 'Зачем этот период', startDate: 'Начало', endDate: 'Конец', needs: 'Циклу нужны название и конец не раньше начала, не дальше года от него.', create: 'Создать цикл',
     },
     goals: {
       title: 'Цели', intro: 'Цель говорит, зачем эти задачи и как понять, что получилось.', new: 'Новая цель', none: 'Целей пока нет. Цель необязательна: задачи работают и без неё.',

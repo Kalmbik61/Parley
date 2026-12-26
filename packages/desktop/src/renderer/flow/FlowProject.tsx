@@ -17,18 +17,21 @@ import { useBoardStore } from '../board/board-store.js';
 import { columnRule } from '../board/column-rule.js';
 import { SuggestedStrip } from '../board/SuggestedStrip.js';
 import { Settings } from 'lucide-react';
+import { toast } from 'sonner';
 import { useHostSupports } from '../lib/capabilities.js';
 import { Button } from '../ui/button.js';
 import { FlowSettings } from './FlowSettings.js';
 import { useParleyAgentsStore } from '../parley-agents/agents-store.js';
 import { ScheduleForm } from '../parley-agents/ScheduleForm.js';
 import { useHostStore } from '../store/host.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import { useLayoutStore } from '../layout/store.js';
 import { workKey } from '../../shared/work-keys.js';
 import { localDay } from '../../shared/local-day.js';
 import { LabelsContext, useLabels } from './task-extras.js';
 import { useViews } from './views.js';
+import { FlowCycles, FlowGoals } from './FlowPlanning.js';
+import { PlanningContext, usePlanning } from './planning.js';
 import { NewTask, type NewTaskRequest } from './NewTask.js';
 import { FlowBoard } from './FlowBoard.js';
 import type { BulkControl } from './BulkBar.js';
@@ -45,6 +48,7 @@ import { TaskTeam } from './TaskTeam.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 
 type RuleColumn = 'in-progress' | 'review';
+type FlowSection = 'board' | 'goals' | 'cycles';
 
 export function FlowProject({ bridge, project, header, fallback, visible }: {
   bridge: ParleyBridge; project: BoardProject;
@@ -61,6 +65,16 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
   const [connected] = useState(connections);
   const labels = useLabels(bridge, state.projectId, state.seq);
   const views = useViews(bridge, state.projectId, state.seq);
+  const planning = usePlanning(bridge, state.projectId, state.seq);
+  // Выбранный раздел окно помнит по проекту; раздел, которого хост не умеет, не показывается.
+  const sectionKey = `parley.flow.section:${projectPath}`;
+  const [chosen, setChosen] = useState<FlowSection>(() => (localStorage.getItem(sectionKey) as FlowSection | null) ?? 'board');
+  const sections: FlowSection[] = ['board', ...(planning.goals === null ? [] : ['goals' as const]), ...(planning.cycles === null ? [] : ['cycles' as const])];
+  const section = sections.includes(chosen) ? chosen : 'board';
+  const choose = useCallback((next: FlowSection): void => { localStorage.setItem(sectionKey, next); setChosen(next); }, [sectionKey]);
+  const [show, setShow] = useState<{ goalId?: string; cycleId?: string }>();
+  /** Цель и цикл задачи, которую добавляют со страницы цели или цикла. */
+  const preset = useRef<{ goalId?: string; cycleId?: string }>({});
   const limits = useRef(views.limits);
   limits.current = views.limits;
   useEffect(() => () => store.close(), [store]);
@@ -84,7 +98,7 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
   const slots = useBoardStore(s => s.slots);
   const inboxPath = useBoardStore(s => s.inboxPath);
   const assigned = assigning === null ? null : findBacklogCard(boardProjects(slots, inboxPath), projectPath, assigning, 0, '');
-  const entries = useWorksStore(s => s.entries);
+  const entries = useWorksStore(s => listedWorks(s.entries));
   const activeKey = useLayoutStore(s => s.activeWorkKey);
   // Работы проекта; активная — первой, она и будет по умолчанию.
   const works = entries.filter(entry => project.paths.includes(entry.projectPath) && entry.map.work.status !== 'archived')
@@ -110,15 +124,26 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
     const created = await actions.create({
       commandId: request.commandId, title: request.title, description, priority: request.priority, dueDate: request.dueDate,
       workId: work?.map.work.id ?? null,
+      ...(request.goalId === undefined ? {} : { goalId: request.goalId }), ...(request.cycleId === undefined ? {} : { cycleId: request.cycleId }),
       ...(request.attachments.length === 0 ? {} : { attachments: request.attachments }),
       ...(agent === undefined ? {} : { agent }),
     });
     if (request.who !== 'team') return;
     // Задача уже есть; повтор тем же ключом не создаст вторую и снова отдаст запрос команде.
-    await writer.call('tasks.flow.request' as never, {
-      projectId: created.task.projectId, commandId: `${request.commandId}:team`, taskId: created.task.id, version: created.task.version,
-      intake: { criteria, wishes: request.wishes ?? '', created: true },
-    } as never);
+    const ask = async (commandId: string): Promise<void> => {
+      try {
+        const version = store.getState().tasks.find(task => task.id === created.task.id)?.version ?? created.task.version;
+        await writer.call('tasks.flow.request' as never, {
+          projectId: created.task.projectId, commandId, taskId: created.task.id, version, intake: { criteria, wishes: request.wishes ?? '', created: true },
+        } as never);
+      } catch (error) {
+        // Задача уже на доске: форма закрывается, чтобы вторая не появилась, а причину и повтор даёт сообщение.
+        toast.error(S.flow.newTask.teamRefused(created.task.number, decodeIpcError(error).message), {
+          duration: Infinity, action: { label: S.flow.newTask.askTeamAgain, onClick: () => { void ask(crypto.randomUUID()); } },
+        });
+      }
+    };
+    await ask(`${request.commandId}:team`);
   };
   // «A team» включается, когда хост говорит, что движок готов.
   const [teamReason, setTeamReason] = useState<string | undefined>(S.flow.newTask.engineNotReady);
@@ -157,6 +182,7 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
       if (rule !== undefined) void startColumnRule(bridge, taskCard(task, projectPath), rule.projectPath);
     },
     onPriority: (task, priority) => actions.setPriority(task, priority),
+    onPlan: (task, to) => actions.setPlanning(task, to),
   }), [actions, bridge, projectPath]);
   const bulk = useMemo((): BulkControl => ({ patch: (ids, patch) => actions.bulkPatch(ids, patch), move: (ids, to) => actions.bulkMove(ids, to) }), [actions]);
   // Порядок колонки выбирает человек только при ручной сортировке.
@@ -209,35 +235,63 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
 
   if (state.status === 'files') return <>{fallback}</>;
   const opened = state.tasks.find(task => task.id === openId);
+  const panel = opened !== undefined && state.projectId !== null && (
+            <TaskPanel bridge={writer} board={bridge} projectId={state.projectId} projectPath={projectPath} task={opened}
+              tasks={state.tasks} files={bridge.app} workKey={works[0]?.id}
+              actions={cardActions} team={<TaskTeam key={`team:${opened.id}`} bridge={bridge} projectPath={projectPath} task={opened} seq={state.seq} />} onClose={() => setOpenId(null)} />
+  );
+  const planningProps = state.projectId === null ? null : {
+    bridge, projectId: state.projectId, seq: state.seq, tasks: state.tasks, planning, workKey: works[0]?.id,
+    actions: {
+      openTask: setOpenId,
+      addTask: (to: { goalId?: string; cycleId?: string }) => { preset.current = to; setAdding(true); },
+      showOnBoard: (filter: { goalId?: string; cycleId?: string }) => { setShow(filter); choose('board'); },
+    },
+  };
   return (
     <LabelsContext.Provider value={labels}>
+    <PlanningContext.Provider value={planning}>
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex min-w-0 items-center gap-2 px-(--space-3) pt-(--space-3)">
         {header}
+        {sections.length > 1 && (
+          <nav aria-label={S.flow.view.layout} className="flex shrink-0 gap-1">
+            {sections.map(item => (
+              <Button key={item} type="button" size="xs" variant={item === section ? 'secondary' : 'ghost'} data-flow-section={item}
+                aria-current={item === section ? 'page' : undefined} onClick={() => choose(item)}>{S.flow.view.sections[item]}</Button>
+            ))}
+          </nav>
+        )}
         {settingsSupported && state.projectId !== null && (
           <Button type="button" size="icon-xs" variant="ghost" className="ml-auto shrink-0" data-flow-settings="" aria-label={S.flow.settings.title} title={S.flow.settings.title}
             onClick={() => setSettingsOpen(true)}><Settings aria-hidden="true" /></Button>
         )}
       </div>
       {settingsOpen && state.projectId !== null && <FlowSettings bridge={bridge} projectId={state.projectId} onClose={() => setSettingsOpen(false)} />}
-      <div className="min-h-0 flex-1">
-        <FlowBoard keys={visible} bridge={bridge} projectPath={projectPath} tasks={state.tasks} status={state.status} offline={state.offline}
+      {section !== 'board' && planningProps !== null && (
+        <div className="flex min-h-0 flex-1">
+          <div className="min-w-0 flex-1 overflow-y-auto p-(--space-3)">
+            {section === 'goals' ? <FlowGoals {...planningProps} /> : <FlowCycles {...planningProps} />}
+          </div>
+          {panel}
+        </div>
+      )}
+      {/* Доска не размонтируется: фильтр, выбор и прокрутка переживают уход в другой раздел. */}
+      <div className={section === 'board' ? 'min-h-0 flex-1' : 'hidden'}>
+        <FlowBoard keys={visible === true && section === 'board'} bridge={bridge} projectPath={projectPath} tasks={state.tasks} status={state.status} offline={state.offline}
           today={localDay()} onRefresh={() => { void store.refresh(); }} actions={cardActions} ruleFor={ruleFor}
           rules={{ 'in-progress': control('in-progress', inProgress), review: control('review', review) }}
-          onAdd={() => setAdding(true)} views={views} bulk={bulk} drag={drag} onSortChange={sort => setSorted(sort !== 'manual')}
+          onAdd={() => { preset.current = {}; setAdding(true); }} views={views} show={show} bulk={bulk} drag={drag} onSortChange={sort => setSorted(sort !== 'manual')}
           suggestions={<SuggestedStrip bridge={bridge} projects={[project]} />}
-          panel={opened !== undefined && state.projectId !== null && (
-            <TaskPanel bridge={writer} board={bridge} projectId={state.projectId} projectPath={projectPath} task={opened}
-              tasks={state.tasks} files={bridge.app} workKey={works[0]?.id}
-              actions={cardActions} team={<TaskTeam key={`team:${opened.id}`} bridge={bridge} projectPath={projectPath} task={opened} seq={state.seq} />} onClose={() => setOpenId(null)} />
-          )} />
+          panel={section === 'board' && panel} />
       </div>
       <NewTask open={adding} onClose={() => setAdding(false)} onReopen={() => setAdding(true)} bridge={bridge} projectPath={projectPath}
-        workspaces={works} teamUnavailable={teamReason} onCreate={create} />
+        workspaces={works} preset={preset.current} teamUnavailable={teamReason} onCreate={create} />
       {assigned !== null && <DelegateDialog bridge={bridge} card={assigned} open onClose={() => setAssigning(null)} />}
       {question !== null && <MoveDialog question={question} onAnswer={question.answer} />}
       {ruleForm !== null && <ScheduleForm bridge={bridge} id={ruleForm.id} columnRule={ruleForm} onClose={() => setRuleForm(null)} />}
     </div>
+    </PlanningContext.Provider>
     </LabelsContext.Provider>
   );
 }

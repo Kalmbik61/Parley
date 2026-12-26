@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { ModelField } from '../parley-agents/ModelField.js';
 import { OneTurnNote } from '../parley-agents/OneTurnNote.js';
 import { useLayoutStore } from '../layout/store.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import { AgentChoiceList } from './AgentChoiceList.js';
 import { ensureId } from './board-actions.js';
 import { dialogWorkOf } from './board-send.js';
@@ -44,7 +44,7 @@ export function providersFor(role: Pick<RoleSummary, 'source' | 'provider'> | un
 }
 
 export function DelegateDialog({ bridge, card, open, onClose, agentsOnly = false, beforeDelegate }: DelegateDialogProps): JSX.Element {
-  const entries = useWorksStore(s => s.entries);
+  const entries = useWorksStore(s => listedWorks(s.entries));
   const activeKey = useLayoutStore(s => s.activeWorkKey);
   const entry = useMemo(() => dialogWorkOf(card.project, entries, activeKey), [card.project, entries, activeKey]);
   const [roles, setRoles] = useState<RoleSummary[]>([]);

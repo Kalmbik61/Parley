@@ -18,6 +18,7 @@ import { AgentChoiceList } from '../board/AgentChoiceList.js';
 import { AttachButton, AttachmentRow, filePaths, pasteFiles } from '../chat/prompt-files.js';
 import { pasteClipboardImage } from '../chat/paste-image.js';
 import { useProvidersStore } from '../store/providers.js';
+import { openCycles, usePlanningData } from './planning.js';
 import { dragHasFiles } from '../terminal/drop.js';
 import { Button } from '../ui/button.js';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog.js';
@@ -48,6 +49,8 @@ export interface NewTaskRequest {
   priority: TaskPriority;
   dueDate: string | null;
   workId: string | null;
+  goalId?: string;
+  cycleId?: string;
 }
 
 interface Draft {
@@ -60,6 +63,9 @@ interface Draft {
   priority: TaskPriority;
   dueDate: string;
   workId: string;
+  /** `undefined` — не выбирали: берётся то, что задала страница цели или цикла. */
+  goalId?: string | undefined;
+  cycleId?: string | undefined;
   /** Что уже отправляли и под каким ключом. */
   sent?: { body: string; id: string };
 }
@@ -125,12 +131,14 @@ export interface NewTaskProps {
   projectPath: string;
   /** Workspace спрашиваем, только если их несколько. */
   workspaces: readonly { id: string; title: string }[];
+  /** Цель и цикл страницы, с которой открыли форму. */
+  preset?: { goalId?: string; cycleId?: string } | undefined;
   /** Почему «A team» сейчас нельзя; нет — можно. */
   teamUnavailable?: string | undefined;
   onCreate?: ((task: NewTaskRequest) => Promise<void>) | undefined;
 }
 
-export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspaces, teamUnavailable, onCreate }: NewTaskProps): JSX.Element {
+export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspaces, preset, teamUnavailable, onCreate }: NewTaskProps): JSX.Element {
   const N = S.flow.newTask;
   const draft = useNewTaskDrafts(state => state.drafts[projectPath]) ?? EMPTY_DRAFT;
   const chosen = useNewTaskDrafts(state => state.who);
@@ -187,6 +195,10 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
   wasOpen.current = open;
   const providers = useProvidersStore(state => state.providers);
   const agent = agents.find(item => item.id === draft.agent);
+  const planning = usePlanningData();
+  // Выбранное раньше могли удалить: тогда поле пустое и в задачу не уходит.
+  const goalId = (planning.goals ?? []).find(item => item.id === (draft.goalId ?? preset?.goalId))?.id ?? '';
+  const cycleId = (openCycles(planning) ?? []).find(item => item.id === (draft.cycleId ?? preset?.cycleId))?.id ?? '';
   const workId = workspaces.find(item => item.id === draft.workId)?.id ?? workspaces[0]?.id ?? null;
   const missing = draft.text.trim() === '' ? N.needsText : draft.attachments.length > TASK_ATTACHMENTS_MAX ? N.tooManyFiles(TASK_ATTACHMENTS_MAX) : who === 'agent' && agent === undefined ? N.needsAgent : null;
 
@@ -204,6 +216,7 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
         ...(who === 'none' ? {} : { criteria: lines(sent.criteria) }),
         ...(who === 'team' ? { wishes: sent.wishes.trim() } : {}),
         priority: sent.priority, dueDate: sent.dueDate === '' ? null : sent.dueDate, workId,
+        ...(goalId === '' ? {} : { goalId }), ...(cycleId === '' ? {} : { cycleId }),
       };
       const body = JSON.stringify(request);
       const commandId = sent.sent?.body === body ? sent.sent.id : crypto.randomUUID();
@@ -347,6 +360,17 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
               <label className={caption}>{N.due}
                 <input type="date" value={draft.dueDate} disabled={busy} className={control} onChange={event => patch({ dueDate: event.target.value })} />
               </label>
+              {([
+                ['goalId', planning.goals, goalId, S.flow.view.goal, S.flow.view.noGoal],
+                ['cycleId', openCycles(planning), cycleId, S.flow.view.cycle, S.flow.view.noCycle],
+              ] as const).map(([key, list, value, title, none]) => list !== null && list.length > 0 && (
+                <label key={key} className={caption}>{title}
+                  <select value={value} disabled={busy} className={control} data-new-task-field={key} onChange={event => patch({ [key]: event.target.value })}>
+                    <option value="">{none}</option>
+                    {list.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                  </select>
+                </label>
+              ))}
               {workspaces.length > 1 && (
                 <label className={caption}>{N.workspace}
                   <select value={workId ?? ''} disabled={busy} className={control} onChange={event => patch({ workId: event.target.value })}>

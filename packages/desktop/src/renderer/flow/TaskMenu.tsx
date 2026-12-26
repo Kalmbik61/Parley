@@ -19,6 +19,7 @@ import {
 import { DUE_PRESETS, dayFromNow } from './due.js';
 import { PRIORITIES } from './filters.js';
 import { columnTitle, moveOptions } from './move-text.js';
+import { openCycles, usePlanningData } from './planning.js';
 import { moveState } from './task-actions.js';
 import { FLOW_COLUMNS, type FlowTask } from './task-model.js';
 import type { TaskCardActions } from './TaskCard.js';
@@ -56,6 +57,8 @@ export function TaskMenu({ bridge, projectPath, task, card, run, actions, rule, 
     items.push({ id: 'dispatch-clear', label: S.board.dispatch.clear, run: () => act('board.dispatch.clear', retryRow) });
   }
   if (alive?.state === 'needs-you') items.push({ id: 'dispatch-keep-waiting', label: S.board.dispatch.keepWaiting, run: () => act('board.dispatch.keepWaiting', alive) });
+  const planning = usePlanningData();
+  const { onPlan } = actions;
   const { onPriority, onMove, onDue, onSend, onAssign, onDelete } = actions;
   if (rule !== undefined && alive === null && (state === 'backlog' || (state === 'review' && reviewRun === undefined)) && actions.onStartRule !== undefined) {
     items.push({ id: 'start-rule', label: S.board.ruleStart(rule), run: () => actions.onStartRule?.(task) });
@@ -120,6 +123,20 @@ export function TaskMenu({ bridge, projectPath, task, card, run, actions, rule, 
             </DropdownMenuSubContent>
           </DropdownMenuSub>
         )}
+        {onPlan !== undefined && ([
+          ['goalId', planning.goals, task.goalId, S.flow.view.goal, S.flow.view.noGoal],
+          ['cycleId', openCycles(planning), task.cycleId, S.flow.view.cycle, S.flow.view.noCycle],
+        ] as const).map(([key, list, value, title, none]) => list !== null && (list.length > 0 || value !== null) && (
+          <DropdownMenuSub key={key}>
+            <DropdownMenuSubTrigger data-card-action={key}>{title}</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              <DropdownMenuRadioGroup value={value ?? ''} onValueChange={next => onPlan(task, { [key]: next === '' ? null : next })}>
+                <DropdownMenuRadioItem value="">{none}</DropdownMenuRadioItem>
+                {list.map(item => <DropdownMenuRadioItem key={item.id} value={item.id}>{item.name}</DropdownMenuRadioItem>)}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        ))}
         {onDue !== undefined && (
           <DropdownMenuSub>
             <DropdownMenuSubTrigger data-card-action="due">{S.flow.dueMenu.title}</DropdownMenuSubTrigger>

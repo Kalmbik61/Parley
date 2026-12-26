@@ -67,7 +67,7 @@ import { openWhenListed } from '../lib/open-when-listed.js';
 import { workKey } from '../lib/tree-order.js';
 import { TOOLTIP_DELAY_MS, TooltipProvider } from '../ui/tooltip.js';
 import { useUiStore } from '../store/ui.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import { Button } from '../ui/button.js';
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogTitle } from '../ui/dialog.js';
 import { Input } from '../ui/input.js';
@@ -153,7 +153,7 @@ export interface NewWorkComposerProps {
 }
 
 export function NewWorkComposer({ open, projectPath: initialProject, title: initialTitle, bridge, onOpenChange }: NewWorkComposerProps): JSX.Element {
-  const entries = useWorksStore((state) => state.entries);
+  const entries = useWorksStore((state) => listedWorks(state.entries));
   const hiddenProjects = useUiStore((state) => state.ui.hiddenProjects);
   const [projectPath, setProjectPath] = useState<string | null>(initialProject);
   const [chosenFolders, setChosenFolders] = useState<string[]>([]);

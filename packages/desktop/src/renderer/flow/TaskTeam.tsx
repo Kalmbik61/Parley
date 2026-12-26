@@ -12,7 +12,7 @@ import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-targe
 import { Button } from '../ui/button.js';
 import { MoveDialog } from './MoveDialog.js';
 import { Proposal } from './Proposal.js';
-import { TaskFlow, type FlowStop, type TaskFlowActions } from './TaskFlow.js';
+import { Send, TaskFlow, type FlowStop, type TaskFlowActions } from './TaskFlow.js';
 import type { MoveQuestion } from './task-actions.js';
 import type { FlowTask } from './task-model.js';
 
@@ -33,6 +33,8 @@ export function TaskTeam({ bridge, projectPath, task, seq }: {
   taskRef.current = task;
   /** Правки предложения идут по одной: каждая берёт версию из ответа прежней. */
   const chain = useRef<Promise<void>>(Promise.resolve());
+  const [sending, setSending] = useState(false);
+  const starting = useRef(false);
   const [draft, setDraft] = useState<FlowProposalContent | null>(null);
   const projectId = task.projectId;
   const taskId = task.id;
@@ -68,10 +70,13 @@ export function TaskTeam({ bridge, projectPath, task, seq }: {
   const proposal = view?.proposal ?? null;
   const run = view?.run ?? null;
   if (view === null || (proposal === null && run === null)) return null;
-  const open = run === null || run.releasedAt !== null;
+  // Предложение после Start остаётся у хоста: показываем его, только пока по нему можно что-то сделать.
+  const open = (run === null || run.releasedAt !== null) && proposal?.state !== 'dismissed' && task.column === 'backlog';
   const agents = view.agents.map(agent => ({ ...agent, model: agent.model ?? S.flow.team.defaultModel }));
 
   const content = draft ?? proposal?.content ?? null;
+  // Команда спросила ещё при разборе: вопрос и ответ нужны до предложения.
+  const asked = run === null ? view.questions.find(item => item.state === 'open') : undefined;
   const change = (next: FlowProposalContent): void => {
     setDraft(next);
     void guarded(async () => {
@@ -109,7 +114,10 @@ export function TaskTeam({ bridge, projectPath, task, seq }: {
       const attempt = attemptOf(stop);
       const entry = attempt?.workId == null || attempt.sessionId == null ? null : { attempt, sessionId: attempt.sessionId, workId: attempt.workId };
       if (entry === null) throw new Error(S.flow.team.noSession);
-      applyFocusTarget({ kind: 'session', ref: { projectPath, workId: entry.workId, sessionId: entry.sessionId } }, buildFocusTargetDeps());
+      // Нечего открыть (прежний хост скрытых рабочих пространств не отдаёт) — причина строкой.
+      if (!applyFocusTarget({ kind: 'session', ref: { projectPath, workId: entry.workId, sessionId: entry.sessionId } }, buildFocusTargetDeps())) {
+        throw new Error(S.flow.team.noSession);
+      }
     },
     onStopProcess: stop => apply(bridge.call('tasks.flow.stopProcess', { projectId, taskId, attemptId: attemptOf(stop)?.id ?? '' })),
     onOpenCopy: async path => {
@@ -155,6 +163,18 @@ export function TaskTeam({ bridge, projectPath, task, seq }: {
       {open && proposal !== null && (content === null || proposal.reason !== null) && (
         <div className="flex flex-col gap-1.5 rounded-lg border border-border p-3 text-sm" data-team-parsing={proposal.state}>
           <span>{proposal.reason === null ? S.flow.team.parsing : (S.flow.team.reason as Record<string, string>)[proposal.reason] ?? proposal.reason}</span>
+          {asked !== undefined && (
+            <div className="flex min-w-0 flex-col gap-1.5" data-flow-action="answer">
+              <p className="m-0 [overflow-wrap:anywhere]">{asked.text}</p>
+              <Send key={asked.id} label={S.flow.team.answer} button={S.flow.team.send} options={asked.options} pending={sending} onSend={async text => {
+                let sent = false;
+                setSending(true);
+                await guarded(async () => { await apply(bridge.call('tasks.flow.answer', { ...command(), questionId: asked.id, answer: text })); sent = true; });
+                setSending(false);
+                return sent;
+              }} />
+            </div>
+          )}
           {/* Процесс разбора ещё жив или неизвестен: сначала остановить его, заново — после этого. */}
           {proposal.action === 'stop-process' && proposal.attempt !== null ? (
             <Button type="button" size="sm" className="self-start" data-flow-action="stop-process"
@@ -167,7 +187,13 @@ export function TaskTeam({ bridge, projectPath, task, seq }: {
       )}
       {open && proposal !== null && content !== null && (
         <Proposal proposal={content} agents={agents} onChange={change}
-          onStart={() => { void guarded(() => apply(bridge.call('tasks.flow.start', { ...command(), version: taskRef.current.version, proposalVersion: latest.current!.proposal!.version }))); }}
+          onStart={() => {
+            // Второй щелчок по той же кнопке дал бы конфликт версий поверх уже идущего запуска.
+            if (starting.current) return;
+            starting.current = true;
+            void guarded(() => apply(bridge.call('tasks.flow.start', { ...command(), version: taskRef.current.version, proposalVersion: latest.current!.proposal!.version })))
+              .finally(() => { starting.current = false; });
+          }}
           onDismiss={() => { void guarded(() => apply(bridge.call('tasks.flow.dismiss', { ...command(), version: latest.current!.proposal!.version }))); }} />
       )}
       {run !== null && (

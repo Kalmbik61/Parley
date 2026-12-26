@@ -7,7 +7,7 @@ import { useNow } from '../lib/use-now.js';
 import { useHostSupports } from '../lib/capabilities.js';
 import { useProvidersStore } from '../store/providers.js';
 import { useUiStore } from '../store/ui.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import { projectName } from '../lib/project-name.js';
 import { Input } from '../ui/input.js';
 import { AgentCard } from './AgentCard.js';
@@ -40,7 +40,7 @@ const FILTER_ON = 'shrink-0 rounded-md bg-card px-2 py-1 text-sm font-medium sha
 
 export function AgentGallery({ bridge, agents, schedules, canRun, canRunSchedule = false, onViewSchedules, canSchedule, onNew, onRun, onSchedule, onEdit, onDuplicate }: AgentGalleryProps): JSX.Element {
   const providers = useProvidersStore(s => s.providers);
-  const entries = useWorksStore(s => s.entries);
+  const entries = useWorksStore(s => listedWorks(s.entries));
   const lastProvider = useUiStore(s => s.ui.lastProvider);
   const [selectedFilter, setFilter] = useState<Filter>('all');
   const activitySupported = useHostSupports('agents.activity');

@@ -5,7 +5,7 @@ import { workKey } from '../../shared/work-keys.js';
 import { dialogWorkOf } from '../board/board-send.js';
 import { useBoardProjects } from '../board/board-store.js';
 import { useLayoutStore } from '../layout/store.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select.js';
 import { Button } from '../ui/button.js';
 import { hostSentence } from './run-text.js';
@@ -19,7 +19,7 @@ export function useRunWorkspace(bridge: ParleyBridge, project: string | null, di
 } {
   const F = S.parleyAgents.runs.form;
   const title = 'Agents';
-  const entries = useWorksStore(s => s.entries);
+  const entries = useWorksStore(s => listedWorks(s.entries));
   const boardProjects = useBoardProjects();
   const activeKey = useLayoutStore(s => s.activeWorkKey);
   const [selectedWorkspace, setSelectedWorkspace] = useState<string | null>(() => initial === undefined ? null : workKey(initial.projectPath, initial.id));

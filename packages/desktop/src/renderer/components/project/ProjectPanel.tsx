@@ -12,7 +12,7 @@ import { hostMethods } from '../../lib/capabilities.js';
 import { workKey } from '../../lib/tree-order.js';
 import { openParleyEditor } from '../../sidebar/SectionMenu.js';
 import { useHostStore } from '../../store/host.js';
-import { useWorksStore } from '../../store/works.js';
+import { useWorksStore, listedWorks } from '../../store/works.js';
 import { DecisionsPanel } from './DecisionsPanel.js';
 import { MemoryPanel } from './MemoryPanel.js';
 import { ProjectSearch } from './ProjectSearch.js';
@@ -36,7 +36,7 @@ export function ProjectPanel({ bridge, projectPath, onOpenChange }: ProjectPanel
   const connection = useHostStore(state => state.connections);
   const methods = hostMethods(status);
   const supported = methods.has('capabilities.get') && methods.has('capabilities.refresh');
-  const entries = useWorksStore(state => state.entries);
+  const entries = useWorksStore(state => listedWorks(state.entries));
   const [pendingMemory, setPendingMemory] = useState(0);
   const [snapshot, setSnapshot] = useState<CapabilitySnapshot | null>(null);
   const [error, setError] = useState(false);

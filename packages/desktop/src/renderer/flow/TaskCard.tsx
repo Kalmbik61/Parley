@@ -26,6 +26,7 @@ import { Textarea } from '../ui/textarea.js';
 import { DEFAULT_DISPLAY, type CardFields } from './filters.js';
 import { taskCard } from './task-activity.js';
 import { LabelsContext } from './task-extras.js';
+import { usePlanningData } from './planning.js';
 import { agentIsOwner, movedByHand, taskState } from './task-state.js';
 import { VendorError, vendorRefusal } from './VendorError.js';
 import { flowLine } from './flow-line.js';
@@ -48,6 +49,8 @@ export interface TaskCardActions {
   onSelect?(task: FlowTask, range: boolean): void;
   onStartRule?(task: FlowTask): void;
   onPriority?(task: FlowTask, priority: FlowTask['priority']): void;
+  /** Цель или цикл задачи. */
+  onPlan?(task: FlowTask, to: { goalId?: string | null; cycleId?: string | null }): void;
 }
 
 /**
@@ -111,6 +114,11 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
   const { state } = card;
   const entries = useWorksStore(s => s.entries);
   const labels = useContext(LabelsContext).filter(label => task.labelIds.includes(label.id));
+  const planning = usePlanningData();
+  const plan = [
+    fields.goal ? planning.goals?.find(goal => goal.id === task.goalId)?.name : undefined,
+    fields.cycle ? planning.cycles?.find(cycle => cycle.id === task.cycleId)?.name : undefined,
+  ].filter((name): name is string => name !== undefined);
   const blocked = state !== 'done' && task.blockedBy.length > 0;
   const byRef = useActivityStore(s => state === 'in-progress' && task.taken !== undefined ? s.byRef : NO_ACTIVITY);
   const inWork = state === 'in-progress' || state === 'review';
@@ -196,6 +204,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
           {task.items.total > 0 && <span data-task-progress title={S.flow.extras.subtasks}>{S.flow.extras.progress(task.items.done, task.items.total)}</span>}
         </div>
       )}
+      {plan.length > 0 && <div className={muted} data-task-plan="">{plan.join(' · ')}</div>}
       {blocked && <div className="min-w-0 text-xs font-medium text-destructive [overflow-wrap:anywhere]" data-task-blocked>{S.flow.extras.blockedBy(task.blockedBy.join(', '))}</div>}
       {fields.agent && showTarget && (
         <div className={`flex items-center gap-1.5 ${muted}`}>
@@ -262,7 +271,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
           ? retry.reason !== 'attempts-used' && <span className={muted}>{S.board.dispatch.attemptsUsed(ATTEMPTS_MAX)}</span>
           : <div><Button type="button" size="sm" data-card-action="dispatch-start-again" onClick={() => act('board.dispatch.retry', retry)}>{S.board.dispatch.startAgain}</Button></div>
       )}
-      {fields.result && !byHand && review !== null && card.item.review !== undefined && (
+      {fields.result && !byHand && (flow === undefined || flow.state === 'released') && review !== null && card.item.review !== undefined && (
         <p className={`line-clamp-3 whitespace-pre-line ${muted}`}>
           {review.author === null ? missingReviewReport(review.target)
             : `${review.author.label}: ${review.author.summary?.trim() || S.board.reviewResult.artifacts}`}

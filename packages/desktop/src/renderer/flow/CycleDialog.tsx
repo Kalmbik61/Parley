@@ -1,12 +1,15 @@
 /** Новый цикл (8.3г): название, цель периода и даты. Длина произвольна; конец не раньше начала. */
 import { useState } from 'react';
+import { daysBetween } from '@parley/core/task-metrics';
 import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog.js';
 
 export interface CycleDraft { name: string; purpose: string; startDate: string; endDate: string }
 
-export const cycleDraftValid = (draft: CycleDraft): boolean => draft.name.trim() !== '' && draft.startDate !== '' && draft.endDate >= draft.startDate;
+/** Длиннее года хост цикл не принимает. */
+export const cycleDraftValid = (draft: CycleDraft): boolean =>
+  draft.name.trim() !== '' && draft.startDate !== '' && draft.endDate >= draft.startDate && daysBetween(draft.startDate, draft.endDate) < 366;
 
 const field = 'w-full rounded-xl border border-input bg-background px-3 py-1.5 text-sm';
 

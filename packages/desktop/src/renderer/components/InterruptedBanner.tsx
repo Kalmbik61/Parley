@@ -22,7 +22,7 @@ import { refKey, type SessionRef } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { sessionRowLabel, sessionTag, workTitleText } from '../lib/participant.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import { Button } from '../ui/button.js';
 
 export interface InterruptedBannerProps {
@@ -34,7 +34,7 @@ export interface InterruptedBannerProps {
 export function InterruptedBanner({ bridge, onOpenSession }: InterruptedBannerProps): JSX.Element | null {
   const [refs, setRefs] = useState<SessionRef[]>([]);
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
-  const entries = useWorksStore((state) => state.entries);
+  const entries = useWorksStore((state) => listedWorks(state.entries));
 
   useEffect(() => {
     let alive = true;

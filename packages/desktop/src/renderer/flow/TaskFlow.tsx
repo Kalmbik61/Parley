@@ -81,7 +81,7 @@ const FlowButton = ({ pending, className = '', ...props }: ComponentProps<typeof
   <Button type="button" size="sm" variant="outline" aria-disabled={pending || undefined} className={`aria-disabled:opacity-50 ${className}`} {...props} />;
 
 /** Поле с отправкой: ответ, подсказка, замечание, критерий. Набранное стирается только после удачной записи. */
-function Send({ label, button, options = [], initial = '', pending, onSend, onCancel }: {
+export function Send({ label, button, options = [], initial = '', pending, onSend, onCancel }: {
   label: string; button: string; options?: readonly string[]; initial?: string; pending: boolean;
   onSend(text: string): Promise<boolean>; onCancel?: (() => void) | undefined;
 }): JSX.Element {
@@ -180,7 +180,8 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
   ];
 
   const stopOf = (reason: FlowWaitReason, wait: FlowWait | undefined): FlowStop =>
-    ({ reason, attemptId: wait !== undefined && 'attemptId' in wait ? wait.attemptId : null });
+    // У паузы своих ожиданий нет: она относится к последней попытке этапа.
+    ({ reason, attemptId: wait === undefined ? work.at(-1)?.id ?? null : 'attemptId' in wait ? wait.attemptId : null });
   const plain = (run_: ((stop: FlowStop) => Outcome) | undefined, label: string, key: string, at: string, stop: FlowStop): JSX.Element | null =>
     run_ === undefined ? null : <FlowButton key={key} pending={pending} data-flow-action={key} onClick={() => { void act(at, () => run_(stop)); }}>{label}</FlowButton>;
 

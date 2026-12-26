@@ -797,6 +797,20 @@ export const useWorksStore = create<WorksState>((set, get) => ({
   },
 }));
 
+const listed = new WeakMap<readonly WindowWorkEntry[], WindowWorkEntry[]>();
+/**
+ * Работы для списков, поиска, счётчиков и выбора: без скрытых рабочих пространств задач команды (`work.flowTask`).
+ * Их вкладки открывает «Open session», поэтому в самом сторе они есть.
+ */
+export function listedWorks(entries: WindowWorkEntry[]): WindowWorkEntry[] {
+  let found = listed.get(entries);
+  if (found === undefined) {
+    const shown = entries.filter((entry) => entry.map.work.flowTask === undefined);
+    listed.set(entries, (found = shown.length === entries.length ? entries : shown));
+  }
+  return found;
+}
+
 /** Работы по порядку создания — по нему идёт нумерация 1…9 в сайдбаре и ⌘1…⌘9. */
 export function orderedWorks(entries: readonly WindowWorkEntry[]): WindowWorkEntry[] {
   return [...entries].sort((a, b) => a.map.work.createdAt.localeCompare(b.map.work.createdAt));
