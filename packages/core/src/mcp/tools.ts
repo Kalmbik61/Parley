@@ -1847,9 +1847,8 @@ async function proposeDecision(
   context: McpContext,
   _sessionId: string,
   args: Record<string, unknown>,
-  signal?: AbortSignal,
 ): Promise<unknown> {
-  return planTool(context, 'propose_decision', args, signal);
+  return planTool(context, 'propose_decision', args);
 }
 
 /**
@@ -2172,7 +2171,7 @@ async function dispatch(
   // Гид не про конкретную сессию: он доступен и без `PARLEY_SESSION_ID`.
   if (name === 'read_guide') return readGuide(context, args);
 
-  if (isPlanTool(name)) return planTool(context, name, args, signal);
+  if (isPlanTool(name)) return planTool(context, name, args);
   const { sessionId } = context;
   if (sessionId === null) throw new Error(NO_SESSION);
 
@@ -2186,7 +2185,7 @@ async function dispatch(
   if (name === 'add_to_room') return addToRoom(context, sessionId, args);
   if (name === 'archive_room') return archiveOwnedRoom(context, sessionId, args);
   if (name === 'read_room') return readRoom(context, sessionId, args);
-  if (name === 'propose_decision') return proposeDecision(context, sessionId, args, signal);
+  if (name === 'propose_decision') return proposeDecision(context, sessionId, args);
   if (name === 'close_session') return closeSession(context, sessionId, args);
   throw new Error(`unknown tool ${name}`);
 }
@@ -2505,7 +2504,7 @@ export interface ToolRunner {
  * Инструменты, которые ничего не пишут от имени сессии: их ограда агента (спека передачи сессии 6.1) не касается.
  * `check_inbox` и `wait_for` сюда не входят — они помечают письма прочитанными.
  */
-const AGENT_FENCE_FREE = new Set(['get_map', 'get_capacity', 'read_guide', 'list_roles', 'read_room', 'find_skill', 'memory_read', 'backlog_list', 'search_history', 'attempt_status']);
+const AGENT_FENCE_FREE = new Set(['get_map', 'get_capacity', 'read_guide', 'list_roles', 'read_room', 'find_skill', 'memory_read', 'backlog_list', 'search_history']);
 
 export const STALE_AGENT = 'This session now continues with another agent: this process belongs to the previous one. Stop working and do not call Parley tools again.';
 

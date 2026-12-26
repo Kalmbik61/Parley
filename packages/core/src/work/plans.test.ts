@@ -42,7 +42,7 @@ import {
   planRemaining,
   planSubmission,
 } from "./plan-state.js";
-import { ENGINE, HUMAN } from "./types.js";
+import { HUMAN } from "./types.js";
 import type { PlanDraft, WorkMap } from "./types.js";
 import { mapLetterTx, type LetterTx, type NewLetter } from "./letter-store.js";
 const lt = (map: Parameters<typeof mapLetterTx>[0]) => mapLetterTx(map).letters;
@@ -182,13 +182,13 @@ describe("retired Autonomous mode", () => {
     const map = autonomousMap();
     map.rooms[0]!.mode = "verified";
     const before = JSON.stringify(map);
-    for (const actor of ["s-01", "s-02", "s-03", HUMAN, ENGINE])
+    for (const actor of ["s-01", "s-02", "s-03", HUMAN])
       for (const operation of [
         () => updatePlanItem(map, "pl-01", 1, 1, actor, "in_progress"),
         () => submitPlanItem(map, letters(map), "pl-01", 1, 1, actor, evidence),
         () => verifyPlanItem(map, letters(map), "pl-01", 1, 1, actor, "verified", "Checked"),
       ])
-        expect(operation).toThrow("autonomous plan is driven by the engine");
+        expect(operation).toThrow("Autonomous mode was removed");
     delete map.messages;
     expect(JSON.stringify(map)).toBe(before);
   });

@@ -21,7 +21,6 @@ import { isEngineSession } from "./own-session.js";
 import { hasDigestOnly } from "./stored-texts.js";
 import { ENGINE, HUMAN } from "./types.js";
 import type {
-  AutonomousDraft,
   PlanDraft,
   PlanEvidence,
   PlanItem,
@@ -64,9 +63,7 @@ function participant(
   map: WorkMap,
   room: Room,
   actor: string,
-  mode = room.mode,
 ): boolean {
-  if (actor === ENGINE) return mode === "autonomous";
   return (
     actor === HUMAN ||
     (isMember(room, actor) &&
@@ -95,9 +92,8 @@ function liveOwner(
   map: WorkMap,
   room: Room,
   actor: string,
-  mode = room.mode,
 ): boolean {
-  return actor !== HUMAN && participant(map, room, actor, mode);
+  return actor !== HUMAN && participant(map, room, actor);
 }
 const current = (plan: RoomPlan): boolean =>
   plan.status === "active" || plan.status === "completing";
@@ -135,7 +131,7 @@ function validateDraft(
 ): PlanItem[] {
   if (
     !input ||
-    !["checklist", "verified", "autonomous"].includes(input.mode) ||
+    !["checklist", "verified"].includes(input.mode) ||
     !text(input.goal) ||
     !Array.isArray(input.items) ||
     input.items.length < 1 ||
@@ -153,10 +149,8 @@ function validateDraft(
       ids.has(item.id) ||
       !text(item.title) ||
       !text(item.scope) ||
-      !liveOwner(map, room, item.owner, input.mode) ||
-      (input.mode !== "autonomous" && item.verifier === ENGINE) ||
-      (input.mode === "autonomous" &&
-        (item.owner !== ENGINE || item.verifier !== ENGINE))
+      !liveOwner(map, room, item.owner) ||
+      item.verifier === ENGINE
     )
       throw new RoomRuleError("invalid plan item or owner");
     ids.add(item.id);
@@ -178,7 +172,6 @@ function validateDraft(
         throw new RoomRuleError("verified items need criteria");
       verifier = item.verifier ?? liveLead(map, room);
       if (
-        input.mode !== "autonomous" &&
         verifier === item.owner &&
         [...new Set([...room.members, room.creator])].filter((id) =>
           liveOwner(map, room, id),
@@ -187,8 +180,8 @@ function validateDraft(
         verifier = HUMAN;
       if (
         verifier === null ||
-        (verifier === item.owner && input.mode !== "autonomous") ||
-        !participant(map, room, verifier, input.mode)
+        verifier === item.owner ||
+        !participant(map, room, verifier)
       )
         throw new RoomRuleError(
           "verifier must be an independent live participant or human",
@@ -235,108 +228,6 @@ function validateDraft(
   };
   for (const item of items) visit(item.id);
   return items;
-}
-/** Проверка входа канала без записи карты и резервирования идентификатора плана. */
-export function validateAutonomousDraft(
-  map: WorkMap,
-  roomId: string,
-  from: string,
-  input: PlanDraft & { autonomous: AutonomousDraft },
-  decisionTextLength = 0,
-): void {
-  if (input?.mode !== "autonomous")
-    throw new RoomRuleError("invalid autonomous draft");
-  proposedRoomPlan(
-    structuredClone(map),
-    roomId,
-    from,
-    input,
-    decisionTextLength,
-  );
-  const object = (value: unknown): value is Record<string, unknown> =>
-    value !== null && typeof value === "object" && !Array.isArray(value);
-  const positive = (value: unknown): boolean =>
-    Number.isSafeInteger(value) && Number(value) > 0;
-  const auto = input.autonomous;
-  const limits = [
-    "attemptsPerItem",
-    "repairWaves",
-    "minutesPerAttempt",
-    "sessions",
-    "concurrent",
-  ];
-  if (
-    !object(auto) ||
-    Object.keys(auto).some(
-      (key) => !["budget", "checks", "coverage"].includes(key),
-    ) ||
-    !object(auto.budget) ||
-    Object.keys(auto.budget).length !== limits.length ||
-    !limits.every((key) =>
-      positive((auto.budget as unknown as Record<string, unknown>)[key]),
-    ) ||
-    !Array.isArray(auto.checks) ||
-    auto.checks.length > 10_000 ||
-    !object(auto.coverage)
-  )
-    throw new RoomRuleError("invalid autonomous budget, checks or coverage");
-  const checks = new Map<string, number>();
-  for (const check of auto.checks) {
-    if (
-      !object(check) ||
-      Object.keys(check).some(
-        (key) =>
-          !["id", "item", "argv", "cwd", "env", "inputs", "timeoutMs"].includes(
-            key,
-          ),
-      ) ||
-      !text(check.id) ||
-      check.id === "verifier" ||
-      checks.has(check.id) ||
-      !input.items.some((item) => item.id === check.item) ||
-      !Array.isArray(check.argv) ||
-      !check.argv.length ||
-      !check.argv.every((arg) => text(arg, false)) ||
-      !text(check.argv[0]!) ||
-      !text(check.cwd) ||
-      !object(check.env) ||
-      Object.entries(check.env).some(
-        ([key, value]) =>
-          !text(key) || typeof value !== "string" || !text(value, false),
-      ) ||
-      !Array.isArray(check.inputs) ||
-      !check.inputs.every((file) => text(file)) ||
-      !positive(check.timeoutMs)
-    )
-      throw new RoomRuleError("invalid autonomous check");
-    checks.set(check.id, check.item);
-  }
-  for (const [id, criteria] of Object.entries(auto.coverage)) {
-    const item = input.items.find((item) => String(item.id) === id);
-    if (!item || !object(criteria))
-      throw new RoomRuleError("invalid autonomous coverage item");
-    for (const [index, required] of Object.entries(criteria)) {
-      const criterion = Number(index);
-      if (
-        String(criterion) !== index ||
-        !Number.isSafeInteger(criterion) ||
-        criterion < 0 ||
-        criterion >= item.criteria!.length ||
-        !Array.isArray(required) ||
-        required.length === 0 ||
-        required.some(
-          (id) =>
-            id !== "verifier" &&
-            (typeof id !== "string" || checks.get(id) !== item.id),
-        )
-      )
-        throw new RoomRuleError("invalid autonomous criterion coverage");
-    }
-  }
-  for (const item of input.items)
-    for (let criterion = 0; criterion < item.criteria!.length; criterion++)
-      if (!auto.coverage[item.id]?.[criterion]?.length)
-        throw new RoomRuleError("every autonomous criterion needs coverage");
 }
 export function proposedRoomPlan(
   map: WorkMap,
@@ -398,25 +289,6 @@ export function proposedRoomPlan(
   };
 }
 export function planItemsComplete(plan: RoomPlan): boolean {
-  if (plan.mode === "autonomous") {
-    const a = plan.autonomous;
-    if (
-      !a ||
-      plan.items.some((item) => item.status !== "verified") ||
-      a.halted ||
-      a.integration.suspended ||
-      a.integration.candidateHead ||
-      a.integration.queue.length ||
-      a.ops.some((op) => op.state === "intended") ||
-      a.budget.reservations.length ||
-      a.attempts.some((attempt) =>
-        ["starting", "running", "submitted", "checking", "accepted", "queued"].includes(
-          attempt.status,
-        ),
-      )
-    )
-      return false;
-  }
   return plan.items.every((item) => planItemSatisfied(plan, item));
 }
 function log(
@@ -436,7 +308,7 @@ function recalculate(map: WorkMap, letters: LetterTx, plan: RoomPlan, at: string
   for (const item of plan.items)
     if (item.status === "waiting" || item.status === "ready")
       item.status = ready(plan, item) ? "ready" : "waiting";
-  if (plan.status !== "active" || plan.mode === "autonomous") return [];
+  if (plan.status !== "active") return [];
   if (planItemsComplete(plan)) {
     if (plan.mode === "verified") {
       plan.status = "completing";
@@ -538,7 +410,7 @@ function mutablePlan(
   if (!plan || plan.rev !== rev || !current(plan))
     throw new PlanConflictError();
   const room = planRoom(map, plan.roomId);
-  if (isRoomClosed(map, room) || !participant(map, room, actor, plan.mode))
+  if (isRoomClosed(map, room) || !participant(map, room, actor))
     throw new RoomRuleError("actor must be a live room participant");
   return plan;
 }
@@ -594,9 +466,8 @@ export function savePlanCheckpoint(
 ): { role: "owner" | "verifier"; submission: number | null } {
   return edit(map, (draft) => {
     const plan = mutablePlan(draft, id, rev, actor);
-    // Пункты автономного плана ведёт движок через attempt_*: позиции там не нужны.
     if (plan.mode === "autonomous")
-      throw new RoomRuleError("checkpoints are not used in autonomous plans");
+      throw new RoomRuleError(AUTONOMOUS_REMOVED);
     const item = itemOf(plan, itemId);
     let role: "owner" | "verifier";
     if (actor === item.owner) {
@@ -658,7 +529,7 @@ export function updatePlanItem(
   edit(map, (draft) => {
     const plan = mutablePlan(draft, id, rev, actor);
     if (plan.mode === "autonomous")
-      throw new RoomRuleError("autonomous plan is driven by the engine");
+      throw new RoomRuleError(AUTONOMOUS_REMOVED);
     const item = itemOf(plan, itemId);
     if (
       plan.status !== "active" ||
@@ -690,7 +561,7 @@ export function submitPlanItem(
   edit(map, (draft) => {
     const plan = mutablePlan(draft, id, rev, actor);
     if (plan.mode === "autonomous")
-      throw new RoomRuleError("autonomous plan is driven by the engine");
+      throw new RoomRuleError(AUTONOMOUS_REMOVED);
     const item = itemOf(plan, itemId);
     if (
       plan.status !== "active" ||
@@ -755,7 +626,7 @@ export function verifyPlanItem(
   edit(map, (draft) => {
     const plan = mutablePlan(draft, id, rev, actor);
     if (plan.mode === "autonomous")
-      throw new RoomRuleError("autonomous plan is driven by the engine");
+      throw new RoomRuleError(AUTONOMOUS_REMOVED);
     const item = itemOf(plan, itemId);
     const humanReturn =
       actor === HUMAN &&
@@ -1015,7 +886,7 @@ export function reconcileRoomPlans(
         continue;
       }
       for (const item of plan.items) {
-        if (liveOwner(draft, room, item.owner, plan.mode)) continue;
+        if (liveOwner(draft, room, item.owner)) continue;
         // Сданный пункт ждёт проверяющего: закрытие исполнителя его не блокирует.
         if (item.status === "done") continue;
         if (item.status === "blocked") {

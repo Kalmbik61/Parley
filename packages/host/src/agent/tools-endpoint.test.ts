@@ -1439,17 +1439,6 @@ describe('hostToolContext', () => {
   const scope = (): SessionRef => ({ projectPath: project, workId, sessionId: 's-01' });
   const noRows = async (): Promise<ProviderRow[]> => [];
 
-  it('binds an optional attempts channel to the trusted session and forwards its signal', async () => {
-    const attempts = vi.fn(async () => ({ ok: true, result: {} }));
-    const context = await hostToolContext(scope(), {}, { providerRows: noRows, onWorksChange: () => () => {}, attempts });
-    const signal = new AbortController().signal;
-    const request = { action: 'verify' as const, attemptId: 'at-0001', sha: 'a'.repeat(40), criterion: 0, verdict: 'pass' as const, note: 'Checked' };
-    await expect(context.attempts!(request, signal)).resolves.toEqual({ ok: true, result: {} });
-    expect(attempts).toHaveBeenCalledWith(scope(), request, signal);
-    expect(context).not.toHaveProperty('agent');
-    expect(await hostToolContext(scope(), {}, { providerRows: noRows, onWorksChange: () => () => {} })).not.toHaveProperty('attempts');
-  });
-
   it('names the trusted session when foreign text was delivered to it', async () => {
     const lettersDelivered = vi.fn();
     const context = await hostToolContext(scope(), {}, { providerRows: noRows, onWorksChange: () => () => {}, lettersDelivered });
