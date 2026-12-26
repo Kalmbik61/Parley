@@ -14,6 +14,21 @@ const base = (over: Partial<New> = {}): New => ({
 const clock = () => Date.parse('2026-12-08T12:00:00.000Z');
 
 describe('dispatch store', () => {
+  it('начало ожидания пишется при остановке один раз; новая остановка получает своё', () => {
+    const db = openMemoryDb();
+    const store = createDispatchStore(db, clock);
+    const { id } = store.insert(base({ state: 'running' }));
+    const since = () => db.prepare('SELECT waiting_since FROM board_dispatch WHERE id = ?').get(id)!['waiting_since'];
+    store.update(id, { state: 'needs-you', reason: 'silent', updatedAt: '2026-12-08T13:00:00.000Z' });
+    store.update(id, { state: 'needs-you', reason: 'silent', updatedAt: '2026-12-08T14:00:00.000Z' });
+    store.update(id, { lastSeenAt: '2026-12-08T14:30:00.000Z' });
+    expect(since()).toBe('2026-12-08T13:00:00.000Z');
+    store.update(id, { state: 'running' });
+    store.update(id, { state: 'needs-you', reason: 'silent', updatedAt: '2026-12-08T15:00:00.000Z' });
+    expect(since()).toBe('2026-12-08T15:00:00.000Z');
+    db.close();
+  });
+
   it('opens a db with a high user_version but no tables, and writes', () => {
     const db = openMemoryDb();
     db.exec('DROP TABLE board_dispatch; DROP TABLE board_dispatch_starts; DROP TABLE board_dispatch_clock; PRAGMA user_version = 99');

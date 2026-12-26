@@ -325,7 +325,7 @@ export async function updateCycle(db: DatabaseSync, command: TaskCommand, { cycl
   if (Object.values(patch).every((value) => value === undefined)) throw invalid();
   return planCommand(db, command, { op: 'cycle-update', cycleId, version, ...patch }, (tx) => {
     const before = readCycle(db, tx.project.id, cycleId);
-    const fixed = [patch.goalId, patch.startDate, patch.endDate].some((value) => value !== undefined);
+    const fixed = [patch.startDate, patch.endDate].some((value) => value !== undefined);
     if (before.version !== version || before.state === 'closed' || (before.state === 'active' && fixed)) throw conflict();
     const next = checkedCycle({
       name: patch.name ?? before.name, purpose: patch.purpose ?? before.purpose, goalId: patch.goalId === undefined ? before.goalId : patch.goalId,

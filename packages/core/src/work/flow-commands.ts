@@ -126,6 +126,10 @@ function moveRun(db: DatabaseSync, tx: TaskCommandTx, run: FlowRun, event: FlowR
     const open = next.state === 'waiting' || next.state === 'paused' ? waits : [];
     sql(db, 'UPDATE task_runs SET state = ?, wait_reason = ?, wait_json = ? WHERE id = ?')
       .run(next.state, next.reason, open.length > 0 ? JSON.stringify(open) : null, run.id);
+    // Начало ожидания: та же остановка время не двигает, другая причина или остановка после работы получает своё.
+    if ((next.state === 'waiting' || next.state === 'paused') && (next.state !== run.state || next.reason !== run.waitReason)) {
+      sql(db, 'UPDATE task_runs SET waiting_since = ? WHERE id = ?').run(tx.at, run.id);
+    }
   }
   return readFlowRun(db, run.id)!;
 }

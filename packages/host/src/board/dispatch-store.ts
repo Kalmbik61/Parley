@@ -342,6 +342,11 @@ export function createDispatchStore(db: DatabaseSync, now: () => number = Date.n
       }
       sets.push('updated_at = ?');
       values.push(patch.updatedAt ?? iso());
+      // Справа от `=` — прежнее состояние: повторная запись той же остановки время не двигает.
+      if (patch.state === 'needs-you' || patch.state === 'failed') {
+        sets.push("waiting_since = CASE WHEN state IN ('needs-you', 'failed') THEN waiting_since ELSE ? END");
+        values.push(patch.updatedAt ?? iso());
+      }
       const where = expect === undefined ? 'id = ?' : 'id = ? AND state = ?';
       const args = expect === undefined ? [id] : [id, expect.state];
       const write = (): DispatchRow | null => {

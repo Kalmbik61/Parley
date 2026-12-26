@@ -77,3 +77,20 @@ describe('изменилось', () => {
     expect(readChanged(db, projectId, now).rows).toEqual([]);
   });
 });
+
+describe('замечания проверки', () => {
+  it('шумная задача не вытесняет остальные, а не поместившиеся посчитаны', async () => {
+    const { db, projectId, command } = fixture;
+    const ids: string[] = [];
+    for (let i = 0; i < 102; i += 1) ids.push((await createTask(db, command(), { title: `T${i}` })).task.id);
+    let next = 1000;
+    const event = db.prepare("INSERT INTO task_events (project_id, seq, command_id, command_index, actor, kind, at, task_id, from_column, to_column) VALUES (?, ?, ?, 0, 'w-01/s-01', 'column', '2026-12-25T10:00:00.000Z', ?, 'backlog', 'in-progress')");
+    for (const id of [...ids, ...Array<string>(30).fill(ids.at(-1)!)]) { next += 1; event.run(projectId, next, `n-${next}`, id); }
+    db.prepare('UPDATE task_projects SET journal_seq = ? WHERE id = ?').run(next, projectId);
+    const result = readChanged(db, projectId, '2026-12-26T12:00:00.000Z');
+    expect(result.rows).toHaveLength(100);
+    expect(result.more).toBe(2);
+    expect(result.rows[0]!.events).toHaveLength(20);
+    expect(result.rows[1]!.events).toHaveLength(1);
+  });
+});

@@ -4,15 +4,17 @@ import path from 'node:path';
 import {
   SharedStateError, TASK_HUMAN, TaskStoreError,
   addGoalDocument, addTaskDocument, addTaskItem, addTaskLink, createCycle, createGoal, createLabel, createTask, createTaskView, finishCycle, isTaskCommandDone,
-  markChangedRead, moveGoalDocument, moveTaskDocument, moveTaskItem, noExtras, previewCycleFinish, readAttention, readChanged, readCycleReport, readCycles, readGoals,
+  markChangedRead, moveGoalDocument, moveTaskDocument, moveTaskItem, noExtras, previewCycleFinish, projectZone, readAttention, readChanged, readCycleReport, readCycles, readGoals,
   relinkGoalDocument, removeCycle, removeGoal, removeGoalDocument, snoozeAttention, startCycle, updateCycle, updateGoal,
   openTaskProject, readLabels, readSubmittedAt, readTask, readRecentAcceptance, readTaskWeeks, measureTaskUsage, type TaskUsage, readTaskDetails, readTaskEvents, readTaskExtras, readTaskList, readTaskMoveStates, readTaskProject,
   readTaskViews, readTransaction, removeLabel, removeTask, removeTaskDocument, removeTaskItem, removeTaskLink, removeTaskView, setColumnLimit, setStallHours, setTaskLabels,
   taskFilesRoot, transferTask, updateLabel, updateTask, updateTaskItem, updateTaskView, updateTasks, withAttachments, workDb,
 } from '@parley/core';
-import type { GoalResult, NewTaskParts, TaskBulkResult, TaskCommand, TaskDocumentKind, TaskMoveSummary, TaskResult } from '@parley/core';
+import type { AttentionResult, DispatchReason, GoalResult, NewTaskParts, TaskBulkResult, TaskCommand, TaskDocumentKind, TaskMoveSummary, TaskResult } from '@parley/core';
 import type { ErrorCode, TaskErrorCode, TaskMethodName, TaskMethodParams, TaskMethodResults } from '@parley/protocol';
 import { withTaskDocument, withTaskFiles } from '../backlog/task-attachments.js';
+import { requestLocale } from '../context.js';
+import { detailFor } from './board-dispatch.js';
 import { CARD_READS, writesTasks } from '../backlog/task-access.js';
 import type { TasksService } from '../backlog/tasks-service.js';
 import type { BoardDispatcher } from '../board/dispatcher.js';
@@ -124,6 +126,10 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
     return { projectId, seq, goals: list.map((goal) => ({ ...goal,
       documents: goal.documents.map((document) => ({ ...document, kind: 'project' as const, missing: missingFile('project', root, document.path) })) })) };
   };
+  /** Причину остановки переводит хост; ключ каталога наружу не уходит. */
+  const needs = ({ projectId, seq, items }: AttentionResult, request: RequestInfo | undefined): TaskMethodResults['tasks.needs'] => ({ projectId, seq,
+    items: items.map(({ textKey, ...item }) => (!item.cause.startsWith('stop:') ? item : { ...item,
+      text: detailFor({ detail: item.text ?? '', detailText: textKey, reason: item.reason as DispatchReason | null }, request && requestLocale(request)) || null })) });
   const watch = (request: RequestInfo | undefined): { service: TasksService; request: RequestInfo } => {
     if (!service || !request) throw new HostError('internal', hostText('backlogWatchUnavailable'), { code: 'backlog-watch-unavailable' });
     return { service, request };
@@ -160,7 +166,8 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
     'tasks.overview': async ({ projectId }) => {
       storedProject(projectId);
       const usage = await usageOf(projectId);
-      return readTransaction(workDb(), () => ({ projectId, seq: storedProject(projectId).seq, weeks: readTaskWeeks(workDb(), projectId), usage }));
+      return readTransaction(workDb(), () => ({ projectId, seq: storedProject(projectId).seq, timeZone: projectZone(workDb(), projectId),
+        stallHours: readTaskViews(workDb(), projectId).stallHours, weeks: readTaskWeeks(workDb(), projectId), usage }));
     },
     'tasks.history': async ({ projectId, taskId, after }) => readTransaction(workDb(), () => {
       readTaskProject(workDb(), projectId);
@@ -277,11 +284,11 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
     'tasks.column.limit': async ({ projectId, commandId, column, limit, previous }) =>
       setColumnLimit(workDb(), command({ projectId, commandId }), column, { limit, previous }),
     'tasks.settings': async ({ projectId, commandId, stallHours, previous }) => setStallHours(workDb(), command({ projectId, commandId }), { stallHours, previous }),
-    'tasks.needs': async ({ projectId }) => readTransaction(workDb(), () => {
+    'tasks.needs': async ({ projectId }, request) => needs(readTransaction(workDb(), () => {
       storedProject(projectId);
       return readAttention(workDb(), projectId);
-    }),
-    'tasks.needs.snooze': async ({ projectId, commandId, ...what }) => snoozeAttention(workDb(), command({ projectId, commandId }), what),
+    }), request),
+    'tasks.needs.snooze': async ({ projectId, commandId, ...what }, request) => needs(await snoozeAttention(workDb(), command({ projectId, commandId }), what), request),
     'tasks.updates': async ({ projectId }) => readTransaction(workDb(), () => {
       storedProject(projectId);
       return readChanged(workDb(), projectId);

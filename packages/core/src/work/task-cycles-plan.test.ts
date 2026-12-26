@@ -8,6 +8,7 @@ import { readTask } from './task-store.js';
 let fixture: Awaited<ReturnType<typeof openTaskTestProject>>;
 beforeEach(async () => { fixture = await openTaskTestProject(); });
 afterEach(() => fixture.dispose());
+import { createGoal } from './task-goals.js';
 const fields = { name: ' Week 1 ', purpose: 'Search', goalId: null, startDate: '2026-12-28', endDate: '2027-01-03' };
 const refused = (code: string) => expect.objectContaining({ code });
 
@@ -22,7 +23,8 @@ describe('запланированные циклы', () => {
     db.prepare("UPDATE cycles SET state = 'active' WHERE id = ?").run(id);
     await expect(updateCycle(db, command(), { cycleId: id, version: 2 }, { endDate: '2027-01-11' })).rejects.toThrow(refused('task-conflict'));
     await expect(removeCycle(db, command(), { cycleId: id, version: 2 })).rejects.toThrow(refused('task-conflict'));
-    await updateCycle(db, command(), { cycleId: id, version: 2 }, { purpose: 'Search is fast' });
+    const goal = (await createGoal(db, command(), { name: 'G', result: 'R', dueDate: '2099-01-01' })).goals[0]!;
+    await updateCycle(db, command(), { cycleId: id, version: 2 }, { purpose: 'Search is fast', goalId: goal.id });
     db.prepare("UPDATE cycles SET state = 'closed' WHERE id = ?").run(id);
     await expect(updateCycle(db, command(), { cycleId: id, version: 3 }, { name: 'Late' })).rejects.toThrow(refused('task-conflict'));
     expect(readCycles(db, projectId)).toMatchObject([{ name: 'Week 1', purpose: 'Search is fast', endDate: '2027-01-10' }]);

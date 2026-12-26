@@ -69,6 +69,8 @@ async function open(extra: Record<string, string> = {}, again = false): Promise<
     .parley.call('works.create', { projectPath, title: 'e2e-move', goal: '' }), project);
   await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ position: { x: 40, y: 16 }, timeout: 20_000 });
   await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
+  // Flow открывается на Overview, сценарий идёт по доске.
+  await window.locator('[data-flow-section="board"]').click({ timeout: 20_000 });
   await expect(window.locator('article[data-task]').first()).toBeVisible({ timeout: 20_000 });
   return { window, errors };
 }
@@ -291,5 +293,26 @@ test('два нажатия подряд двигают одну задачу; �
   await window.locator('[data-card-action="delete"]').press('Enter');
   await window.locator('[data-move="cancel"]').press('Enter');
   await expect.poll(focused).toBe('b-001');
+  expect(errors).toEqual([]);
+});
+
+test('Overview: число на плитке равно числу задач на доске, назад — на Overview', async () => {
+  await seed(4);
+  // Колонки ставятся до запуска окна: проверяется экран, а не переносы.
+  await inHome(async () => {
+    workDb().prepare("UPDATE tasks SET board_column = 'in-progress' WHERE project_id = ? AND number IN ('b-001', 'b-002')").run(projectId);
+    workDb().prepare("UPDATE tasks SET board_column = 'done', closed_kind = 'closed', closed_at = ? WHERE project_id = ? AND number = 'b-003'").run(new Date().toISOString(), projectId);
+  });
+  const { window, errors } = await open();
+  await window.locator('[data-flow-section="overview"]').click();
+  for (const [metric, count] of [['in-progress', 2], ['done-week', 1]] as const) {
+    const tile = window.locator(`[data-metric="${metric}"]`);
+    await expect(tile.locator('b')).toHaveText(String(count), { timeout: 20_000 });
+    await tile.click();
+    await expect(window.locator('article[data-task]')).toHaveCount(count);
+    await window.locator('[data-back-to-overview]').click();
+  }
+  await expect(window.locator('[data-weeks-short]')).toBeVisible();
+  if (process.env['PARLEY_E2E_SHOTS']) await window.screenshot({ path: path.join(process.env['PARLEY_E2E_SHOTS'], 'flow-overview-host.png') });
   expect(errors).toEqual([]);
 });

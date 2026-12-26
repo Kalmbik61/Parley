@@ -371,6 +371,8 @@ const BOARD_DISPATCH_COLUMNS = [
   ['files_changed', 'INTEGER'],
   ['detail_text', 'TEXT'],
   ['task_run_id', 'TEXT'],
+  // Начало ожидания человека: пишется один раз при остановке, по нему «Ждёт вас» отличает новую остановку от отложенной.
+  ['waiting_since', 'TEXT'],
 ] as const;
 
 /** Таблицы диспетчера со всеми столбцами, повторяемо: их зовут шаг 23 и открытие хранилища записей диспетчера. */
@@ -1030,6 +1032,8 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   { version: 41, up: (db) => db.exec(SCHEMA_TASK_ATTENTION) },
   // 42: расход по агентам (этап 8, задача 8.4б).
   { version: 42, up: (db) => db.exec(SCHEMA_TASK_USAGE) },
+  // 43: с какого момента запуск команды ждёт человека (этап 8, задача 8.1в): новая остановка не прячется за старой отсрочкой.
+  { version: 43, up: (db) => addColumns(db, [['task_runs', 'waiting_since', 'TEXT']]) },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

@@ -55,6 +55,8 @@ test('проект на файлах переезжает в базу по пу�
   await window.keyboard.press('Escape');
 
   // Новая доска с теми же карточками; правка в ней уже идёт в базу.
+  // После переезда Flow открывается на Overview.
+  await window.locator('[data-flow-section="board"]').click({ timeout: 20_000 });
   await expect(window.locator('article[data-task]')).toHaveCount(2, { timeout: 20_000 });
   await window.getByRole('button', { name: 'Project settings' }).click();
   await window.locator('[data-transition-action="to-files"]').click();

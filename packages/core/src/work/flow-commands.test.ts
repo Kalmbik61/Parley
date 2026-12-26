@@ -19,6 +19,7 @@ import {
   readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDecisions, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun,
   type FlowProposalContent, type FlowRun, type FlowStage, type FlowVerdict,
 } from './flow-store.js';
+import { readAttention, snoozeAttention } from './task-attention.js';
 import { addSession, transitionSession } from './map.js';
 import { resetProjectContextCache } from './project-context.js';
 import { createWork, updateMap, writeLocked } from './store.js';
@@ -846,5 +847,42 @@ describe('рабочее событие: `lastWorkAt` без роста верс
     const seen = () => ({ taskId: task.id, version: readFlowProposal(db, task.id)!.version });
     await step(task.id, 'proposal-edited', false, () => editFlowProposal(db, command(), seen(), content(['develop'])));
     await step(task.id, 'proposal-dismissed', false, () => dismissFlowProposal(db, command(), seen()));
+  });
+});
+
+describe('«Ждёт вас» команды (8.1в)', () => {
+  const needs = (taskId: string) => readAttention(db, projectId).items.filter((item) => item.taskId === taskId && item.snoozedUntil === null);
+
+  it('предложение, затем вопрос; ответ убирает строку', async () => {
+    const { taskId } = await proposed();
+    expect(needs(taskId)).toMatchObject([{ kind: 'proposal', text: 'Team title', cause: 'team:proposal:2' }]);
+    const { runId } = await started();
+    const developer = await stage(runId, 'develop');
+    const flow = run(runId).taskId;
+    const { questionId } = await askFlow(db, agent(developer), { taskId: flow, attemptId: developer, text: 'Which one?', options: ['A', 'B'] });
+    expect(needs(flow)).toMatchObject([{ kind: 'question', cause: `question:${questionId}`, text: 'Which one?', options: ['A', 'B'] }]);
+    await answerFlow(db, command(), flow, questionId, 'A');
+    expect(needs(flow)).toEqual([]);
+  });
+
+  it('новая остановка той же причины не прячется за отсрочкой прежней', async () => {
+    const { runId, taskId } = await started();
+    const developer = await stage(runId, 'develop');
+    const limit = { reason: 'limit', attemptId: developer, resetAt: null } as const;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await waitFlow(db, system(), { taskId, runId }, limit);
+      const first = needs(taskId)[0]!;
+      expect(first).toMatchObject({ kind: 'stop', reason: 'limit' });
+      await snoozeAttention(db, command(), { taskId, cause: first.cause, snooze: true });
+      expect(needs(taskId)).toEqual([]);
+      await waitFlow(db, system(), { taskId, runId }, limit, false);
+      vi.setSystemTime(Date.now() + 1000);
+      await waitFlow(db, system(), { taskId, runId }, limit);
+      expect(needs(taskId)).toMatchObject([{ kind: 'stop', reason: 'limit' }]);
+      expect(needs(taskId)[0]!.cause).not.toBe(first.cause);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
