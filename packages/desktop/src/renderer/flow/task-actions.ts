@@ -106,7 +106,7 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
       const { code, data, message } = decodeIpcError(error);
       // `failed` — ошибка не от хоста: дошла ли команда, неизвестно.
       if (code === 'failed') toast(S.flow.bulk.lost, { action: { label: S.flow.bulk.retry, onClick: () => { void sendBulk(params, sent); } } });
-      else toast(typeof data?.['number'] === 'string' ? S.flow.bulk.refused(data['number']) : data?.['code'] === undefined ? message : S.flow.panel.failed);
+      else toast(data?.['gone'] !== undefined ? message : typeof data?.['number'] === 'string' ? S.flow.bulk.refused(data['number']) : data?.['code'] === undefined ? message : S.flow.panel.failed);
     } finally {
       busy.delete('bulk');
       void store.refresh().finally(done);

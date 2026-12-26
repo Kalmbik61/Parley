@@ -24,7 +24,9 @@ export class TaskStoreError extends Error {
    */
   constructor(readonly code: TaskStoreErrorCode, readonly projectPath?: string, readonly owner?: string | null,
     /** Номер карточки, из-за которой отказан весь набор плана. */
-    readonly number?: string) {
+    readonly number?: string,
+    /** Что с тех пор удалили: без него отмена прежнее не вернёт. */
+    readonly gone?: 'goal' | 'cycle' | 'label') {
     super(code);
     this.name = 'TaskStoreError';
   }

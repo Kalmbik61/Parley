@@ -122,6 +122,12 @@ describe('действия с набором', () => {
     expect(toast).toHaveBeenCalledWith(S.flow.bulk.refused('b-137'));
   });
 
+  it('отмене некуда вернуть удалённое: причину называет хост', async () => {
+    const { actions } = await bulkSetup(many.slice(0, 1), async () => { throw { code: 'conflict', message: 'the goal was deleted', data: { code: 'task-conflict', number: 'b-001', gone: 'goal' } }; });
+    await actions.bulkPatch([many[0]!.id], { priority: 'high' });
+    expect(toast).toHaveBeenLastCalledWith('the goal was deleted');
+  });
+
   it('потерянный ответ: повтор по кнопке уходит с тем же ключом', async () => {
     let calls = 0;
     const { actions, sent } = await bulkSetup(many.slice(0, 2), async () => { if (++calls === 1) throw new Error('socket closed'); return {}; });
