@@ -182,7 +182,7 @@ import { loadAgentCatalogCache } from './parley-agents/catalog-cache.js';
 import { AGENT_RUN_PATH, createRunEndpoint } from './parley-agents/run-endpoint.js';
 import { createRunExecutor } from './parley-agents/run-executor.js';
 import { createRunPidRouter } from './parley-agents/run-pids.js';
-import { agentModesFor, assertOwnProvider, ownSandboxText } from './parley-agents/agent-modes.js';
+import { agentModesFor, assertOwnProvider, assertOwnRun, ownSandboxText } from './parley-agents/agent-modes.js';
 import { createCodexToolsProbe } from './own-sandbox/codex-tools.js';
 import { createHeldLogins, type HeldLoginsOptions } from './own-sandbox/held-login.js';
 import { createAgentRunReady } from './parley-agents/run-ready.js';
@@ -1801,7 +1801,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     ownProvider: async (provider) => {
       const registry = await loadProviders();
       // Нет записи — скажет `sessions.create`.
-      if (Object.hasOwn(registry, provider)) await assertOwnEntry(registry[provider]!);
+      if (!Object.hasOwn(registry, provider)) return;
+      await assertOwnRun(registry[provider]!);
+      await assertOwnEntry(registry[provider]!);
     },
     ownReapFailure: (ref) => sessionsService.ownReapFailure(ref),
     ownRunFault: (ref) => sessionsService.ownRunFault(ref),
@@ -1816,7 +1818,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   });
   scheduledPromptDispatch.current = boardDispatcher;
   const sessionModeReady = async (entry: ProviderEntry, mode: 'session' | 'own' = 'session') => (await agentModesFor(entry, {
-    ready: sessionReady, version: command => providerVersions.get(command), sandbox: () => ownSandboxProblem(ownSandboxGate),
+    ready: sessionReady, sandbox: () => ownSandboxProblem(ownSandboxGate),
     // Причина уходит в отказ `agents.runNow` и расписаний, а их зовёт окно.
     locale: handle.context.locale?.(),
   }))[mode];

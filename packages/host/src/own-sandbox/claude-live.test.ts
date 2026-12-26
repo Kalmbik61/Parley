@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
-  addBacklogItem, agentFileText, agentsDir, claudeTokenAdapter, createWork, OWN_COPY_MIN_VERSIONS, readMap, SANDBOX_EXEC, workPaths, type OwnCliAdapter,
+  addBacklogItem, agentFileText, agentsDir, claudeTokenAdapter, createWork, readMap, SANDBOX_EXEC, workPaths, type OwnCliAdapter,
 } from '@parley/core';
 import type { DispatchView } from '@parley/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -26,6 +26,8 @@ import { probeCliVersion } from '../providers/versions.js';
 import { OWN_SANDBOX_PROFILE_FILE, parleyCodeRoots, prepareOwnSandboxRun, type OwnSandboxRun, type OwnSandboxRunInput } from './run.js';
 
 const exec = promisify(execFile);
+/** Версия CLI, на которой записаны эти проверки. */
+const MIN_VERSION = '2.1.345';
 const REPO = path.resolve(fileURLToPath(new URL('../../../../', import.meta.url)));
 const FIXTURES = fileURLToPath(new URL('../../.parley/', import.meta.url));
 
@@ -36,9 +38,9 @@ function unavailable(): string | undefined {
   const version = /\d+\.\d+\.\d+/.exec(spawnSync('claude', ['--version'], { encoding: 'utf8' }).stdout ?? '')?.[0];
   if (version === undefined) return 'claude is not installed';
   const at = (text: string) => text.split('.').map(Number);
-  const [have, need] = [at(version), at(OWN_COPY_MIN_VERSIONS.claude!)];
+  const [have, need] = [at(version), at(MIN_VERSION)];
   const differs = need.findIndex((part, index) => have[index] !== part);
-  return differs !== -1 && have[differs]! < need[differs]! ? `claude ${version} is older than ${OWN_COPY_MIN_VERSIONS.claude}` : undefined;
+  return differs !== -1 && have[differs]! < need[differs]! ? `claude ${version} is older than ${MIN_VERSION}` : undefined;
 }
 const skip = unavailable();
 if (skip !== undefined) console.warn(`own-sandbox claude: tests skipped — ${skip}`);

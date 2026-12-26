@@ -24,7 +24,6 @@ import {
   ownCopyBlock,
   ownCopyEnv,
   ownCopyKind,
-  ownCopyMinVersion,
   ownProviderHost,
   assistantCommand,
   codexModelsFile,
@@ -2188,18 +2187,15 @@ describe('запуск агента без человека: шаблоны и �
     }
   });
 
-  // m-14808, m-15194: версия CLI держит только «свою копию» Claude по подписке без токена агентов.
-  it('ownRunBlock: версия решает только у Claude по подписке без токена', async () => {
+  it('ownRunBlock: Claude по подписке — только с токеном агентов; непригодная запись отказывает раньше токена', async () => {
     await writeCustomProviders([endpoint], customProvidersFile());
     const registry = await loadProviders();
-    for (const version of ['0.0.1', null, 'unknown']) {
-      for (const id of ['glm', 'codex', 'kimi', 'qwen'] as const) expect(ownRunBlock(registry[id]!, version, false), `${id} ${String(version)}`).toBeNull();
-      expect(ownRunBlock(registry['claude']!, version, true)).toBeNull();
-    }
-    expect(ownRunBlock(registry['claude']!, '2.1.344', false)).toBe('version-old');
-    expect(ownRunBlock(registry['claude']!, null, false)).toBe('version-unknown');
-    expect(ownRunBlock(registry['claude']!, '2.1.345', false)).toBeNull();
-    expect(ownRunBlock(registry['custom-local']!, '2.1.345', false)).toBe('address');
+    for (const id of ['glm', 'codex', 'kimi', 'qwen'] as const) expect(ownRunBlock(registry[id]!, false), id).toBeNull();
+    expect(ownRunBlock(registry['claude']!, false)).toBe('agent-token');
+    expect(ownRunBlock(registry['claude']!, true)).toBeNull();
+    expect(ownRunBlock(registry['custom-local']!, false)).toBe('address');
+    await write({ claude: { command: '/opt/claude/bin/claude' } });
+    for (const token of [false, true]) expect(ownRunBlock((await loadProviders())['claude']!, token)).toBe('custom-command');
   });
 
   it.each(['agentRunArgs', 'runArgs', 'agentArgs'])('поле %s в providers.json не действует: шаблон запуска остаётся семейным', async (field) => {
@@ -2246,10 +2242,10 @@ describe('запуск агента без человека: шаблоны и �
   });
 
   describe('режим own (задача 11.2 плана agents v2)', () => {
-    it('claude — по id на границе этапа 11, codex, kimi и qwen — под общей песочницей (12.7–12.9); версии из записей проверок', () => {
+    it('claude — по id, codex, kimi и qwen — своим входом (12.7–12.9); версии из записей проверок', () => {
       expect([...OWN_COPY_PROVIDERS]).toEqual(['claude']);
       expect([...OWN_SHARED_PROVIDERS]).toEqual(['codex', 'kimi', 'qwen']);
-      expect(OWN_COPY_MIN_VERSIONS).toEqual({ claude: '2.1.345', codex: '0.177.1', kimi: '2.8.1', qwen: '0.29.6' });
+      expect(OWN_COPY_MIN_VERSIONS).toEqual({ codex: '0.177.1', kimi: '2.8.1', qwen: '0.29.6' });
       expect([...OWN_CLAUDE_TOOLS]).toEqual(['Read', 'Write', 'Edit', 'NotebookEdit', 'Bash', 'ToolSearch']);
     });
 
@@ -2261,15 +2257,13 @@ describe('запуск агента без человека: шаблоны и �
       for (const [id, kind] of Object.entries(kinds)) {
         const entry = registry[id]!;
         expect(ownCopyKind(entry), id).toBe(kind);
-        expect(ownCopyBlock(entry, '2.1.345'), id).toBe(kind === null ? 'unsupported' : null);
-        expect(ownCopyBlock(entry, '2.1.344'), id).toBe(kind === null ? 'unsupported' : 'version-old');
-        expect(ownCopyMinVersion(entry), id).toBe(kind === null ? null : '2.1.345');
+        expect(ownRunBlock(entry, true), id).toBe(kind === null ? 'unsupported' : null);
       }
       // Подмена команды, аргументов или лишнее окружение записи — отказ и у Claude с адресом.
       for (const id of ['glm', 'custom-own']) {
         const entry = registry[id]!;
         for (const runner of [{ command: '/opt/x' }, { args: ['{prompt}'] }, { env: { ...entry.runner.env, X: '1' } }]) {
-          expect(ownCopyBlock({ ...entry, runner: { ...entry.runner, ...runner } }, '2.1.345'), id).toBe('custom-command');
+          expect(ownRunBlock({ ...entry, runner: { ...entry.runner, ...runner } }, true), id).toBe('custom-command');
         }
       }
     });
@@ -2282,7 +2276,7 @@ describe('запуск агента без человека: шаблоны и �
     ] as const)('адрес %s → хост прокси %s', (baseUrl, host) => {
       const entry = customProviderEntry({ ...endpoint, baseUrl });
       expect(ownProviderHost(entry)).toBe(host);
-      expect(ownCopyBlock(entry, '2.1.345')).toBe(host === null ? 'address' : null);
+      expect(ownRunBlock(entry, false)).toBe(host === null ? 'address' : null);
     });
 
     it('аккаунт Claude и прочие провайдеры — unsupported при любой версии', async () => {
@@ -2295,7 +2289,6 @@ describe('запуск агента без человека: шаблоны и �
 
     it('codex (12.7): встроенная запись с версии 0.177.1; подмена записи, аккаунт, старая и неизвестная версия — отказ', async () => {
       expect(ownCopyKind(PROVIDERS.codex)).toBe('shared');
-      expect(ownCopyMinVersion(PROVIDERS.codex)).toBe('0.177.1');
       for (const [version, block] of [['codex-cli 0.177.1', null], ['0.178.0', null], ['0.177.0', 'version-old'], ['0.174.0', 'version-old'], ['?', 'version-unknown'], [null, 'version-unknown']] as const) {
         expect(ownCopyBlock(PROVIDERS.codex, version), String(version)).toBe(block);
       }
@@ -2310,7 +2303,6 @@ describe('запуск агента без человека: шаблоны и �
 
     it('kimi (12.8): встроенная запись с версии 2.8.1; подмена записи, старая и неизвестная версия — отказ', async () => {
       expect(ownCopyKind(PROVIDERS.kimi)).toBe('shared');
-      expect(ownCopyMinVersion(PROVIDERS.kimi)).toBe('2.8.1');
       for (const [version, block] of [['2.8.1', null], ['kimi 2.9.0', null], ['2.8.0', 'version-old'], ['1.99.0', 'version-old'], ['?', 'version-unknown'], [null, 'version-unknown']] as const) {
         expect(ownCopyBlock(PROVIDERS.kimi, version), String(version)).toBe(block);
       }
@@ -2339,15 +2331,6 @@ describe('запуск агента без человека: шаблоны и �
       }
       const withEnv = { ...PROVIDERS.claude, runner: { ...PROVIDERS.claude.runner, env: { X: '1' } } };
       expect(ownCopyBlock(withEnv, '9.0.0')).toBe('custom-command');
-    });
-
-    it('версия: неизвестная, старая, равная и новая', () => {
-      expect(ownCopyBlock(PROVIDERS.claude, null)).toBe('version-unknown');
-      expect(ownCopyBlock(PROVIDERS.claude, 'no digits')).toBe('version-unknown');
-      expect(ownCopyBlock(PROVIDERS.claude, '2.1.344 (Claude Code)')).toBe('version-old');
-      expect(ownCopyBlock(PROVIDERS.claude, '2.1.341')).toBe('version-old');
-      expect(ownCopyBlock(PROVIDERS.claude, '2.1.345 (Claude Code)')).toBeNull();
-      expect(ownCopyBlock(PROVIDERS.claude, '2.2.0')).toBeNull();
     });
 
     it('окружение: только разрешённые переменные хоста, переменные запуска и git без чужой настройки', () => {

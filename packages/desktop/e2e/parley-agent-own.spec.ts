@@ -1,19 +1,20 @@
-import { execFileSync } from 'node:child_process';
-import { access, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { access, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DispatchView } from '@parley/protocol';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { expectReviewInView } from './review-visibility.js';
 import { stopApp } from './stop-app.js';
-import { stopHost } from './stop-host.js';
 import { makeTempHome, makeTempProject } from './tmp.js';
 
 /**
  * Агент режима `own` глазами человека (план agents v2, задача 11.6) в окне 800×500.
  *
- * Настоящий хост, диспетчер доски и модуль копии; вместо `claude` — `stub-claude-345.mjs` через `PARLEY_CLAUDE_BIN`: провайдер
- * `claude` со встроенными аргументами, версия 2.1.345 — минимальная для `own`. Сценарий: форма агента в режиме `own` → Run из
+ * Настоящие хост, диспетчер доски, модуль копии и `sandbox-exec`; вместо `claude` — `stub-claude-345.mjs` через
+ * `PARLEY_CLAUDE_BIN`: провайдер `claude` со встроенными аргументами. Хост поднимает `own-sandbox-host.mjs`: дом человека хост
+ * берёт не из окружения. Сценарий: без токена агентов форма называет причину и что сделать; токен (выдуманный) подключён → Run из
  * галереи с подписью «Works in a separate copy of the project» → карточка в In progress, копия под `agent-copies/` есть →
  * ворота открыты, заглушка пишет `agent-note.md` в копию и сдаёт `report(done)` → «Collecting the changes…», пока хост
  * останавливает сессию (заглушка переживает SIGHUP, SIGKILL через 3 с) → карточка в Review со строкой ветки и числом файлов.
@@ -25,6 +26,7 @@ import { makeTempHome, makeTempProject } from './tmp.js';
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const mainEntry = path.resolve(dirname, '../out/main/index.js');
 const stubClaude = path.resolve(dirname, 'stub-claude-345.mjs');
+const hostScript = path.resolve(dirname, 'own-sandbox-host.mjs');
 const shots = path.resolve(dirname, '../test-results/parley-agent-own');
 
 const STEM = 'note-writer';
@@ -32,6 +34,8 @@ const AGENT_NAME = 'Note writer';
 const AGENT_FILE = `---\nname: ${AGENT_NAME}\ndescription: Writes a short note in its own copy of the project.\nmode: own\nprovider: claude\ncolor: olive\ntools: [files, git]\n---\nWrite a short note file and report.\n`;
 const TASK = 'Write a short note about the project';
 const NOTE = 'agent-note.md';
+const NO_TOKEN = 'Claude works in a separate copy only with an agent token. Run "claude setup-token" once';
+const FAKE_TOKEN = `sk-ant-oat01-${'FAKEfake0123_-'.repeat(7)}`;
 const NOTE_LINE = 'Written by the own stub in its copy.';
 
 async function call<T>(window: Page, method: string, params: unknown): Promise<T> {
@@ -64,6 +68,14 @@ async function setWindow(app: ElectronApplication, width: number, height: number
   await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, ...size }), { width, height });
 }
 
+/** Почему настоящая песочница здесь недоступна; `undefined` — доступна. */
+function unavailable(): string | undefined {
+  if (process.platform !== 'darwin') return 'общая песочница есть только на macOS';
+  const probe = spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true'], { encoding: 'utf8' });
+  return probe.status === 0 ? undefined : `sandbox-exec недоступен (чужая песочница): ${probe.stderr.trim()}`;
+}
+const skip = unavailable();
+
 const exists = (file: string): Promise<boolean> => access(file).then(() => true, () => false);
 
 /** Git без настроек человека: ни подписи коммитов, ни чужих шаблонов и хуков. */
@@ -91,14 +103,19 @@ function projectState(project: string): { head: string; branch: string; status: 
 }
 
 test.describe('Агент own в окне 800×500 (сквозная приёмка)', () => {
+  test.skip(skip !== undefined, skip ?? '');
+
   let home: string;
   let project: string;
+  let userHome: string;
+  let host: ChildProcess | null = null;
   let app: ElectronApplication | null = null;
   let homeBefore: string | undefined;
 
   test.beforeEach(async () => {
     home = await makeTempHome('parley-agent-own');
     project = await makeTempProject('parley-agent-own');
+    userHome = await realpath(await mkdtemp(path.join(tmpdir(), 'parley-e2e-own-user-')));
     homeBefore = process.env.PARLEY_HOME;
     process.env.PARLEY_HOME = home;
     await rm(shots, { recursive: true, force: true });
@@ -110,12 +127,18 @@ test.describe('Агент own в окне 800×500 (сквозная приём�
     else process.env.PARLEY_HOME = homeBefore;
     await stopApp(app);
     app = null;
-    await stopHost(home);
-    await rm(home, { recursive: true, force: true });
-    await rm(project, { recursive: true, force: true });
+    if (host !== null && host.exitCode === null) {
+      const exited = new Promise<void>((resolve) => { host!.once('exit', () => resolve()); });
+      host.kill('SIGTERM');
+      const timer = setTimeout(() => host?.kill('SIGKILL'), 30_000);
+      await exited;
+      clearTimeout(timer);
+    }
+    host = null;
+    for (const dir of [home, project, userHome]) await rm(dir, { recursive: true, force: true });
   });
 
-  test('Run агента own из галереи: копия, report(done), ветка в проекте, карточка в Review', async () => {
+  test('Run агента own из галереи: без токена — отказ с причиной; с токеном — копия, report(done), ветка в проекте, карточка в Review', async () => {
     test.setTimeout(300_000);
     await makeRepository(project);
     const agentsDir = path.join(home, 'agents');
@@ -133,10 +156,17 @@ test.describe('Агент own в окне 800×500 (сквозная приём�
       PARLEY_OPENCODE_BIN: '',
       PARLEY_GROK_BIN: '',
       PARLEY_KIMI_BIN: '',
-      // Хост сверяет переменную с '1': пустая включает пробу версий (прогон выключает её в global-setup), а без версии
-      // 2.1.345 режим own не допускается.
-      PARLEY_SKIP_VERSION_PROBE: '',
     };
+    const checkGate = path.join(userHome, 'check-gate');
+    await writeFile(checkGate, '');
+    const started = spawn(process.execPath, [hostScript], {
+      env: { ...env, E2E_OWN_USER_HOME: userHome, E2E_OWN_CHECK_GATE: checkGate }, stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    host = started;
+    await new Promise<void>((resolve, reject) => {
+      started.stdout.on('data', (data: Buffer) => { if (data.includes('ready')) resolve(); });
+      started.once('exit', (code) => reject(new Error(`хост теста вышел с кодом ${String(code)}`)));
+    });
     const electronApp = await electron.launch({ args: [mainEntry], env });
     app = electronApp;
     const window = await electronApp.firstWindow();
@@ -159,7 +189,17 @@ test.describe('Агент own в окне 800×500 (сквозная приём�
     await expect(form).toBeVisible();
     const ownMode = form.locator('[data-agent-mode="own"]');
     await expect(ownMode).toHaveAttribute('aria-pressed', 'true', { timeout: 20_000 });
-    await expect(ownMode).toContainText('Its changes come back as a branch.');
+    // Токена агентов нет: причина с советом видна в форме до запуска.
+    const reason = form.getByText(NO_TOKEN, { exact: false });
+    await reason.scrollIntoViewIfNeeded();
+    await expect(reason).toBeInViewport({ ratio: 1 });
+    await snapBoth(electronApp, window, 'own-agent-form-no-token');
+    await call(window, 'providers.setAgentToken', { provider: 'claude', token: FAKE_TOKEN });
+    await form.getByRole('button', { name: 'Back', exact: true }).click();
+    await agent.getByRole('button', { name: `Edit: ${AGENT_NAME}`, exact: true }).click();
+    // Песочницу на старте ещё могут проверять: режим открывается, когда проверка кончилась.
+    await expect(ownMode).toContainText('Its changes come back as a branch.', { timeout: 120_000 });
+    await expect(form.getByText(NO_TOKEN, { exact: false })).toHaveCount(0);
     await ownMode.scrollIntoViewIfNeeded();
     await snapBoth(electronApp, window, 'own-agent-form');
     await form.getByRole('button', { name: 'Back', exact: true }).click();
@@ -193,7 +233,8 @@ test.describe('Агент own в окне 800×500 (сквозная приём�
     await expect.poll(async () => (await exists(copies)) ? (await readdir(copies)).length : 0, { timeout: 30_000 }).toBeGreaterThan(0);
 
     // ── 4. Ворота: заглушка пишет файл в копию и сдаёт report(done); хост собирает изменения ────────────────────
-    await writeFile(path.join(workDir, 'stub-own-gate'), '');
+    const [record] = await readdir(copies);
+    await writeFile(path.join(copies, record!, '1', 'clone', '.parley-tmp', 'stub-gate'), '');
     const collecting = card.getByText('Collecting the changes…');
     await expect(collecting).toBeVisible({ timeout: 60_000 });
     // Окно сбора — около 3 с (SIGKILL после SIGHUP): снимок в каждой теме, только пока строка ещё видна.

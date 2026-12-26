@@ -894,9 +894,9 @@ export function agentRunEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /**
- * Провайдеры режима `own` на границе этапа 11 (Р10 спеки agents v2, задача 11.2) — по id записи, а не по семейству:
- * аккаунты подписки и чужие записи на CLI Claude не допускаются. Claude с адресом (GLM, свой провайдер) — другой путь,
- * общая песочница Parley (`ownCopyKind`, задача 12.5); Codex, Kimi и Qwen — тоже (`OWN_SHARED_PROVIDERS`, задачи 12.7–12.9).
+ * Провайдеры режима `own`, которым нужен токен агентов (`ownRunBlock`), — по id записи, а не по семейству:
+ * аккаунты подписки и чужие записи на CLI Claude не допускаются. Claude с адресом (GLM, свой провайдер) входит ключом
+ * (`ownCopyKind`, задача 12.5), Codex, Kimi и Qwen — своим входом (`OWN_SHARED_PROVIDERS`, задачи 12.7–12.9).
  */
 export const OWN_COPY_PROVIDERS = ['claude'] as const;
 
@@ -904,9 +904,9 @@ export const OWN_COPY_PROVIDERS = ['claude'] as const;
 export const OWN_SHARED_PROVIDERS = ['codex', 'kimi', 'qwen'] as const;
 
 /**
- * Путь режима `own` у записи (Р5 и Р11 спеки общей песочницы, задача 12.5): `subscription` — Claude по подписке на границе
- * этапа 11, `address` — CLI Claude со своим адресом и ключом (GLM и свой провайдер с адресом) под общей песочницей,
- * `shared` — другой встроенный CLI под общей песочницей (Codex, 12.7; Kimi, 12.8; Qwen, 12.9), `null` — режима нет (аккаунт подписки и прочие).
+ * Путь режима `own` у записи (Р5 и Р11 спеки общей песочницы, задача 12.5): `subscription` — Claude по подписке с
+ * токеном агентов, `address` — CLI Claude со своим адресом и ключом (GLM и свой провайдер с адресом),
+ * `shared` — другой встроенный CLI (Codex, 12.7; Kimi, 12.8; Qwen, 12.9), `null` — режима нет (аккаунт подписки и прочие).
  * Решает запись, а не id: id своего провайдера произвольный.
  */
 export function ownCopyKind(entry: ProviderEntry): 'subscription' | 'address' | 'shared' | null {
@@ -944,10 +944,9 @@ export function ownProviderHost(entry: ProviderEntry): string | null {
 }
 
 /**
- * Версия CLI, на которой записана проверка; ниже — отказ. Claude — граница записи (docs/audits/2026-12-11/own-copy-hardlink.md),
- * Codex, Kimi и Qwen — адаптеры общей песочницы (docs/audits/2026-12-12/own-sandbox-12.7.md, own-sandbox-12.8.md, own-sandbox-12.9.md).
+ * Версия CLI, на которой записана проверка; ниже — отказ гостевого запуска. Codex, Kimi и Qwen — адаптеры общей песочницы (docs/audits/2026-12-12/own-sandbox-12.7.md, own-sandbox-12.8.md, own-sandbox-12.9.md).
  */
-export const OWN_COPY_MIN_VERSIONS: Readonly<Record<string, string>> = { claude: '2.1.345', codex: '0.177.1', kimi: '2.8.1', qwen: '0.29.6' };
+export const OWN_COPY_MIN_VERSIONS: Readonly<Record<string, string>> = { codex: '0.177.1', kimi: '2.8.1', qwen: '0.29.6' };
 
 /**
  * Встроенные инструменты Claude у сессии `own` — список `--tools` целиком: файловые, `Bash` и `ToolSearch`. Остальные
@@ -986,17 +985,16 @@ export function ownCopyEnv(inherited: NodeJS.ProcessEnv, planEnv: Readonly<Recor
   return { ...env, ...planEnv, ...OWN_GIT_ENV };
 }
 
-export type OwnCopyBlock = 'unsupported' | 'custom-command' | 'address' | 'version-unknown' | 'version-old';
-
-/** Нижняя версия CLI режима `own` у записи: у Claude с адресом тот же CLI и та же граница, что у `claude`. */
-export const ownCopyMinVersion = (entry: ProviderEntry): string | null =>
-  OWN_COPY_MIN_VERSIONS[ownCopyKind(entry) === 'address' ? 'claude' : entry.id] ?? null;
+type OwnShapeProblem = 'unsupported' | 'custom-command' | 'address';
+export type OwnCopyBlock = OwnShapeProblem | 'version-unknown' | 'version-old';
+/** `agent-token` — Claude по подписке, а токен агентов не подключён. */
+export type OwnRunBlock = OwnShapeProblem | 'agent-token';
 
 /**
  * Почему запись не эталонная без проверки версии: `null` — эталон. То же сравнение, что в `ownCopyBlock`, но без версии CLI —
  * для точек, где версию проверяет свой допуск (гостевой запуск сверяет её с точным списком проверенных).
  */
-export function ownCopyShapeProblem(entry: ProviderEntry): 'unsupported' | 'custom-command' | 'address' | null {
+export function ownCopyShapeProblem(entry: ProviderEntry): OwnShapeProblem | null {
   const builtin = ownCopyBuiltin(entry);
   if (builtin === null) return 'unsupported';
   if (entry.family !== builtin.family || entry.runner.command !== builtin.runner.command
@@ -1008,15 +1006,15 @@ export function ownCopyShapeProblem(entry: ProviderEntry): 'unsupported' | 'cust
 }
 
 /**
- * Почему запись нельзя запускать в режиме `own`; `null` — можно. Эталон — запись провайдера из `PROVIDERS` в коде, у своего
+ * Почему Codex, Kimi или Qwen нельзя запустить гостем в копии; `null` — можно. Эталон — запись провайдера из `PROVIDERS` в коде, у своего
  * провайдера с адресом — построенная по его записи: команда, аргументы запуска и продолжения, окружение. У записи с
- * адресом — ещё и сам адрес (`ownProviderHost`). Версия — не ниже `ownCopyMinVersion`.
+ * адресом — ещё и сам адрес (`ownProviderHost`). Версия — не ниже `OWN_COPY_MIN_VERSIONS`.
  */
 export function ownCopyBlock(entry: ProviderEntry, version: string | null): OwnCopyBlock | null {
   const shape = ownCopyShapeProblem(entry);
   if (shape !== null) return shape;
   const have = version === null ? null : parseVersion(version);
-  const need = parseVersion(ownCopyMinVersion(entry) ?? '');
+  const need = parseVersion(OWN_COPY_MIN_VERSIONS[entry.id] ?? '');
   if (have === null || need === null) return 'version-unknown';
   for (let i = 0; i < 3; i += 1) {
     if (have[i] !== need[i]) return (have[i] as number) > (need[i] as number) ? null : 'version-old';
@@ -1025,15 +1023,11 @@ export function ownCopyBlock(entry: ProviderEntry, version: string | null): OwnC
 }
 
 /**
- * Отказ режима `own` у сессии человека или карточки. Версия CLI не сверяется нигде, кроме одного пути (m-14808, m-15194):
- * Claude по подписке без токена агентов держится на настройках самого CLI, а незнакомый ключ настроек он пропускает молча.
- * С токеном сессия идёт под общей песочницей Parley, и версия не важна. Гостевые запуски по-прежнему спрашивают
- * `ownCopyBlock`.
+ * Отказ режима `own` у сессии человека или карточки. Запись держит только общая песочница Parley, поэтому версия CLI не
+ * сверяется (m-14808), а Claude по подписке без токена агентов не запускается: под песочницей ему нечем войти.
  */
-export function ownRunBlock(entry: ProviderEntry, version: string | null, agentToken: boolean): OwnCopyBlock | null {
-  if (ownCopyKind(entry) !== 'subscription' || agentToken) return ownCopyShapeProblem(entry);
-  // shortcut: a version floor stands in for an isolation check on this one path, replace it with the check of task 3.3.
-  return ownCopyBlock(entry, version);
+export function ownRunBlock(entry: ProviderEntry, agentToken: boolean): OwnRunBlock | null {
+  return ownCopyShapeProblem(entry) ?? (ownCopyKind(entry) === 'subscription' && !agentToken ? 'agent-token' : null);
 }
 
 /**
