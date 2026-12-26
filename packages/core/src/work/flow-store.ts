@@ -471,11 +471,20 @@ export function readFlowKeptCopies(db: DatabaseSync, projectId: string, taskId: 
   return kept;
 }
 
-/** Чем сданные проверки и рецензии недовольны: сначала непройденные условия, затем замечания. */
-export function flowRemarks(db: DatabaseSync, taskId: string, attemptIds: readonly string[]): string[] {
-  const text = new Map(readFlowCriteria(db, taskId).map((one) => [one.id, one.text]));
-  const failed = readFlowChecks(db, taskId).filter((check) => attemptIds.includes(check.attemptId) && check.verdict === 'fail')
-    .map((check) => `${text.get(check.criterionId) ?? check.criterionId}: expected ${check.expected}, got ${check.actual}`);
+/**
+ * Чем сданные проверки и рецензии недовольны: сначала непройденные условия, затем замечания. `current` — только то, что ещё
+ * исправлять: условие с тех пор не менялось и не снято, а последняя из этих проверок его не засчитала.
+ */
+export function flowRemarks(db: DatabaseSync, taskId: string, attemptIds: readonly string[], current = false): string[] {
+  const criteria = new Map(readFlowCriteria(db, taskId).map((one) => [one.id, one]));
+  const checks = readFlowChecks(db, taskId).filter((check) => attemptIds.includes(check.attemptId));
+  const stands = (check: FlowCheck): boolean => {
+    const criterion = criteria.get(check.criterionId);
+    return criterion?.removedAt === null && check.criteriaVersion >= criterion.sinceVersion
+      && check === checks.findLast(({ criterionId }) => criterionId === check.criterionId);
+  };
+  const failed = checks.filter((check) => check.verdict === 'fail' && (!current || stands(check)))
+    .map((check) => `${criteria.get(check.criterionId)?.text ?? check.criterionId}: expected ${check.expected}, got ${check.actual}`);
   const notes = attemptIds.flatMap((id) => {
     const output = readFlowResult(db, id)?.output as FlowReviewOutput | null | undefined;
     return output?.verdict === 'changes' ? output.notes : [];
