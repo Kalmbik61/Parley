@@ -1215,6 +1215,32 @@ describe('конец хода', () => {
     expect(reasons()).toEqual([[], null]);
   });
 
+  // Настоящий текст отказа OpenCode 429; срок сброса в нём не назван.
+  const freeLimit = 'Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.';
+  const limited = () => ({ kind: 'limit' as const, since: new Date().toISOString(), detail: freeLimit, resetsAt: null, window: null, account: null });
+
+  it('лимит вендора на этапе — ожидание с его словами, а не обрыв', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    await turn(attempt, { need: limited() });
+    await until(() => waitsOf(runId).includes('limit'));
+    expect(runOf(runId).waits).toEqual([{ reason: 'limit', attemptId: attempt.id, resetAt: null }]);
+    expect(last(runId)).toMatchObject({ state: 'running', reason: freeLimit });
+    expect(pty.get(refOf(attempt))).toBeDefined();
+  });
+
+  it('лимит вендора на разборе — то же: причина «limit», слова вендора и что срок неизвестен', async () => {
+    const { task } = await createTask(db(), command(), { title: 'Second' });
+    const { launch, baseSha } = await engine.planParse(project, task.id, null, { criteria: [], wishes: '' });
+    await requestFlow(db(), command(), { taskId: task.id, version: task.version }, launch, baseSha);
+    engine.wake(project);
+    const parse = await running(() => readFlowAttempts(db(), task.id)[0]!);
+    await turn(parse, { need: limited() });
+    await until(() => readFlowProposal(db(), task.id)!.reason === 'limit');
+    expect(readFlowProposal(db(), task.id)).toMatchObject({ state: 'parsing', reason: 'limit', action: 'continue' });
+    expect(readFlowAttempts(db(), task.id)[0]).toMatchObject({ state: 'running', reason: `${freeLimit} The reset time is unknown.` });
+  });
+
   it('старый вызов MCP не доказывает, что задание получено; начало хода — доказывает', async () => {
     const runId = await start([plan('develop')]);
     const attempt = await stageOf(runId, 'develop');

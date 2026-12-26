@@ -198,6 +198,9 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
       {open && proposal !== null && (content === null || proposal.reason !== null) && (
         <div className="flex flex-col gap-1.5 rounded-lg border border-border p-3 text-sm" data-team-parsing={proposal.state}>
           <span>{proposal.reason === null ? S.flow.team.parsing : stopText(proposal.reason)}</span>
+          {(proposal.reason === 'limit' || proposal.reason === 'interrupted') && proposal.attempt?.reason != null && (
+            <p className="m-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{S.flow.team.vendorSaid(proposal.attempt.reason)}</p>
+          )}
           {asked !== undefined && (
             <div className="flex min-w-0 flex-col gap-1.5" data-flow-action="answer">
               <p className="m-0 [overflow-wrap:anywhere]">{asked.text}</p>

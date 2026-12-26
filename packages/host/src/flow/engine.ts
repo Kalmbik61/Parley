@@ -307,7 +307,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
   // --- Что с попыткой ---
 
   /** Лимит, запрос к человеку и его черновик: открыть причину, а прошла — закрыть. */
-  async function waits(attempt: FlowAttempt, need: Pick<SessionNeed, 'kind' | 'resetsAt'> | null, draft = false): Promise<void> {
+  async function waits(attempt: FlowAttempt, need: Pick<SessionNeed, 'kind' | 'resetsAt' | 'detail'> | null, draft = false): Promise<void> {
     const run = attempt.runId === null ? null : readFlowRun(db(), attempt.runId);
     if (run?.state === 'stopping') return;
     const proposal = run === null ? readFlowProposal(db(), attempt.taskId) : null;
@@ -317,7 +317,13 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     for (const past of [{ reason: 'limit', attemptId: attempt.id, resetAt: null }, { reason: 'permission', attemptId: attempt.id }, { reason: 'draft', attemptId: attempt.id }] as const) {
       if (known.includes(past.reason) && wanted?.reason !== past.reason) await wait(attempt, past, false);
     }
-    if (wanted !== null && !known.includes(wanted.reason)) await wait(attempt, wanted);
+    if (wanted !== null && !known.includes(wanted.reason)) {
+      // Слова вендора остаются у попытки: карточка показывает их под причиной остановки.
+      // У разбора нет своей причины ожидания со сроком, поэтому неизвестный срок сказан тут же.
+      const said = need?.kind === 'limit' && !draft ? need.detail : null;
+      if (said !== null) await record(attempt, null, { reason: run === null && need!.resetsAt === null ? `${said} The reset time is unknown.` : said });
+      await wait(attempt, wanted);
+    }
   }
 
   /** Процесса доказанно нет: ждать от него больше нечего, продолжает человек. */
@@ -377,7 +383,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       const draft = pending.some(({ begun }) => !begun) && turnOver(ref, attempt, now) && pty.get(ref)?.hasDraft() === true;
       // Что на экране, не читаем и за человека не отвечаем: зовём его, а начнётся ход — ожидание уйдёт само.
       const silent = !asked && now.activity !== 'working' && pending.some(({ begun }) => begun) && Date.now() - since(ref, attempt) >= STARTUP_MS;
-      await waits(attempt, need !== null && !signIn ? need : silent ? { kind: 'startup', resetsAt: null } : null, draft);
+      await waits(attempt, need !== null && !signIn ? need : silent ? { kind: 'startup', resetsAt: null, detail: null } : null, draft);
       if ((need !== null && !signIn) || asked || pending.length > 0 || !turnOver(ref, attempt, now)) return;
       // Ошибка вендора — не «не сдано»: повторять за человека нельзя, он продолжит ту же сессию.
       const broken = signIn ? need.detail ?? 'sign in to the provider again' : now.failure && (now.failure.text || (now.failure.error ?? 'the provider reported an error'));

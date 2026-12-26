@@ -158,3 +158,16 @@ it('Start, приёмка, остановка и Done агенту закрыт�
   await expect(moveTask(workDb(), command(AGENT), at(), { toColumn: 'done' } as never)).rejects.toMatchObject(forbidden);
   expect(card('b-001').column).toBe('in-progress');
 });
+
+it('ход команды по id: что видит панель — без подтверждённой просьбы и ничего не меняя', async () => {
+  await give(blue);
+  human = null;
+  expect(await give({ id: 'b-001' })).toMatchObject({ status: 'already', team: { state: 'parsing', reasons: [] } });
+  const taskId = card('b-001').id;
+  ready(taskId);
+  expect(await give({ id: 'b-001' })).toMatchObject({ team: { state: 'ready', reasons: [] } });
+  await startFlow(workDb(), command(), { taskId, version: card('b-001').version }, { proposalVersion: readFlowProposal(workDb(), taskId)!.version, headSha: 'sha-0' });
+  expect((await give({ id: 'b-001' })).team).toEqual({ state: 'working', reasons: [] });
+  expect(board()).toEqual([['b-001'], []]);
+  expect(planParse).toHaveBeenCalledTimes(1);
+});

@@ -7,7 +7,7 @@ import type { McpContext } from './context.js';
 
 export const TEAM_TASK_TOOL: Tool = {
   name: 'give_to_team',
-  description: 'When the human asks, give a task to a Flow team: a backlog item by id, or a new one by title and details. The human starts and accepts it.',
+  description: 'When the human asks, give a task to a Flow team: a backlog item by id, or a new one by title and details. The human starts and accepts it. The id of a task a team already has returns its progress.',
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   inputSchema: {
     type: 'object',
@@ -24,7 +24,9 @@ export type TeamTaskRequest = { id: string } | { title: string; details: string 
  * `asked` — команда читает задачу; `already` — задача уже у команды; `exists` — открытая задача с таким названием есть, но не у
  * команды; `suggested` — просьба человека не подтверждена, осталось предложение.
  */
-export interface TeamTaskResult { status: 'asked' | 'already' | 'exists' | 'suggested'; id: string; next: string }
+export interface TeamTaskResult { status: 'asked' | 'already' | 'exists' | 'suggested'; id: string; next: string; team?: TeamProgress }
+/** Ход команды, как его показывает панель задачи: состояние разбора или запуска, причины остановки, идущий этап и его агент. */
+export interface TeamProgress { state: string; reasons: string[]; stage?: string; agent?: string }
 
 export function teamTaskRequest(args: Record<string, unknown>): TeamTaskRequest {
   const { id, title, details = '', ...unknown } = args;
