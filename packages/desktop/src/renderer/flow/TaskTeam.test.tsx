@@ -7,6 +7,8 @@ import { S } from '../../shared/strings.js';
 import { makeTask } from '../../../test/fixtures/flow-tasks.js';
 import { TaskTeam } from './TaskTeam.js';
 
+const focus = vi.hoisted(() => vi.fn(() => true));
+vi.mock('../attention/focus-target.js', () => ({ applyFocusTarget: focus, buildFocusTargetDeps: () => ({}) }));
 vi.mock('sonner', () => ({ toast: vi.fn() }));
 afterEach(cleanup);
 
@@ -151,6 +153,15 @@ describe('TaskTeam', () => {
     expect(await screen.findByText('Which file?')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'a.md' }));
     await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.answer', expect.objectContaining({ questionId: 'q-1', answer: 'a.md' })));
+  });
+
+  it.each(['permission', 'draft'] as const)('разбор ждёт в терминале (%s): его сессию открывают, а не начинают разбор заново', async reason => {
+    const attempt = { id: 'attempt-9', workId: 'w-1', sessionId: 's-1' } as never;
+    show(view({ proposal: { ...proposal, state: 'parsing', content: null, reason, action: 'continue', attempt } }));
+    fireEvent.click(await screen.findByRole('button', { name: S.flow.team.openSession }));
+    await waitFor(() => expect(focus).toHaveBeenCalledWith({ kind: 'session', ref: { projectPath: '/p', workId: 'w-1', sessionId: 's-1' } }, {}));
+    expect(screen.getByText(S.flow.team.reason[reason])).toBeTruthy();
+    expect(screen.queryByRole('button', { name: S.flow.team.startOver })).toBeNull();
   });
 
   it('копия убирается только после подтверждения показанного списка', async () => {

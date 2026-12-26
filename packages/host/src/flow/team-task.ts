@@ -5,9 +5,9 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  SharedStateError, TaskStoreError, addAskedTask, isOwnSession, isTaskCommandDone, knownTaskProject, readFlowAttempts, readFlowProposal, readOpenRun, readProjectPreferences,
+  SharedStateError, TaskStoreError, addAskedTask, isOwnSession, isTaskCommandDone, knownTaskProject, readFlowAttempts, readFlowProposal, readOpenRun, readProjectPreferences, readFlowRun,
   readTask, readTaskByNumber, requestFlow, suggestTask,
-  type Task, type TaskCommand, type TeamTaskRequest, type TeamTaskResult, type WorkMap,
+  type Task, type TaskCommand, type TeamProgress, type TeamTaskRequest, type TeamTaskResult, type WorkMap,
 } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import type { HumanRequests } from '../agent/human-request.js';
@@ -22,6 +22,24 @@ function refuse(message: string): never { throw new Refusal(message); }
 
 const NOT_CONFIRMED = 'Parley could not confirm that the human asked for this in this session.';
 const ASKED = 'The team reads the task and shows the human its proposal. Only the human starts it and accepts the result: do not wait for it.';
+
+/** Задачу уже ведёт команда — её ход; `null` — не ведёт. */
+function teamProgress(db: DatabaseSync, task: Pick<Task, 'id' | 'column'>): TeamProgress | null {
+  const open = readOpenRun(db, task.id);
+  if (open?.kind !== 'flow') {
+    const proposal = open === null && task.column === 'backlog' ? readFlowProposal(db, task.id) : null;
+    if (proposal?.state !== 'parsing' && proposal?.state !== 'ready') return null;
+    return { state: proposal.state, reasons: proposal.reason === null ? [] : [proposal.reason] };
+  }
+  const run = readFlowRun(db, open.id)!;
+  const current = readFlowAttempts(db, task.id).findLast((one) =>
+    one.runId === run.id && ['reserved', 'starting', 'running', 'submitted'].includes(one.state));
+  const reasons = [...(run.state === 'paused' && run.waitReason !== null ? [run.waitReason] : []), ...run.waits.map(({ reason }) => reason)];
+  return { state: run.state, reasons: [...new Set(reasons)], ...(current === undefined ? {} : { stage: current.stage, agent: current.agent }) };
+}
+
+const taken = (id: string, team: TeamProgress): TeamTaskResult =>
+  ({ status: 'already', id, next: 'A team already has it. Only the human starts it and accepts the result.', team });
 
 export function createTeamTask(deps: {
   db: () => DatabaseSync;
@@ -49,6 +67,12 @@ export function createTeamTask(deps: {
     const command = (step: string): TaskCommand =>
       ({ projectId: project.id, commandId: `${callId}:${step}`, actor: `${ref.workId}/${ref.sessionId}`, generation: project.generation });
     const done = (step: string): boolean => isTaskCommandDone(db, command(step));
+    // Узнать ход ничего не меняет и подтверждения не требует; повтор самого поручения отвечает прежним «asked».
+    if ('id' in request && !done('ask')) {
+      const known = readTaskByNumber(db, project.id, request.id);
+      const team = known === null ? null : teamProgress(db, known);
+      if (team !== null) return taken(known!.number, team);
+    }
     // Просьбу проверяли при первом вызове: после перезапуска хост её уже не помнит.
     const confirmed = done('add') || done('ask') || (!done('suggest') && await humanRequest() !== null);
     if (!confirmed) {
@@ -66,11 +90,9 @@ export function createTeamTask(deps: {
     const { id: taskId, number, version } = task;
     const asked: TeamTaskResult = { status: 'asked', id: number, next: ASKED };
     if (done('ask')) return asked;
+    const team = teamProgress(db, task);
+    if (team !== null) return taken(number, team);
     const run = readOpenRun(db, taskId);
-    const proposal = readFlowProposal(db, taskId);
-    if (run?.kind === 'flow' || (run === null && task.column === 'backlog' && (proposal?.state === 'parsing' || proposal?.state === 'ready'))) {
-      return { status: 'already', id: number, next: 'A team already has it. Only the human starts it and accepts the result.' };
-    }
     if (added?.added === false) return { status: 'exists', id: number, next: `An open task has this title. To give that one to a team, call again with id ${number}.` };
     if (run !== null || task.column !== 'backlog') refuse(`conflict: a team takes only a free task from Backlog, and ${number} is not one.`);
     // Что человек просил в прошлый раз, остаётся в силе, как и при повторе из окна.

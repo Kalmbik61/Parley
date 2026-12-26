@@ -154,7 +154,8 @@ export function mapOpencodeEvent(raw: unknown, sessionId: string, state: Opencod
       const error = isOpencodeObject(data['error']) ? data['error'] : {};
       return one({
         hook_event_name: 'StopFailure',
-        error: str(error, 'type') ?? 'unknown',
+        // Лимит (`provider.free-limit`, любой 429) — словом Claude, как у Codex: по нему ход ждёт, а не падает.
+        error: error['status'] === 429 || error['type'] === 'provider.free-limit' ? 'rate_limit' : str(error, 'type') ?? 'unknown',
         ...(str(error, 'message') !== null ? { error_details: str(error, 'message') as string } : {}),
       });
     }

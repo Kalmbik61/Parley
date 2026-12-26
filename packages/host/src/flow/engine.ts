@@ -71,6 +71,8 @@ export interface RunningFlowEngine extends FlowEngine {
 
 /** Через сколько повторить поручение, которое терминал не принял, и сколько терпеть неудачный снимок. */
 const RESEND_MS = 5_000;
+/** Сколько живому агенту начинать ход. Дольше он, скорее всего, стоит на экране запуска: доверие к папке, новые хуки, вход. */
+const STARTUP_MS = 60_000;
 /** Сколько имён файлов оставленной копии показать; всего их сколько угодно. */
 const SHOWN_FILES = 200;
 /** Команду git и его советы человеку не показываем: причина — в строках между ними, имена файлов — в последних. */
@@ -305,7 +307,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
   // --- Что с попыткой ---
 
   /** Лимит, запрос к человеку и его черновик: открыть причину, а прошла — закрыть. */
-  async function waits(attempt: FlowAttempt, need: SessionNeed | null, draft = false): Promise<void> {
+  async function waits(attempt: FlowAttempt, need: Pick<SessionNeed, 'kind' | 'resetsAt' | 'detail'> | null, draft = false): Promise<void> {
     const run = attempt.runId === null ? null : readFlowRun(db(), attempt.runId);
     if (run?.state === 'stopping') return;
     const proposal = run === null ? readFlowProposal(db(), attempt.taskId) : null;
@@ -315,7 +317,13 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     for (const past of [{ reason: 'limit', attemptId: attempt.id, resetAt: null }, { reason: 'permission', attemptId: attempt.id }, { reason: 'draft', attemptId: attempt.id }] as const) {
       if (known.includes(past.reason) && wanted?.reason !== past.reason) await wait(attempt, past, false);
     }
-    if (wanted !== null && !known.includes(wanted.reason)) await wait(attempt, wanted);
+    if (wanted !== null && !known.includes(wanted.reason)) {
+      // Слова вендора остаются у попытки: карточка показывает их под причиной остановки.
+      // У разбора нет своей причины ожидания со сроком, поэтому неизвестный срок сказан тут же.
+      const said = need?.kind === 'limit' && !draft ? need.detail : null;
+      if (said !== null) await record(attempt, null, { reason: run === null && need!.resetsAt === null ? `${said} The reset time is unknown.` : said });
+      await wait(attempt, wanted);
+    }
   }
 
   /** Процесса доказанно нет: ждать от него больше нечего, продолжает человек. */
@@ -373,7 +381,9 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       const need = now.need !== null && !pending.some(({ begun }) => !begun) && Date.parse(now.need.since) >= since(ref, attempt) ? now.need : null;
       const signIn = need?.kind === 'sign-in';
       const draft = pending.some(({ begun }) => !begun) && turnOver(ref, attempt, now) && pty.get(ref)?.hasDraft() === true;
-      await waits(attempt, signIn ? null : need, draft);
+      // Что на экране, не читаем и за человека не отвечаем: зовём его, а начнётся ход — ожидание уйдёт само.
+      const silent = !asked && now.activity !== 'working' && pending.some(({ begun }) => begun) && Date.now() - since(ref, attempt) >= STARTUP_MS;
+      await waits(attempt, need !== null && !signIn ? need : silent ? { kind: 'startup', resetsAt: null, detail: null } : null, draft);
       if ((need !== null && !signIn) || asked || pending.length > 0 || !turnOver(ref, attempt, now)) return;
       // Ошибка вендора — не «не сдано»: повторять за человека нельзя, он продолжит ту же сессию.
       const broken = signIn ? need.detail ?? 'sign in to the provider again' : now.failure && (now.failure.text || (now.failure.error ?? 'the provider reported an error'));
@@ -606,15 +616,19 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
 
   const readyProposals = (projectId: string): string[] =>
     db().prepare("SELECT task_id AS id FROM flow_proposals WHERE project_id = ? AND state = 'ready'").all(projectId).map((row) => String(row['id']));
-  /** Что не стартовало само, ждёт человека: иначе команда начала бы позже, когда он этого не ждёт. */
+  /**
+   * Что не стартовало само, ждёт человека: иначе команда начала бы позже, когда он этого не ждёт. После перезапуска хоста
+   * отказ уже не отличить, поэтому ждёт любое предложение, которое было готово до него.
+   */
   const refused = new Set<string>();
+  const autoStartId = ({ attemptId }: { attemptId: string | null }): string => `auto-start:${attemptId}`;
 
   /** «Check before the start» выключен (§7.8): готовое предложение запускается как по кнопке Start, один раз на разбор. */
   async function autoStart(projectPath: string, projectId: string, taskId: string): Promise<void> {
     const proposal = readFlowProposal(db(), taskId);
     if (proposal?.content?.route !== 'change' || proposal.attemptId === null) return;
     const input = readFlowAttempt(db(), proposal.attemptId)?.input;
-    const commandId = `auto-start:${proposal.attemptId}`;
+    const commandId = autoStartId(proposal);
     const command: TaskCommand = { projectId, commandId, actor: TASK_HUMAN, generation: readTaskProject(db(), projectId).generation };
     if (input?.autoStart !== true || refused.has(commandId) || isTaskCommandDone(db(), command)) return;
     const task = readTask(db(), projectId, taskId);
@@ -630,6 +644,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     // Копии, которые не успели убрать до обрыва.
     if (!swept.has(projectId)) {
       swept.add(projectId);
+      for (const taskId of readyProposals(projectId)) refused.add(autoStartId(readFlowProposal(db(), taskId)!));
       const branches = await sessionBranches(projectPath).catch(() => new Set<string>());
       for (const { id, copyPath, branch } of projectFlowAttempts(db(), projectId, 'ended')) if (!stopped && (existsSync(copyPath!) || branches.has(branch!))) await clean(projectPath, id);
     }

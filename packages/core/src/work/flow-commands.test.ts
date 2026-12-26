@@ -70,14 +70,14 @@ const submission = (taskId: string, attemptId: string, extra: Partial<FlowSubmit
   ({ taskId, attemptId, criteriaVersion: readFlowAttempt(db, attemptId)!.criteriaVersion, summary: 'Done', artifacts: [], ...extra });
 
 /** Карточка с идущим разбором. */
-async function requested(): Promise<{ taskId: string; parse: string }> {
+async function requested(input?: FlowLaunch['input']): Promise<{ taskId: string; parse: string }> {
   const { task } = await createTask(db, command(), { title: 'Request' });
-  const start = launch('lead');
+  const start = { ...launch('lead'), ...(input ? { input } : {}) };
   await requestFlow(db, command(), change(task.id), start, 'sha-0');
   return { taskId: task.id, parse: await begin(start.attemptId) };
 }
-async function proposed(output = content()): Promise<{ taskId: string; parse: string }> {
-  const flow = await requested();
+async function proposed(output = content(), input?: FlowLaunch['input']): Promise<{ taskId: string; parse: string }> {
+  const flow = await requested(input);
   await recordFlowAttempt(db, system(), flow.parse, null, { conversationId: 'talk-1' });
   await submitFlow(db, agent(flow.parse), submission(flow.taskId, flow.parse, { output }));
   await finishFlowStage(db, system(), flow.parse);
@@ -410,6 +410,43 @@ describe('план, деление и отчёт', () => {
     expect(step(runId)).toEqual({ kind: 'stage', stage: 'split' });
   });
 
+  it('условия сменили после сдачи деления, но до конца хода: части стираются, делят заново, старое задание не сдать', async () => {
+    const { taskId, runId } = await started(['split', 'develop']);
+    const all = criteria(taskId).map(({ id }) => id);
+    const split = await stage(runId, 'split');
+    const parts = [{ id: 'a', title: 'A', criterionIds: all, after: [] }];
+    const old = submission(taskId, split, { output: { parts } });
+    await submitFlow(db, agent(split), old);
+    await changeFlowCriteria(db, command(), change(taskId), [{ id: all[0]!, text: 'Works offline' }]);
+    expect(run(runId).parts).toEqual([]);
+    await recordFlowAttempt(db, system(), split, 'cancel');
+    expect(step(runId)).toEqual({ kind: 'stage', stage: 'split' });
+    const again = await stage(runId, 'split');
+    const late = submission(taskId, again, { output: { parts } });
+    await changeFlowCriteria(db, command(), change(taskId), [{ id: all[0]!, text: 'Works' }]);
+    await expect(submitFlow(db, agent(again), late)).rejects.toMatchObject(staleAttempt);
+  });
+
+  it('части следуют за условиями: снятое уходит, новое получает последняя, а начатую — дополнительная', async () => {
+    const { taskId, runId } = await started(['split', 'develop']);
+    const [first, second] = criteria(taskId).map(({ id }) => id) as [string, string];
+    await splitFlow(db, system(), runId, [{ id: 'a', title: 'A', criterionIds: [first, second], after: [] }, { id: 'b', title: 'B', criterionIds: [], after: ['a'] }]);
+    const set = async (list: { id?: string; text: string }[]) => changeFlowCriteria(db, command(), change(taskId), list);
+    await set([{ id: first, text: 'Works' }, { text: 'Has a test' }]);
+    const added = criteria(taskId).at(-1)!.id;
+    expect(run(runId).parts.map(({ criterionIds }) => criterionIds)).toEqual([[first], [added]]);
+    const part = async (name: string): Promise<string> =>
+      begin((await beginFlowStage(db, system(), { runId, stage: 'develop', part: name, headSha: run(runId).headSha! }, launch())).attempt.id);
+    const done = await part('a');
+    await submitFlow(db, agent(done), submission(taskId, done));
+    await finishFlowStage(db, system(), done, 'sha-1');
+    await part('b');
+    await set([...criteria(taskId).map(({ id, text }) => ({ id, text })), { text: 'Is documented' }]);
+    const last = run(runId).parts.at(-1)!;
+    expect(run(runId).parts).toHaveLength(3);
+    expect(last).toMatchObject({ title: 'New conditions', criterionIds: [criteria(taskId).at(-1)!.id], after: ['a', 'b'] });
+  });
+
   it('деление без критерия или с циклом отклонено и ничего не записывает', async () => {
     const { taskId, runId } = await started(['split', 'develop']);
     const [first, second] = criteria(taskId).map(({ id }) => id) as [string, string];
@@ -423,13 +460,17 @@ describe('план, деление и отчёт', () => {
   });
 
   it('с утверждением плана сдать можно только тот план, который человек утвердил', async () => {
-    const approve = content(['plan', 'develop']);
-    approve.stages[0] = { ...approve.stages[0]!, approve: true };
-    const { taskId } = await proposed(approve);
-    // Отметку ставит настройка на разборе, а не Оркестратор.
-    expect(readFlowProposal(db, taskId)!.content!.stages[0]).not.toHaveProperty('approve');
-    await editFlowProposal(db, command(), { taskId, version: readFlowProposal(db, taskId)!.version }, approve);
+    const stages = content(['plan', 'develop']);
+    const { taskId } = await proposed(stages, { criteria: [], wishes: '', approvePlan: true });
+    expect(readFlowProposal(db, taskId)!.content!.stages[0]).toMatchObject({ stage: 'plan', approve: true });
+    // Присланная правка отметку не снимает: её ставит настройка.
+    await editFlowProposal(db, command(), { taskId, version: readFlowProposal(db, taskId)!.version }, stages);
+    expect(readFlowProposal(db, taskId)!.content!.stages[0]).toMatchObject({ approve: true });
     const { run: { id: runId } } = await startFlow(db, command(), change(taskId), begun(taskId));
+    // И архитектор, убранный из команды и возвращённый, спрашивает так же.
+    await changeFlowStages(db, command(), { taskId, runId, attemptId: null }, [{ stage: 'plan', was: 'dev', agent: null }]);
+    await changeFlowStages(db, command(), { taskId, runId, attemptId: null }, [{ stage: 'plan', was: null, agent: 'dev' }]);
+    expect(run(runId).stages[0]).toMatchObject({ stage: 'plan', approve: true });
     const plan = await stage(runId, 'plan');
     const hand = (summary: string) => submitFlow(db, agent(plan), submission(taskId, plan, { summary }));
     const ask = async (text: string, answer: string, approval = true): Promise<void> => {

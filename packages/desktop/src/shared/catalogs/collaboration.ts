@@ -717,7 +717,7 @@ const en = {
       ready: 'The team proposal waits for Start.', round: (count: number): string => `round ${count}`, place: (place: number): string => `in queue: #${place}`,
       state: { queued: 'in queue', working: 'working', waiting: 'waiting', paused: 'paused', stopping: 'stopping', review: 'result to accept' },
       reason: {
-        question: 'The team asks you a question.', permission: 'An agent is asking for permission in its session.',
+        question: 'The team asks you a question.', permission: 'An agent is waiting for your answer on its screen.',
         limit: 'The usage limit ran out. The work done so far is kept.', 'not-submitted': 'The agent finished without handing in a result.',
         criterion: 'The same check has failed three times in a row.', rework: 'The task came back for rework six times in this round.',
         setup: 'The agent for this stage is not ready.', capture: 'The work copy could not be saved as it is.',
@@ -727,7 +727,7 @@ const en = {
       },
       answer: 'Your answer', approve: 'Approve', rework: 'Rework', reworkPlan: 'What should change in the plan?', hint: 'What should the developer do differently?', send: 'Send', continue: 'Continue', askAgain: 'Ask to hand it in',
       startOver: 'Start this stage over', allowRework: 'Allow six more', openSession: 'Open session', stopProcess: 'Stop the process',
-      resets: (time: string): string => `The limit resets: ${time}`, savedReply: 'Saved answer, not a result yet:', reviewRemarks: 'Review remarks', unchanged: 'The developer keeps handing in the same code.',
+      resets: (time: string): string => `The limit resets: ${time}`, resetUnknown: 'The reset time is unknown.', vendorSaid: (text: string): string => `The provider said: ${text}`, savedReply: 'Saved answer, not a result yet:', reviewRemarks: 'Review remarks', unchanged: 'The developer keeps handing in the same code.',
       expected: (expected: string, actual: string): string => `Expected: ${expected.replace(/\.+$/, '')}. Got: ${actual.replace(/\.+$/, '')}.`, returnN: (n: number): string => `Return ${n}`, reworks: (count: number): string => `Returns in this round: ${count}`,
       contested: {
         branch: 'The branch changed', history: 'The history was rewritten', changed: 'Files changed while saving', index: 'The index cannot be read',
@@ -1946,7 +1946,7 @@ const ru = {
       ready: 'Предложение команды ждёт «Начать».', round: (count: number): string => `круг ${count}`, place: (place: number): string => `в очереди: №${place}`,
       state: { queued: 'в очереди', working: 'работает', waiting: 'ждёт', paused: 'на паузе', stopping: 'останавливается', review: 'результат на приёмке' },
       reason: {
-        question: 'У команды есть к вам вопрос.', permission: 'Агент просит разрешение в своей сессии.',
+        question: 'У команды есть к вам вопрос.', permission: 'Агент ждёт вашего ответа на своём экране.',
         limit: 'Кончился лимит. Сделанное сохранено.', 'not-submitted': 'Агент закончил, но не сдал результат.',
         criterion: 'Одна и та же проверка не пройдена три раза подряд.', rework: 'Задача возвращалась в разработку шесть раз за этот круг.',
         setup: 'Агент этого этапа не готов.', capture: 'Рабочую копию не удалось сохранить как есть.',
@@ -1956,7 +1956,7 @@ const ru = {
       },
       answer: 'Ваш ответ', approve: 'Утвердить', rework: 'Переделать', reworkPlan: 'Что изменить в плане?', hint: 'Что разработчику сделать по-другому?', send: 'Отправить', continue: 'Продолжить', askAgain: 'Попросить сдать',
       startOver: 'Начать этап заново', allowRework: 'Разрешить ещё шесть', openSession: 'Открыть сессию', stopProcess: 'Остановить процесс',
-      resets: (time: string): string => `Лимит обновится: ${time}`, savedReply: 'Сохранённый ответ, это ещё не результат:', reviewRemarks: 'Замечания ревью', unchanged: 'Разработчик раз за разом сдаёт один и тот же код.',
+      resets: (time: string): string => `Лимит обновится: ${time}`, resetUnknown: 'Когда лимит обновится, неизвестно.', vendorSaid: (text: string): string => `Ответ провайдера: ${text}`, savedReply: 'Сохранённый ответ, это ещё не результат:', reviewRemarks: 'Замечания ревью', unchanged: 'Разработчик раз за разом сдаёт один и тот же код.',
       expected: (expected: string, actual: string): string => `Ожидали: ${expected.replace(/\.+$/, '')}. Получили: ${actual.replace(/\.+$/, '')}.`, returnN: (n: number): string => `Возврат ${n}`, reworks: (count: number): string => `Возвратов за круг: ${count}`,
       contested: {
         branch: 'Ветка изменилась', history: 'История переписана', changed: 'Файлы менялись во время сохранения', index: 'Индекс не читается',

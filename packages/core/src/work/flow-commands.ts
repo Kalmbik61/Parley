@@ -216,7 +216,7 @@ function cancelAttempt(db: DatabaseSync, tx: TaskCommandTx, attempt: FlowAttempt
 const activeCriteria = (db: DatabaseSync, taskId: string): FlowCriterion[] => readFlowCriteria(db, taskId).filter((criterion) => criterion.removedAt === null);
 const NOT_CHECKED = ':not-checked';
 /** Этапы, чей ответ верен только для условий и кода, по которым его дали. */
-const FOLLOWS_CRITERIA: readonly FlowAttempt['stage'][] = ['discuss', 'findings', 'test', 'review', 'report'];
+const FOLLOWS_CRITERIA: readonly FlowAttempt['stage'][] = ['discuss', 'findings', 'plan', 'split', 'test', 'review', 'report'];
 
 /**
  * Итоги этапов этого круга и история неудач запуска: Stop и новый Start начинают счёт заново. Продолженный запуск берёт у
@@ -241,7 +241,8 @@ function readProgress(db: DatabaseSync, run: FlowRun): { outcomes: FlowOutcome[]
     const own = attempt.runId === run.id;
     const result = readFlowResult(db, attempt.id)!;
     const codeSha = result.codeSha!;
-    if (attempt.stage === 'plan' || attempt.stage === 'split') prepared.add(attempt.stage);
+    // Деление считается сделанным по самим частям: при смене условий посреди него они стираются.
+    if (attempt.stage === 'plan') prepared.add('plan');
     if (attempt.stage === 'develop') {
       handIn = attempt.id;
       made.add(attempt.part);
@@ -444,7 +445,7 @@ export async function editFlowProposal(db: DatabaseSync, command: TaskCommand, c
   const { taskId, version } = change;
   return flowCommand(db, command, { op: 'flow-edit', taskId, version, content }, (tx) => {
     const proposal = requireProposal(db, tx, change);
-    saveProposal(db, tx, taskId, { ...proposal, state: flowProposalTransition(proposal.state, 'edit'), version: version + 1, content });
+    saveProposal(db, tx, taskId, { ...proposal, state: flowProposalTransition(proposal.state, 'edit'), version: version + 1, content: withApproval(content, approvesPlan(db, taskId)) });
     return { projectId: tx.project.id, seq: note(db, tx, { taskId }, 'proposal-edited'), proposal: readFlowProposal(db, taskId)! };
   });
 }
@@ -861,6 +862,10 @@ export interface FlowSubmit {
 }
 export interface FlowSubmitResult extends FlowSeq { resultId: string }
 
+/** Утверждать ли план — из настройки на момент разбора, а не из присланного этапа. */
+const approvesPlan = (db: DatabaseSync, taskId: string): boolean =>
+  readFlowAttempts(db, taskId).findLast(({ stage }) => stage === 'parse')?.input?.approvePlan === true;
+
 const needsApproval = (run: FlowRun): boolean => run.stages.some(({ stage, approve }) => stage === 'plan' && approve === true);
 
 /** Утверждение плана ставит настройка на момент разбора, а не Оркестратор. */
@@ -1109,8 +1114,8 @@ export async function changeFlowStages(db: DatabaseSync, command: TaskCommand, a
     const stages = FLOW_STAGES.flatMap((stage): FlowStagePlan[] => {
       const change = changeOf.get(stage);
       if (change === undefined) return run.stages.filter((one) => one.stage === stage);
-      // Другой архитектор утверждения не отменяет.
-      const approve = stage === 'plan' && needsApproval(run) ? { approve: true } : {};
+      // Другой или возвращённый в команду архитектор утверждения не отменяет.
+      const approve = stage === 'plan' && approvesPlan(db, taskId) ? { approve: true } : {};
       return change.agent === null ? [] : [{ stage, agent: change.agent, spares: [], why: '', namedByHuman: true, ...approve }];
     });
     sql(db, 'UPDATE task_runs SET stages_json = ? WHERE id = ?').run(JSON.stringify(stages), runId);
@@ -1167,8 +1172,13 @@ export async function changeFlowCriteria(db: DatabaseSync, command: TaskCommand,
     if (next === task) return { projectId: tx.project.id, seq: tx.project.seq, task, run };
     run = moveRun(db, tx, run, { type: 'criteria-changed' });
     // Разработка доделывает, её проверят заново. Остальное делали по прежним условиям: деление без нового критерия не сдать вовсе.
-    const active = activeAttempts(db, run).find(({ stage }) => stage !== 'develop');
-    if (active) cancelFlowAttempt(db, tx, active);
+    const stopped = activeAttempts(db, run).filter(({ stage }) => stage !== 'develop');
+    for (const attempt of stopped) cancelFlowAttempt(db, tx, attempt);
+    // Сданное, но не доведённое деление писало части по прежним условиям: делят заново.
+    if (stopped.some(({ stage }) => stage === 'split')) {
+      sql(db, 'UPDATE task_runs SET parts_json = NULL WHERE id = ?').run(run.id);
+      run = readFlowRun(db, run.id)!;
+    } else run = partsFollowCriteria(db, run, next.criteriaVersion);
     // Вопрос «не проверено» и остановка по критерию были о прежних условиях.
     const asked = withdrawUnchecked(db, taskId, 'criteria-changed');
     run = closeWaits(db, tx, run, (wait) => wait.reason === 'criterion' || asked(wait));
@@ -1179,6 +1189,26 @@ export async function changeFlowCriteria(db: DatabaseSync, command: TaskCommand,
     });
     return { projectId: tx.project.id, seq, task: next, run };
   });
+}
+
+/**
+ * Части следуют за условиями: снятое уходит из своей части, а новое получает последняя. Уже начатой его не дописать —
+ * тогда это ещё одна короткая часть после всех, а не возврат с тестов.
+ */
+function partsFollowCriteria(db: DatabaseSync, run: FlowRun, version: number): FlowRun {
+  if (run.parts.length === 0) return run;
+  const criteria = activeCriteria(db, run.taskId).map(({ id }) => id);
+  const parts = run.parts.map((part) => ({ ...part, criterionIds: part.criterionIds.filter((id) => criteria.includes(id)) }));
+  const missing = criteria.filter((id) => !parts.some((part) => part.criterionIds.includes(id)));
+  if (missing.length > 0) {
+    const last = parts.at(-1)!;
+    const chain = new Set(flowRunChain(db, run).map(({ id }) => id));
+    const begun = readFlowAttempts(db, run.taskId).some((one) => one.stage === 'develop' && one.part === last.id && one.state !== 'cancelled' && chain.has(one.runId!));
+    if (begun) parts.push({ id: `conditions-${version}`, title: 'New conditions', criterionIds: missing, after: parts.map(({ id }) => id) });
+    else last.criterionIds.push(...missing);
+  }
+  sql(db, 'UPDATE task_runs SET parts_json = ? WHERE id = ?').run(JSON.stringify(parts), run.id);
+  return readFlowRun(db, run.id)!;
 }
 
 /** Все проверки пройдены, ветка выдана: карточка ждёт человека в Review. */

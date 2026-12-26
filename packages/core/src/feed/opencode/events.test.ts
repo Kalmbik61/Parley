@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { activityOf } from '../../work/activity.js';
+import { eventRecordOf } from '../../work/events.js';
 import { emptyOpencodeBridgeState, mapOpencodeEvent, type OpencodeBridgeState, type OpencodeJournalRecord, type OpencodeUsageFact } from './events.js';
 
 const dir = join(dirname(fileURLToPath(import.meta.url)), '__fixtures__');
@@ -102,5 +104,23 @@ describe('opencode events: synthetic lifecycle', () => {
       event('session.execution.failed', { error: { type: 'provider.invalid-request', message: 'Test model failure' } }),
     ]);
     expect(records).toEqual([expect.objectContaining({ hook_event_name: 'StopFailure', error: 'provider.invalid-request', error_details: 'Test model failure' })]);
+  });
+});
+
+describe('opencode: лимит вендора', () => {
+  // Ошибка бесплатного тарифа, как её отдал OpenCode 2.4.6 (без тела ответа).
+  const error = { type: 'provider.free-limit', message: 'Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.', status: 429, retryAfterMs: 3622000 };
+  const failed = (value: unknown) => run([{ type: 'session.execution.failed', created: 1798294516614, data: { sessionID: SID, error: value } }]).records[0]!;
+
+  it('429 — это ожидание лимита с текстом вендора и неизвестным сроком, а не сбой хода', () => {
+    const record = failed(error);
+    expect(record).toMatchObject({ hook_event_name: 'StopFailure', error: 'rate_limit', error_details: error.message });
+    const activity = activityOf({ events: [eventRecordOf(record, record.timestamp)!], now: Date.parse(record.timestamp) });
+    expect(activity.need).toMatchObject({ kind: 'limit', detail: error.message, resetsAt: null });
+    expect(activity.failure).toBeUndefined();
+  });
+
+  it('прочая ошибка остаётся собой', () => {
+    expect(failed({ type: 'provider.api', message: 'Bad gateway', status: 502 })).toMatchObject({ error: 'provider.api' });
   });
 });

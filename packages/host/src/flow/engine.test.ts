@@ -771,6 +771,16 @@ describe('Оркестратор', () => {
     await answer(unchecked);
     await until(() => readTask(db(), projectId, unchecked.taskId)!.column === 'in-progress');
     expect(readTask(db(), projectId, checked.taskId)!.column).toBe('backlog');
+
+    // Не стартовало само — ждёт человека и после перезапуска хоста, даже когда помехи уже нет.
+    const refused = await ask();
+    problems = { develop: { reason: 'setup', text: 'Sign in first' } };
+    await answer(refused);
+    await engine.settled(project);
+    problems = {};
+    await reboot();
+    await engine.settled(project);
+    expect(readTask(db(), projectId, refused.taskId)!.column).toBe('backlog');
   });
 });
 
@@ -1161,7 +1171,7 @@ describe('конец хода', () => {
   it('лимит и запрос разрешения ждут, не закрывая сессию, и проходят сами; разбор ждёт так же', async () => {
     const runId = await start([plan('develop')]);
     const attempt = await stageOf(runId, 'develop');
-    const need = (kind: 'limit' | 'approval') => ({ kind, since: new Date().toISOString(), detail: null, resetsAt: kind === 'limit' ? '2027-01-01T00:00:00.000Z' : null, window: null, account: null });
+    const need = (kind: 'limit' | 'approval' | 'startup') => ({ kind, since: new Date().toISOString(), detail: null, resetsAt: kind === 'limit' ? '2027-01-01T00:00:00.000Z' : null, window: null, account: null });
     await turn(attempt, { need: need('limit') });
     expect(runOf(runId).waits).toEqual([{ reason: 'limit', attemptId: attempt.id, resetAt: '2027-01-01T00:00:00.000Z' }]);
     await signal(attempt, { activity: 'blocked', turnEndedAt: null, need: need('approval') });
@@ -1174,10 +1184,61 @@ describe('конец хода', () => {
     await requestFlow(db(), command(), { taskId: task.id, version: task.version }, launch, baseSha);
     engine.wake(project);
     const parse = await running(() => readFlowAttempts(db(), task.id)[0]!);
-    await signal(parse, { activity: 'blocked', need: need('approval') });
-    expect(readFlowProposal(db(), task.id)).toMatchObject({ state: 'parsing', reason: 'permission' });
-    await signal(parse, { activity: 'working', need: null });
-    expect(readFlowProposal(db(), task.id)).toMatchObject({ state: 'parsing', reason: null });
+    // Экран старта (доверие к папке) ждёт человека так же, как запрос разрешения.
+    for (const kind of ['startup', 'approval'] as const) {
+      await signal(parse, { activity: 'blocked', need: need(kind) });
+      expect(readFlowProposal(db(), task.id)).toMatchObject({ state: 'parsing', reason: 'permission' });
+      await signal(parse, { activity: 'working', need: null });
+      expect(readFlowProposal(db(), task.id)).toMatchObject({ state: 'parsing', reason: null });
+    }
+  });
+
+  it('живой агент за минуту не начал ход: и этап, и разбор зовут человека к его экрану, а начатый ход ожидание снимает', async () => {
+    const runId = await start([plan('develop')]);
+    const { task } = await createTask(db(), command(), { title: 'Second' });
+    const { launch, baseSha } = await engine.planParse(project, task.id, null, { criteria: [], wishes: '' });
+    await requestFlow(db(), command(), { taskId: task.id, version: task.version }, launch, baseSha);
+    engine.wake(project);
+    const attempts = [await running(() => last(runId)), await running(() => readFlowAttempts(db(), task.id)[0]!)];
+    const reasons = () => [waitsOf(runId), readFlowProposal(db(), task.id)!.reason];
+    const quiet = async () => { for (const attempt of attempts) await signal(attempt, { activity: 'idle', need: null, turnEndedAt: null, turnBoundaryAt: null }); };
+    await quiet();
+    expect(reasons()).toEqual([[], null]);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+    try {
+      await quiet();
+      expect([reasons(), sent, attempts.every((attempt) => pty.get(refOf(attempt)) !== undefined)]).toEqual([[['permission'], 'permission'], [], true]);
+    } finally {
+      clock.mockRestore();
+    }
+    for (const attempt of attempts) await signal(attempt, { activity: 'working', turnEndedAt: null, turnBoundaryAt: new Date().toISOString() });
+    expect(reasons()).toEqual([[], null]);
+  });
+
+  // Настоящий текст отказа OpenCode 429; срок сброса в нём не назван.
+  const freeLimit = 'Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.';
+  const limited = () => ({ kind: 'limit' as const, since: new Date().toISOString(), detail: freeLimit, resetsAt: null, window: null, account: null });
+
+  it('лимит вендора на этапе — ожидание с его словами, а не обрыв', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    await turn(attempt, { need: limited() });
+    await until(() => waitsOf(runId).includes('limit'));
+    expect(runOf(runId).waits).toEqual([{ reason: 'limit', attemptId: attempt.id, resetAt: null }]);
+    expect(last(runId)).toMatchObject({ state: 'running', reason: freeLimit });
+    expect(pty.get(refOf(attempt))).toBeDefined();
+  });
+
+  it('лимит вендора на разборе — то же: причина «limit», слова вендора и что срок неизвестен', async () => {
+    const { task } = await createTask(db(), command(), { title: 'Second' });
+    const { launch, baseSha } = await engine.planParse(project, task.id, null, { criteria: [], wishes: '' });
+    await requestFlow(db(), command(), { taskId: task.id, version: task.version }, launch, baseSha);
+    engine.wake(project);
+    const parse = await running(() => readFlowAttempts(db(), task.id)[0]!);
+    await turn(parse, { need: limited() });
+    await until(() => readFlowProposal(db(), task.id)!.reason === 'limit');
+    expect(readFlowProposal(db(), task.id)).toMatchObject({ state: 'parsing', reason: 'limit', action: 'continue' });
+    expect(readFlowAttempts(db(), task.id)[0]).toMatchObject({ state: 'running', reason: `${freeLimit} The reset time is unknown.` });
   });
 
   it('старый вызов MCP не доказывает, что задание получено; начало хода — доказывает', async () => {
