@@ -3,9 +3,11 @@ import { S } from '../../shared/strings.js';
 import type { FlowTask } from './task-model.js';
 
 /** Пустая — команды на карточке нет или её работа принята. */
-export function flowLine({ execution: { flow, proposal } }: FlowTask): string {
+export function flowLine({ column, execution: { flow, proposal } }: FlowTask): string {
   const F = S.flow.team;
   if (flow === undefined || flow.state === 'released') {
+    // Предложение ждёт человека только в Backlog: у готовой карточки оно осталось у хоста от принятого запуска.
+    if (column !== 'backlog') return '';
     if (proposal?.state === 'failed') return (F.reason as Record<string, string>)[proposal.reason ?? ''] ?? F.parseFailed;
     return proposal === undefined ? '' : proposal.asks === true ? F.reason.question : proposal.state === 'parsing' ? F.parsing : F.ready;
   }

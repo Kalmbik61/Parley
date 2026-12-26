@@ -280,6 +280,10 @@ describe('карточка команды (7.10а)', () => {
     cleanup();
     show(makeTask(1, { execution: { ...execution, owner: null, proposal: { state: 'ready', version: 1 } } }));
     expect(line()).toBe(S.flow.team.ready);
+    cleanup();
+    // Принятый запуск оставляет предложение у хоста: готовая карточка про него молчит.
+    show(makeTask(1, { column: 'done', execution: { ...execution, owner: null, unaccepted: false, flow: { ...flow, state: 'released', waitReason: null }, proposal: { state: 'ready', version: 1 } } }));
+    expect(document.querySelector('[data-task-flow]')).toBeNull();
   });
 
   it('в Review у карточки команды есть Accept и Return, хотя сессии-получателя нет', () => {
