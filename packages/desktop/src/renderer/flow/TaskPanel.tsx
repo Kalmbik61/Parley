@@ -83,6 +83,7 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
   // Раскрывать есть что только у задачи, отданной команде.
   const teamWork = task.execution.flow !== undefined;
   const full = wide && teamWork;
+  const column = 'flex min-w-0 flex-col gap-3';
 
   // Открыли или сменили задачу: фокус в панели, прежние вопросы и ошибки не переезжают.
   useEffect(() => {
@@ -131,11 +132,13 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
   const returnProjectPath = run.returnProjectPath;
   const canReturn = actions.onReturn !== undefined && returnProjectPath !== undefined && !run.ownCard && !run.capturing && target !== null && !target.gone;
 
+  const fields = <TaskProps key={`fields:${task.id}`} part="fields" projectPath={projectPath} task={task} status={columnTitle(task.column)} save={save} />;
+
   return (
     <aside ref={panel} tabIndex={-1} aria-label={`${task.number} ${task.title}`} data-task-panel=""
       data-task-panel-wide={full ? '' : undefined}
-      className={`flex h-full flex-col gap-3 overflow-y-auto bg-background p-(--space-4) [&>*]:shrink-0 ${full
-        ? 'absolute inset-0 z-30 w-full [&>*]:w-full [&>*]:max-w-[880px] [&>*]:self-center'
+      className={`flex h-full flex-col gap-3 overflow-y-auto bg-background p-(--space-4) [&>*]:shrink-0 [&_[data-panel-column]>*]:shrink-0 ${full
+        ? '@container absolute inset-0 z-30 w-full [&>*]:w-full [&>*]:max-w-[1200px] [&>*]:self-center'
         : 'w-[400px] max-w-full shrink-0 border-l border-border @max-[900px]:absolute @max-[900px]:inset-y-0 @max-[900px]:right-0 @max-[900px]:z-20 @max-[900px]:shadow-lg'}`}
       onKeyDown={event => {
         if (event.key !== 'Escape' || event.defaultPrevented) return;
@@ -196,7 +199,11 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
           </div>
         </div>
       )}
-      <TaskProps key={task.id} projectPath={projectPath} task={task} status={columnTitle(task.column)} save={save} />
+      {/* В полном виде две колонки: слева ход работы, справа свойства; узко — одна. В узкой панели обёрток не видно. */}
+      <div className={full ? 'grid grid-cols-1 items-start gap-x-7 gap-y-3 @min-[760px]:grid-cols-[minmax(0,1fr)_290px]' : 'contents'}>
+      <div className={full ? column : 'contents'} data-panel-column="work">
+      <TaskProps key={`title:${task.id}`} part="title" projectPath={projectPath} task={task} status={columnTitle(task.column)} save={save} />
+      {!full && fields}
       {byHand && <p className="text-sm text-muted-foreground">{state.text}</p>}
       {!byHand && (dispatch !== null || focus !== null) && (
         <section className="flex flex-col gap-2 rounded-lg border border-border p-3" aria-label={S.flow.panel.executor}>
@@ -254,6 +261,9 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
         </>
       )}
       {typeof team === 'function' ? team(full) : team}
+      </div>
+      <div className={full ? column : 'contents'} data-panel-column="props">
+      {full && fields}
       <TaskLabels key={`labels:${task.id}`} bridge={bridge} task={task} labels={labels} edit={edit} write={command} />
       {details !== null && (
         <>
@@ -263,6 +273,8 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
         </>
       )}
       <TaskHistory bridge={bridge} projectId={projectId} projectPath={projectPath} taskId={task.id} version={task.version} />
+      </div>
+      </div>
     </aside>
   );
 }

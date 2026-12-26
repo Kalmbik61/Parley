@@ -18,6 +18,7 @@ const view: TaskFlowView = {
   },
   attempts: [{ id: 'a-1', stage: 'develop', state: 'running', agent: 'dev', model: null, copyPath: null, workId: 'w-1', sessionId: 's-1' }],
   criteria: [], checks: [], questions: [], result: null, copies: [],
+  runAttempts: [{ id: 'a-0', round: 1, stage: 'develop', part: '', state: 'finished', agent: 'dev', createdAt: '2026-12-26T09:00:00.000Z', startedAt: '2026-12-26T09:00:00.000Z', endedAt: '2026-12-26T09:30:00.000Z' }],
   returns: [{ round: 2, attemptId: 'a-0', stage: 'review', remarks: ['No tests'] }],
   agents: [{ id: 'dev', name: 'Developer', vendor: 'Codex', model: 'gpt', permission: 'auto', reportsHelpers: true }],
 };
@@ -48,6 +49,11 @@ describe('TaskWork', () => {
     expect(screen.getAllByText(S.flow.team.full.noResult)).toHaveLength(1);
     expect(screen.getByText(S.flow.team.full.helperCount(2))).toBeTruthy();
     expect(screen.getByText('Fix the total')).toBeTruthy();
+    // Прошлый круг свёрнут, в его строке — время и причина возврата.
+    const first = document.querySelector('details[data-round="1"]')!;
+    expect(first.hasAttribute('open')).toBe(false);
+    expect(first.querySelector('[data-round-time]')?.textContent).toContain('–');
+    expect(first.querySelector('[data-round-returned]')?.textContent).toBe(S.flow.team.full.returned('Fix the total'));
     expect(screen.getByText(/No tests/)).toBeTruthy();
     // Служебная запись о процессе в журнал не идёт.
     expect(document.querySelectorAll('[data-task-work] li[class*="overflow"]')).toHaveLength(2);

@@ -103,6 +103,8 @@ export interface TaskFlowView {
   run: Pick<FlowRun, 'id' | 'round' | 'state' | 'waitReason' | 'waits' | 'stages' | 'headSha' | 'branch' | 'branchSha' | 'releasedAt'> | null;
   /** Попытки, вердикты — текущего круга, по времени. */
   attempts: TaskFlowAttemptView[];
+  /** Попытки всех кругов запуска `run`, без разбора, по времени: когда шёл каждый круг. */
+  runAttempts: Pick<FlowAttempt, 'id' | 'round' | 'stage' | 'part' | 'state' | 'agent' | 'createdAt' | 'startedAt' | 'endedAt'>[];
   criteria: Pick<FlowCriterion, 'id' | 'text' | 'author' | 'removedAt'>[];
   checks: Pick<FlowCheck, 'criterionId' | 'verdict' | 'codeSha' | 'criteriaVersion' | 'expected' | 'actual'>[];
   /** Возвраты в разработку от тестов и ревью за все круги запуска, по времени: чья попытка и что не так. */

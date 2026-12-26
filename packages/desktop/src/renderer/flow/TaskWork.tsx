@@ -56,6 +56,16 @@ function useJournal(bridge: ParleyBridge, projectId: string, taskId: string, seq
   return state;
 }
 
+/** Когда шёл круг: от первого начала до последнего конца; идущий — без конца. */
+function roundTime(attempts: TaskFlowView['runAttempts']): string {
+  const starts = attempts.map(item => Date.parse(item.startedAt ?? item.createdAt));
+  if (starts.length === 0) return '';
+  const day = (at: number): string => new Date(at).toLocaleString(displayLocale(), { dateStyle: 'short', timeStyle: 'short' });
+  const from = day(Math.min(...starts));
+  if (attempts.some(item => item.endedAt === null)) return `${from} – …`;
+  return `${from} – ${day(Math.max(...attempts.map(item => Date.parse(item.endedAt!))))}`;
+}
+
 /** Строка журнала; '' — запись служебная, человеку она ничего не говорит. */
 export function journalText(event: TaskEventView): string {
   const words = S.flow.team.full.journal;
@@ -147,16 +157,27 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
       <section className="flex min-w-0 flex-col gap-1" aria-label={W.rounds}>
         <Heading>{W.rounds}</Heading>
         {rounds.map(round => {
-          const mine = events.filter(event => event.round === round);
-          const back = mine.find(event => event.data?.['decision'] === 'return');
+          const mine = events.filter(event => event.runId === run.id && event.round === round);
+          // Возврат человека начинает следующий круг; после Done он открывает и новый запуск.
+          const returnOf = (at: number): string | undefined => {
+            const found = events.findLast(event => event.data?.['decision'] === 'return' && (event.runId === run.id ? event.round === at : at === 1));
+            return typeof found?.data?.['note'] === 'string' ? found.data['note'] : undefined;
+          };
+          const got = returnOf(round);
+          const back = round < run.round ? returnOf(round + 1) : undefined;
+          const spent = roundTime((view.runAttempts ?? []).filter(item => item.round === round));
           const remarks = view.returns.filter(item => item.round === round);
           const gave = mine.filter(event => event.data?.['flow'] === 'stage-finished');
           return (
             <details key={round} open={round === run.round} data-round={round} className="rounded-xl border border-border px-3 py-2 text-sm">
-              <summary className="font-medium">{S.flow.team.round(round)}</summary>
+              <summary className="min-w-0 [overflow-wrap:anywhere]">
+                <span className="font-medium">{W.round(round)}</span>
+                {spent !== '' && <span className="ml-2 text-xs text-muted-foreground" data-round-time="">{spent}</span>}
+                {back !== undefined && <span className="ml-2 text-xs" data-round-returned="">{W.returned(back)}</span>}
+              </summary>
               <dl className="m-0 grid grid-cols-[90px_minmax(0,1fr)] gap-x-2 gap-y-1 pt-1 [overflow-wrap:anywhere]">
                 <dt className="text-muted-foreground">{W.got}</dt>
-                <dd className="m-0">{typeof back?.data?.['note'] === 'string' ? back.data['note'] : W.gotTask}</dd>
+                <dd className="m-0">{got ?? W.gotTask}</dd>
                 {remarks.length > 0 && <>
                   <dt className="text-muted-foreground">{W.remarks}</dt>
                   <dd className="m-0">{remarks.map(item => <p key={item.attemptId} className="m-0 whitespace-pre-wrap">{S.flow.team.stageName[item.stage]}: {item.remarks.join('\n')}</p>)}</dd>

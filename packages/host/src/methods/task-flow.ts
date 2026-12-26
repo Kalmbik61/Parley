@@ -90,6 +90,8 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
           branch: run.branch, branchSha: run.branchSha, releasedAt: run.releasedAt,
         },
         round: round.map(attemptView),
+        runAttempts: all.filter(({ runId }) => run !== null && runId === run.id)
+          .map(({ id, round: at, stage, part, state, agent, createdAt, startedAt, endedAt }) => ({ id, round: at, stage, part, state, agent, createdAt, startedAt, endedAt })),
         criteria: readFlowCriteria(db(), taskId).map(({ id, text, author, removedAt }) => ({ id, text, author, removedAt })),
         checks: readFlowChecks(db(), taskId).filter(({ attemptId }) => round.some(({ id }) => id === attemptId))
           .map(({ criterionId, verdict, codeSha, criteriaVersion, expected, actual }) => ({ criterionId, verdict, codeSha, criteriaVersion, expected, actual })),

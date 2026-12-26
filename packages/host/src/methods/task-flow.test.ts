@@ -232,6 +232,11 @@ describe('остановки', () => {
     const review = await stage(runId, 'review');
     await submit(review, { output: { verdict: 'changes', notes: ['Rename it'] } });
     expect((await open.call('tasks.flow.get', { projectId, taskId })).returns).toEqual([first, { round: 1, attemptId: review, stage: 'review', remarks: ['Rename it'] }]);
+    // Ход по кругам: все попытки запуска без разбора, с частью и временем.
+    const { runAttempts } = await open.call('tasks.flow.get', { projectId, taskId });
+    expect(runAttempts.slice(0, 2)).toMatchObject([{ round: 1, stage: 'develop', part: '', state: 'finished' }, { id: test, round: 1, stage: 'test' }]);
+    expect(runAttempts.map(({ stage }) => stage)).not.toContain('parse');
+    expect(runAttempts[0]).toMatchObject({ startedAt: expect.any(String), endedAt: expect.any(String) });
   });
 
   it('состояние несёт этапы текущего круга с сессиями, вердикты, итог разработчика и агентов', async () => {

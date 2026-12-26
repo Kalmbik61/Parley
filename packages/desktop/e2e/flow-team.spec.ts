@@ -140,9 +140,16 @@ test('вопрос на разборе, пауза с Continue, приёмка �
   await panel.locator('[data-panel-wide]').click();
   await expect(panel.locator('[data-task-work] [data-stage="develop"]')).toBeVisible();
   await expect(panel.locator('[data-task-work]').getByText('You started the team')).toBeVisible();
-  const wide = (await panel.boundingBox())!;
+  // Две колонки на широком окне, одна на узком; фильтры доски над раскрытой задачей не нужны.
+  await expect(window.locator('[data-board-toolbar]:visible')).toHaveCount(0);
+  await expect(panel.locator('[data-round-time]')).toBeVisible();
+  const column = async (name: string) => (await panel.locator(`[data-panel-column="${name}"]`).boundingBox())!;
+  expect((await column('props')).x).toBeGreaterThan((await column('work')).x + 300);
   await window.screenshot({ path: '/private/tmp/claude-501/s/276447833490/scratchpad/flow-full.png' });
-  expect(wide.width).toBeGreaterThan(700);
+  await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: 800, height: 900 }));
+  await expect.poll(async () => (await column('props')).x - (await column('work')).x).toBeLessThan(10);
+  await window.screenshot({ path: '/private/tmp/claude-501/s/276447833490/scratchpad/flow-full-800.png' });
+  await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: 1440, height: 900 }));
   await panel.press('Escape');
   await expect(panel.locator('[data-task-work]')).toHaveCount(0);
   await expect(panel).toBeVisible();

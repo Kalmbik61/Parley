@@ -10,7 +10,7 @@ afterEach(cleanup);
 
 const task = makeTask(1);
 const view = (patch: Partial<TaskFlowView>): TaskFlowView => ({
-  projectId: task.projectId, seq: 1, criteriaVersion: 1, proposal: null, run: null, attempts: [], criteria: [], checks: [], questions: [], result: null, returns: [], copies: [],
+  projectId: task.projectId, seq: 1, criteriaVersion: 1, proposal: null, run: null, attempts: [], criteria: [], checks: [], questions: [], result: null, returns: [], runAttempts: [], copies: [],
   agents: [{ id: 'builtin:developer', name: 'Developer', vendor: 'Claude', model: null, permission: 'auto', reportsHelpers: true }], ...patch,
 });
 const proposal: TaskFlowView['proposal'] = {

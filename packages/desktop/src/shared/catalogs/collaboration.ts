@@ -688,7 +688,8 @@ const en = {
         helpers: 'Helpers', directOnly: 'Only direct helpers of the current round are listed.', noHelpersYet: 'No helpers in this round yet.',
         helperStatus: { running: 'working', done: 'finished', failed: 'failed' }, brief: 'The assignment', noResult: 'Result not available', show: 'Show in the session',
         tools: (n: number): string => `Tool calls: ${n}`,
-        rounds: 'Rounds', got: 'Got', gotTask: 'The task', remarks: 'Remarks', gave: 'Handed in', nothing: 'Nothing yet',
+        returned: (note: string): string => `You returned it: ${note}`,
+        round: (n: number): string => `Round ${n}`, rounds: 'Rounds', got: 'Got', gotTask: 'The task', remarks: 'Remarks', gave: 'Handed in', nothing: 'Nothing yet',
         log: 'Log', logFailed: 'The log could not be read.',
         journal: {
           parse: 'The team started reading the task', 'proposal-edited': 'You changed the proposal', 'proposal-dismissed': 'You declined the team',
@@ -1895,7 +1896,8 @@ const ru = {
         helpers: 'Помощники', directOnly: 'Показаны только прямые помощники текущего круга.', noHelpersYet: 'В этом круге помощников пока нет.',
         helperStatus: { running: 'работает', done: 'закончил', failed: 'с ошибкой' }, brief: 'Задание', noResult: 'Итог недоступен', show: 'Показать в сессии',
         tools: (n: number): string => `Вызовов инструментов: ${n}`,
-        rounds: 'Круги', got: 'Получил', gotTask: 'Задача', remarks: 'Замечания', gave: 'Сдано', nothing: 'Пока ничего',
+        returned: (note: string): string => `Вы вернули: ${note}`,
+        round: (n: number): string => `Круг ${n}`, rounds: 'Круги', got: 'Получил', gotTask: 'Задача', remarks: 'Замечания', gave: 'Сдано', nothing: 'Пока ничего',
         log: 'Журнал', logFailed: 'Журнал прочитать не удалось.',
         journal: {
           parse: 'Команда начала разбор задачи', 'proposal-edited': 'Вы изменили предложение', 'proposal-dismissed': 'Вы отказались от команды',
