@@ -204,13 +204,13 @@ describe('следующий этап', () => {
   });
 });
 
-let sha = 0;
-/** Каждая неудача — на новом коде, если SHA не назван. */
-function fail(criterionId: string, criteriaVersion = 1, codeSha = `sha-${++sha}`): FlowFailEvent {
-  return { type: 'check', criterionId, verdict: 'fail', criteriaVersion, codeSha };
+let n = 0;
+/** Каждая неудача — на новой сдаче разработчика, если она не названа. */
+function fail(criterionId: string, criteriaVersion = 1, handIn = `d-${++n}`): FlowFailEvent {
+  return { type: 'check', criterionId, verdict: 'fail', criteriaVersion, handIn };
 }
-const pass: FlowFailEvent = { type: 'check', criterionId: 'a', verdict: 'pass', criteriaVersion: 1, codeSha: 'sha' };
-const changes = (codeSha = `sha-${++sha}`): FlowFailEvent => ({ type: 'review', verdict: 'changes', codeSha });
+const pass: FlowFailEvent = { type: 'check', criterionId: 'a', verdict: 'pass', criteriaVersion: 1, handIn: 'd' };
+const changes = (handIn = `d-${++n}`): FlowFailEvent => ({ type: 'review', verdict: 'changes', handIn });
 const stuck = (history: FlowFailEvent[], criteria = CRITERIA) => flowStuck(criteria, history);
 const free = { criterionIds: [], review: false };
 
@@ -218,7 +218,7 @@ describe('счёт неудач', () => {
   it('три подряд останавливают, «две, успех, две» — нет', () => {
     expect(stuck([fail('a'), fail('a'), fail('a')])).toEqual({ criterionIds: ['a'], review: false });
     expect(stuck([fail('a'), fail('a'), pass, fail('a'), fail('a')])).toEqual(free);
-    expect(stuck([fail('a'), fail('a'), { type: 'check', criterionId: 'a', verdict: 'not-checked', criteriaVersion: 1, codeSha: 'sha' }, fail('a')]).criterionIds).toEqual(['a']);
+    expect(stuck([fail('a'), fail('a'), { type: 'check', criterionId: 'a', verdict: 'not-checked', criteriaVersion: 1, handIn: 'd' }, fail('a')]).criterionIds).toEqual(['a']);
     expect(stuck([fail('a'), fail('b'), fail('a'), fail('b')])).toEqual(free);
   });
 
@@ -231,7 +231,7 @@ describe('счёт неудач', () => {
     expect(stuck([fail('gone'), fail('gone'), fail('gone')])).toEqual(free);
   });
 
-  it('повторная проверка того же кода счёт не увеличивает', () => {
+  it('повторная проверка той же сдачи счёт не увеличивает', () => {
     // Человек трижды правил критерий a: b проверяли заново, но исправить его никто не пробовал.
     expect(stuck([fail('b', 1, 'x'), fail('b', 2, 'x'), fail('b', 3, 'x')])).toEqual(free);
     expect(stuck([fail('b', 1, 'x'), fail('b', 2, 'x'), fail('b', 2, 'y'), fail('b', 2, 'z')]).criterionIds).toEqual(['b']);
@@ -240,7 +240,7 @@ describe('счёт неудач', () => {
 
   it('у замечаний ревью свой счёт', () => {
     expect(stuck([changes(), changes(), changes()])).toEqual({ criterionIds: [], review: true });
-    expect(stuck([changes(), changes(), { type: 'review', verdict: 'approved', codeSha: 'sha' }, changes()])).toEqual(free);
+    expect(stuck([changes(), changes(), { type: 'review', verdict: 'approved', handIn: 'd' }, changes()])).toEqual(free);
     expect(stuck([changes(), changes(), changes(), { type: 'answer', criterionId: 'review' }])).toEqual(free);
   });
 });

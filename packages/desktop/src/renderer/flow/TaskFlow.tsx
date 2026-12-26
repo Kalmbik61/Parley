@@ -244,6 +244,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
       case 'criterion': return (
         <>
           <p className="m-0 text-sm [overflow-wrap:anywhere]">{wait.criterionId === null ? F.reviewRemarks : criteria.find(item => item.id === wait.criterionId)?.text}</p>
+          {wait.unchanged === true && <p className="m-0 text-sm" data-flow-unchanged>{F.unchanged}</p>}
           {wait.failures.map((failure, index) => <p key={`${failure.attemptId}:${index}`} className={note}>{F.expected(failure.expected ?? '—', failure.actual ?? '—')}</p>)}
         </>
       );

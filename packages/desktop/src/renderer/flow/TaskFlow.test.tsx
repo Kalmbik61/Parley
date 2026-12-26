@@ -59,6 +59,12 @@ describe('панель команды', () => {
     expect(new Set(Object.values(F.reason)).size).toBe(REASONS.length);
   });
 
+  it('код не менялся — сказано рядом с неудачами', () => {
+    const open = { ...wait('criterion'), unchanged: true } as FlowWait;
+    show({ state: 'waiting', waitReason: 'criterion', waits: [open] }, { actions: actions() });
+    expect(document.querySelector('[data-flow-unchanged]')?.textContent).toBe(F.unchanged);
+  });
+
   it('причины по старшинству; под паузой только её действия; при unknown продолжить нечем', () => {
     show({ state: 'paused', waitReason: 'unknown', waits: [wait('limit'), wait('question')] }, { actions: actions() });
     expect([...document.querySelectorAll('[data-reason]')].map(item => item.getAttribute('data-reason'))).toEqual(['unknown', 'limit', 'question']);

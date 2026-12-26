@@ -170,8 +170,9 @@ export interface FlowOutcome {
 
 /** История для счёта неудач, по времени. */
 export type FlowFailEvent =
-  | { type: 'check'; criterionId: string; verdict: FlowVerdict; criteriaVersion: number; codeSha: string }
-  | { type: 'review'; verdict: 'approved' | 'changes'; codeSha: string }
+  /** `handIn` — сдача разработчика, которую проверяли. */
+  | { type: 'check'; criterionId: string; verdict: FlowVerdict; criteriaVersion: number; handIn: string }
+  | { type: 'review'; verdict: 'approved' | 'changes'; handIn: string }
   /** Ответ человека на остановку: `criterionId` или замечания ревью (`review`). */
   | { type: 'answer'; criterionId: string | 'review' }
   | { type: 'return' };
@@ -186,22 +187,22 @@ export interface FlowStuck {
   review: boolean;
 }
 
-/** Критерии и замечания ревью, не пройденные `FLOW_FAIL_LIMIT` раз подряд. Повторная проверка того же кода счёт не увеличивает. */
+/** Критерии и замечания ревью, не пройденные `FLOW_FAIL_LIMIT` раз подряд. Повторная проверка той же сдачи счёт не увеличивает, новая сдача без изменений — увеличивает. */
 export function flowStuck(criteria: readonly FlowRuleCriterion[], events: readonly FlowFailEvent[]): FlowStuck {
   const since = new Map(criteria.map((criterion) => [criterion.id, criterion.sinceVersion]));
-  /** SHA, на которых не прошло. */
+  /** Сдачи, на которых не прошло. */
   const fails = new Map<string, Set<string>>();
-  const failed = (key: string, sha: string): void => void fails.set(key, (fails.get(key) ?? new Set()).add(sha));
+  const failed = (key: string, handIn: string): void => void fails.set(key, (fails.get(key) ?? new Set()).add(handIn));
   for (const event of events) {
     if (event.type === 'return') fails.clear();
     else if (event.type === 'answer') fails.delete(event.criterionId);
     else if (event.type === 'review') {
       if (event.verdict === 'approved') fails.delete('review');
-      else failed('review', event.codeSha);
+      else failed('review', event.handIn);
     } else if (event.criteriaVersion >= (since.get(event.criterionId) ?? Infinity)) {
       // Вердикт по прежнему тексту критерия и по убранному критерию в счёт не идёт; `not-checked` счёт не меняет.
       if (event.verdict === 'pass') fails.delete(event.criterionId);
-      else if (event.verdict === 'fail') failed(event.criterionId, event.codeSha);
+      else if (event.verdict === 'fail') failed(event.criterionId, event.handIn);
     }
   }
   const over = (key: string): boolean => (fails.get(key)?.size ?? 0) >= FLOW_FAIL_LIMIT;
@@ -228,7 +229,7 @@ export interface FlowStepInput {
   headSha: string;
   /** Итоги этапов текущего круга по времени: после Return список начинается заново. */
   outcomes: readonly FlowOutcome[];
-  /** История неудач всей задачи. */
+  /** История неудач запуска. */
   history: readonly FlowFailEvent[];
   /** Сколько раз в этом круге человек разрешил ещё `FLOW_REWORK_LIMIT` возвратов. */
   reworkAllowances?: number;
