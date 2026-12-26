@@ -342,3 +342,43 @@ test('шапка Flow на узком окне с правой панелью: �
   }
   expect(errors).toEqual([]);
 });
+
+test('перенос при открытой панели: доска прокручивается только у самого края, карточка — в колонку под указателем', async () => {
+  await seed(6);
+  const { window, errors } = await open();
+  await app!.evaluate(({ BrowserWindow }) => { const main = BrowserWindow.getAllWindows()[0]!; main.webContents.setZoomFactor(1); main.setBounds({ x: 0, y: 0, width: 1440, height: 800 }); });
+  await card(window, 'b-001').getByRole('button', { name: 'Synthetic task 1', exact: true }).click();
+  const panel = window.locator('[data-task-panel]');
+  const scroller = window.locator('[data-flow-board]');
+  const scrolled = (): Promise<number> => scroller.evaluate(node => node.scrollLeft);
+  const board = (await scroller.boundingBox())!;
+  const [right, y] = [board.x + board.width, board.y + 200];
+  // Панель здесь лежит поверх колонок: на время переноса её нет.
+  expect((await panel.boundingBox())!.x).toBeLessThan(right - 40);
+  console.log('before', await scrolled(), JSON.stringify(board), JSON.stringify(await card(window, 'b-005').boundingBox()));
+  await drag(window, card(window, 'b-005'), right - 60, y, false);
+  await expect(panel).toBeHidden();
+  // В 60 px от края прокрутки нет. Несколько пикселей на старте переноса даёт сам dnd-kit (сдвиг разметки).
+  const held = await scrolled();
+  expect(held).toBeLessThan(20);
+  await window.waitForTimeout(600);
+  expect(await scrolled()).toBe(held);
+  // У самого края прокрутка идёт, но не рывком.
+  await window.mouse.move(right - 6, y, { steps: 3 });
+  await window.waitForTimeout(100);
+  const early = await scrolled();
+  expect(early).toBeLessThan(150);
+  await expect.poll(scrolled).toBeGreaterThan(early);
+  await expect.poll(() => scroller.evaluate(node => node.scrollWidth - node.clientWidth - node.scrollLeft)).toBeLessThanOrEqual(1);
+  // Отошли от края — доска стоит.
+  await window.mouse.move(right - 90, y, { steps: 3 });
+  const stopped = await scrolled();
+  await window.waitForTimeout(400);
+  expect(await scrolled()).toBe(stopped);
+  const done = (await column(window, 3).boundingBox())!;
+  expect(right - 90).toBeGreaterThan(done.x);
+  await window.mouse.up();
+  await expect.poll(() => columnOf('b-005')).toBe('done');
+  await expect(panel).toBeVisible();
+  expect(errors).toEqual([]);
+});

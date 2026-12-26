@@ -309,7 +309,8 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
           </div>
         )}
     </div>
-    {panel}
+    {/* Панель поверх колонок на время переноса прячется: иначе карточка падает в колонку, которой не видно. */}
+    <div className={dragged === null ? 'contents' : 'contents @max-[900px]:[&>[data-task-panel]]:invisible'}>{panel}</div>
     </div>
     <div aria-live="polite" className="sr-only" data-flow-announce="">{announced}</div>
     {drag !== undefined && <FlowDrag control={drag} tasks={tasks} orderOf={orderOf} onDragged={setDragged} />}
