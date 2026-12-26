@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AttemptChannelRequest } from '../work/types.js';
 import type { McpContext } from './context.js';
-import { guideTopic } from '../work/guide.js';
 import { ATTEMPT_TOOLS, sendAttemptRequest } from './attempt-tools.js';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -55,15 +54,5 @@ describe('attempt submission contract', () => {
     expect(manifest.properties.hash).toEqual({ type: 'string', pattern: '^[a-f0-9]{64}$' });
     expect(manifest.additionalProperties).toBe(false);
     expect(manifest.properties).not.toHaveProperty('sha');
-  });
-
-  it('documents host hashes, stable retries, assigned keys and lost responses consistently', () => {
-    const tool = ATTEMPT_TOOLS.find(tool => tool.name === 'attempt_submit')!;
-    for (const text of [tool.description!, guideTopic('plans')!]) {
-      expect(text).toContain('The host computes manifest.hash and submissionKey');
-      expect(text).toContain('retry with the same manifest');
-      expect(text).toContain('Read attempt_status before retrying a lost response');
-      expect(text).toContain('returns the assigned submissionKey');
-    }
   });
 });

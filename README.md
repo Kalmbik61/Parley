@@ -167,7 +167,7 @@ that the sign-in works. Qwen asks for approvals in the terminal; Chat shows "Wai
 terminal". Built-in roles run on it except the read-only ones (Planner and the other read-only roles are
 disabled in the new-session dialog).
 
-Not in this version: several Qwen accounts, keys held by Parley, usage limits, autonomous rooms, the
+Not in this version: several Qwen accounts, keys held by Parley, usage limits, the
 one-shot assistant, starting from the phone, and read-only roles. The custom provider preset that
 routes Alibaba keys through Claude Code is now called "Qwen models in Claude Code (Alibaba key)"; its id and
 your existing providers are unchanged.
