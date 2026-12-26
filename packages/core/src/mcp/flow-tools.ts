@@ -20,7 +20,7 @@ export const FLOW_TOOLS: Tool[] = [
       type: 'object',
       properties: {
         taskId: id, attemptId: id,
-        commandId: { ...id, description: 'A new id for every hand-in.' },
+        commandId: { ...id, description: 'The one your task gives for the hand-in.' },
         criteriaVersion: { type: 'integer', minimum: 1 },
         summary: text,
         artifacts: { ...strings, description: 'Paths of files inside your folder.' },
@@ -44,7 +44,7 @@ export const FLOW_TOOLS: Tool[] = [
     annotations,
     inputSchema: {
       type: 'object',
-      properties: { taskId: id, attemptId: id, commandId: { ...id, description: 'A new id for every question.' }, text, options: { ...strings, maxItems: 10 } },
+      properties: { taskId: id, attemptId: id, commandId: { ...id, description: 'The one your task gives for this question.' }, text, options: { ...strings, maxItems: 10 } },
       required: ['taskId', 'attemptId', 'commandId', 'text'],
       additionalProperties: false,
     },

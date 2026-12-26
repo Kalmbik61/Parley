@@ -404,7 +404,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     const round = readFlowAttempts(db(), run.taskId).filter((one) => one.runId === run.id && one.round === run.round && one.state === 'finished');
     const since = round.findLastIndex(({ stage }) => stage === 'develop');
     if (since < 0) return { remarks: [] };
-    const remarks = flowRemarks(db(), run.taskId, round.slice(since + 1).map(({ id }) => id));
+    const remarks = flowRemarks(db(), run.taskId, round.slice(since + 1).map(({ id }) => id), true);
     const hint = readFlowDecisions(db(), run.taskId).findLast(({ kind, runId, at }) => kind === 'hint' && runId === run.id && at >= (round[since]!.endedAt ?? ''))?.note;
     return { remarks, ...(hint ? { hint } : {}) };
   }

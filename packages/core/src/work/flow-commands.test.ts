@@ -16,7 +16,7 @@ import {
   type FlowContinue, type FlowLaunch, type FlowReturnSeen, type FlowSubmit,
 } from './flow-commands.js';
 import {
-  readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDecisions, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun,
+  flowRemarks, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDecisions, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun,
   type FlowProposalContent, type FlowRun, type FlowStage, type FlowVerdict,
 } from './flow-store.js';
 import { readAttention, snoozeAttention } from './task-attention.js';
@@ -589,6 +589,18 @@ describe('неудачи и условия', () => {
     await recordFlowAttempt(db, system(), id, 'cancel');
     expect(run(runId).state).toBe('working');
     expect(readFlowStep(db, runId)).toEqual({ kind: 'stage', stage: 'test' });
+  });
+
+  it('разработчику идёт только то, что ещё исправлять: без изменённых условий и без того, что повторная проверка засчитала', async () => {
+    const { taskId, runId } = await started();
+    await develop(runId, 'sha-1');
+    const first = await test(runId, 'fail', 'fail');
+    const [works, fast] = criteria(taskId);
+    await changeFlowCriteria(db, command(), change(taskId), [{ id: works!.id, text: 'Works offline' }, { id: fast!.id, text: fast!.text }]);
+    const names = (...args: [string[], boolean?]): string[] => flowRemarks(db, taskId, ...args).map((remark) => remark.split(':')[0]!);
+    expect([names([first]), names([first], true)]).toEqual([['Works offline', 'Is fast'], ['Is fast']]);
+    const second = await test(runId, 'fail', 'pass');
+    expect(names([first, second], true)).toEqual(['Works offline']);
   });
 
   it('правка условий в Review возвращает карточку в работу к проверкам; тот же список ничего не меняет', async () => {

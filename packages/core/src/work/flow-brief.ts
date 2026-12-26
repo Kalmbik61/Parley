@@ -117,10 +117,10 @@ export function buildFlowBrief(input: FlowBriefInput): string {
   const handIn = input.stage === 'review' && input.judgesCriteria
     ? `${HAND_IN.review}\nThere is no tester, so you also judge the criteria.\n${HAND_IN.test}`
     : HAND_IN[input.stage];
-  parts.push(section('How to hand in', `Call task_submit with ${ids}, criteriaVersion ${input.criteriaVersion}, a new commandId, \`summary\` and \`artifacts\` (file paths inside your folder, or []).
+  parts.push(section('How to hand in', `Call task_submit with ${ids}, commandId "${input.attemptId}", criteriaVersion ${input.criteriaVersion}, \`summary\` and \`artifacts\` (file paths inside your folder, or []).
 ${handIn}
 If task_submit returns errors, fix them and call it again. Your work counts only when task_submit accepts it.`));
-  parts.push(section('How to ask', `If you cannot go on without the person, call task_ask with ${ids}, a new commandId, \`text\` and, if you can, \`options\`. Then end your turn; the answer comes back to you.`));
+  parts.push(section('How to ask', `If you cannot go on without the person, call task_ask with ${ids}, commandId "${input.attemptId}-q1" ("-q2" for your second question, and so on), \`text\` and, if you can, \`options\`. Then end your turn; the answer comes back to you.`));
   parts.push('Write everything the person reads in the language of their request.');
   return `${parts.join('\n\n')}\n`;
 }

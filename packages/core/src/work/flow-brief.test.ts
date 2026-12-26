@@ -15,8 +15,8 @@ describe('задание этапа', () => {
   it.each(FLOW_ATTEMPT_STAGES)('%s: роль, задача, критерии с номерами, папка, сдача и вопрос', (stage) => {
     const brief = buildFlowBrief({ ...input, stage });
     for (const part of ['Be careful.', 'Keep report filters', 'Please keep the filters.', '1. [c1] Filters survive a restart',
-      '2. [c2] Dates survive too', '/copies/one', 'task_submit with taskId "t-1", attemptId "a-7", criteriaVersion 3',
-      'task_ask', 'language of their request']) expect(brief).toContain(part);
+      '2. [c2] Dates survive too', '/copies/one', 'task_submit with taskId "t-1", attemptId "a-7", commandId "a-7", criteriaVersion 3',
+      'task_ask with taskId "t-1", attemptId "a-7", commandId "a-7-q1"', 'language of their request']) expect(brief).toContain(part);
     expect(FLOW_ROLE_DRAFTS[stage]).not.toBe('');
   });
 
