@@ -159,7 +159,7 @@ describe('режим рецепта', () => {
         message: `mode: recipe builtin:review runs in ${mode} mode, where work starts without a plan the human accepts; ask the human to start it from the New session or room dialog.`,
       });
     }
-    for (const mode of ['checklist', 'verified', 'autonomous'] as const) {
+    for (const mode of ['checklist', 'verified'] as const) {
       expect(checkRecipeMode({ id: 'x', mode })).toBeNull();
     }
   });

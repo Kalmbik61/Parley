@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -520,6 +520,16 @@ describe('запуск рецепта с хоста (спека запуска �
     expect(result.sessionIds).toHaveLength(2);
     expect(calls[0]).not.toHaveProperty('model');
     expect(calls[1]?.model).toBe('sonnet');
+  });
+
+  it('рецепт с удалённым режимом autonomous — mode с причиной, ни одной сессии, файл прежний', async () => {
+    await writeRecipe('auto', projectRecipe('autonomous', TWO_AGENTS));
+    const refused = await refusedWith(starter().start(input({ recipeId: 'project:auto' })));
+    expect(refused.code).toBe('mode');
+    expect(refused.message).toContain('the Autonomous mode, which was removed');
+    expect(calls).toHaveLength(0);
+    expect(others(stored())).toHaveLength(0);
+    expect(await readFile(path.join(project, '.parley', 'recipes', 'auto.md'), 'utf8')).toBe(projectRecipe('autonomous', TWO_AGENTS));
   });
 
   it('несуществующий рецепт — recipe-missing; рецепт с отсутствующей ролью — recipe-not-ready', async () => {
