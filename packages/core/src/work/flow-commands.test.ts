@@ -1236,6 +1236,25 @@ describe('части одновременно (7.9в)', () => {
     expect(run(runId).state).toBe('working');
   });
 
+  it('часть ждёт разрешения или ответа — независимая начинается рядом; лимит новых не пускает', async () => {
+    const { taskId, runId } = await split(part('a'), part('b'), part('c'), part('d', 'a'));
+    const a = await open(runId, 'a');
+    await waitFlow(db, system(), { taskId, runId }, { reason: 'permission', attemptId: a });
+    expect([run(runId).state, next(runId)]).toEqual(['waiting', ['develop', 'b', true]]);
+    const b = await open(runId, 'b');
+    expect([run(runId).state, kinds(runId), next(runId)]).toEqual(['waiting', ['permission'], ['develop', 'c', true]]);
+    const limit = { reason: 'limit' as const, attemptId: b, resetAt: null };
+    await waitFlow(db, system(), { taskId, runId }, limit);
+    expect(next(runId)).toBeNull();
+    await waitFlow(db, system(), { taskId, runId }, limit, false);
+    const { questionId } = await askFlow(db, agent(b), { taskId, attemptId: b, text: 'Which one?' });
+    expect([kinds(runId), next(runId)]).toEqual([['permission', 'question'], ['develop', 'c', true]]);
+    await answerFlow(db, command(), taskId, questionId, 'This one');
+    await build(await open(runId, 'c'), 'sha-c');
+    // Осталась только зависимая: она ждёт свою.
+    expect(next(runId)).toBeNull();
+  });
+
   it('несошедшаяся часть ждёт идущих и делается одна; это не неудача, а проверки — после последней', async () => {
     const { runId } = await split(part('a'), part('b'), part('c'));
     const [a, b] = [await open(runId, 'a'), await open(runId, 'b')];
