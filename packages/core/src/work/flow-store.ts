@@ -105,6 +105,8 @@ export interface FlowAttemptInput {
   wishes?: string;
   /** Карточку создали этим запросом: Start даст ей название из предложения. */
   created?: boolean;
+  /** Разбор просили без проверки перед стартом (§7.8): готовое предложение хост запускает сам. */
+  autoStart?: boolean;
 }
 
 export type FlowEvidence = { text: string } | { artifact: string };
@@ -292,7 +294,7 @@ const reviewOutput = object<FlowReviewOutput>({ verdict: oneOf(['approved', 'cha
 const artifacts = list(object<FlowResult['artifacts'][number]>({ path: text, sha256: text, file: text }));
 const attemptInput = object<FlowAttemptInput>({
   proposalVersion: optional(integer), resultId: optional(text), remarks: optional(list(string)), hint: optional(string),
-  criteria: optional(list(string)), wishes: optional(string), created: optional(boolean),
+  criteria: optional(list(string)), wishes: optional(string), created: optional(boolean), autoStart: optional(boolean),
 });
 const textEvidence = object<{ text: string }>({ text });
 const artifactEvidence = object<{ artifact: string }>({ artifact: text });

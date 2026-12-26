@@ -27,7 +27,7 @@ import { FlowTable } from './FlowTable.js';
 import { columnTitle } from './move-text.js';
 import { DisplayMenu } from './DisplayMenu.js';
 import { FilterMenu, type WhoOption } from './FilterMenu.js';
-import { DEFAULT_DISPLAY, NO_FILTERS, PRIORITIES, filterTasks, hasFilters, laneOf, sortColumn, type FlowFilters, type FlowLane, type FlowRows, type FlowSort, type TaskWho } from './filters.js';
+import { DEFAULT_DISPLAY, NO_FILTERS, PRIORITIES, filterTasks, hasFilters, laneOf, sortColumn, type FlowFilters, type FlowLane, type FlowRows, type FlowSort, type TaskWho, TEAM_KINDS, teamKind } from './filters.js';
 import { TaskCard, type TaskCardActions } from './TaskCard.js';
 import { FLOW_COLUMNS, tasksByColumn, type FlowTask } from './task-model.js';
 import type { FlowStatus } from './task-store.js';
@@ -103,6 +103,7 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
     [live, filters, labels, whoOf]);
   const filtered = useMemo(() => (metric === undefined ? matching : matching.filter(task => metric.ids.has(task.id))), [matching, metric]);
   const totals = useMemo(() => tasksByColumn(live), [live]);
+  const teamCount = useMemo(() => live.filter(task => teamKind(task) !== null).length, [live]);
   const [viewId, setViewId] = useState<string | null>(null);
   const columns = useMemo(() => {
     const full = tasksByColumn(filtered);
@@ -258,6 +259,18 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
               onClick={() => setFilters(current => ({ ...current, cycleId: current.cycleId === currentCycle.id ? null : currentCycle.id }))}>
               {S.flow.view.currentCycle}
             </Button>
+          )}
+          <Button type="button" size="sm" variant={filters.team !== undefined ? 'default' : 'secondary'} data-with-team="" aria-pressed={filters.team !== undefined}
+            onClick={() => setFilters(current => ({ ...current, team: current.team === undefined ? 'all' : undefined }))}>
+            {S.flow.view.withTeam}{teamCount > 0 && <span className="opacity-70" data-team-count="">{teamCount}</span>}
+          </Button>
+          {filters.team !== undefined && (
+            <div role="group" aria-label={S.flow.view.teamKind} className="flex gap-1">
+              {TEAM_KINDS.map(kind => (
+                <Button key={kind} type="button" size="sm" variant={filters.team === kind ? 'secondary' : 'ghost'} data-team-kind={kind} aria-pressed={filters.team === kind}
+                  onClick={() => setFilters(current => ({ ...current, team: kind }))}>{S.flow.view.teamKinds[kind]}</Button>
+              ))}
+            </div>
           )}
           <DisplayMenu display={display} onChange={next => { setDisplay(next); if (next.sort !== display.sort) onSortChange?.(next.sort); }} />
           {views !== undefined && (

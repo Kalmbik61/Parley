@@ -1034,6 +1034,8 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   { version: 42, up: (db) => db.exec(SCHEMA_TASK_USAGE) },
   // 43: с какого момента запуск команды ждёт человека (этап 8, задача 8.1в): новая остановка не прячется за старой отсрочкой.
   { version: 43, up: (db) => addColumns(db, [['task_runs', 'waiting_since', 'TEXT']]) },
+  // 47: настройки Flow проекта (план 2026-12-24, §7.8; задача 7.6б) — JSON; NULL — всё по умолчанию.
+  { version: 47, up: (db) => addColumns(db, [['task_projects', 'flow_settings', 'TEXT']]) },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

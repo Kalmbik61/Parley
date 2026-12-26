@@ -7,7 +7,7 @@ import {
   markChangedRead, moveGoalDocument, moveTaskDocument, moveTaskItem, noExtras, previewCycleFinish, projectZone, readAttention, readChanged, readCycleReport, readCycles, readGoals,
   relinkGoalDocument, removeCycle, removeGoal, removeGoalDocument, snoozeAttention, startCycle, updateCycle, updateGoal,
   openTaskProject, readLabels, readSubmittedAt, readTask, readRecentAcceptance, readTaskWeeks, measureTaskUsage, type TaskUsage, readTaskDetails, readTaskEvents, readTaskExtras, readTaskList, readTaskMoveStates, readTaskProject,
-  readTaskViews, readTransaction, removeLabel, removeTask, removeTaskDocument, removeTaskItem, removeTaskLink, removeTaskView, setColumnLimit, setStallHours, setTaskLabels,
+  readTaskViews, readTransaction, removeLabel, removeTask, removeTaskDocument, removeTaskItem, removeTaskLink, removeTaskView, setColumnLimit, setTaskSettings, setTaskLabels,
   taskFilesRoot, transferTask, updateLabel, updateTask, updateTaskItem, updateTaskView, updateTasks, withAttachments, workDb,
 } from '@parley/core';
 import type { AttentionResult, DispatchReason, GoalResult, NewTaskParts, TaskBulkResult, TaskCommand, TaskDocumentKind, TaskMoveSummary, TaskResult } from '@parley/core';
@@ -287,7 +287,7 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
     'tasks.view.remove': async ({ projectId, commandId, viewId, version }) => removeTaskView(workDb(), command({ projectId, commandId }), { viewId, version }),
     'tasks.column.limit': async ({ projectId, commandId, column, limit, previous }) =>
       setColumnLimit(workDb(), command({ projectId, commandId }), column, { limit, previous }),
-    'tasks.settings': async ({ projectId, commandId, stallHours, previous }) => setStallHours(workDb(), command({ projectId, commandId }), { stallHours, previous }),
+    'tasks.settings': async ({ projectId, commandId, ...settings }) => setTaskSettings(workDb(), command({ projectId, commandId }), settings),
     'tasks.needs': async ({ projectId }, request) => needs(readTransaction(workDb(), () => {
       storedProject(projectId);
       return readAttention(workDb(), projectId);

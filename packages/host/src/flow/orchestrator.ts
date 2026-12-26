@@ -4,7 +4,7 @@
  * работе, тесты и ревью на месте, условия человека целы. Имён вендоров здесь нет, они приходят из реестра.
  */
 import {
-  FLOW_STAGES, loadProviders, parseFlowSubmission, type FlowBriefAgent, type FlowProposalContent, type ParleyAgent, type ParsedAgent,
+  DEFAULT_FLOW_SETTINGS, FLOW_STAGES, loadProviders, parseFlowSubmission, type FlowBriefAgent, type FlowProposalContent, type ParleyAgent, type ParsedAgent, type TaskFlowSettings,
 } from '@parley/core';
 import { hostText, type HostText } from '../host-text.js';
 import type { FlowAgentChoice, FlowAgentProblem } from './ready.js';
@@ -38,7 +38,7 @@ export function createFlowOrchestrator(deps: FlowOrchestratorDeps) {
     return parsed?.status === 'valid' ? settle(projectPath, parsed.agent, deps.ready) : { problem: hostText('flowAgentMissing', { agent: stem }) };
   }
   /** Вся библиотека с готовностью. Вендора с одной моделью спрашиваем один раз: проверка запускает его CLI. */
-  async function library(projectPath: string): Promise<{ agent: ParleyAgent; problem: HostText | string | null }[]> {
+  async function library(projectPath: string, vendors: readonly string[] | null = null): Promise<{ agent: ParleyAgent; problem: HostText | string | null }[]> {
     const asked = new Map<string, Promise<FlowAgentProblem | null>>();
     const ready: FlowOrchestratorDeps['ready'] = (at, choice) => {
       const key = JSON.stringify([choice.provider, choice.model]);
@@ -48,6 +48,8 @@ export function createFlowOrchestrator(deps: FlowOrchestratorDeps) {
     };
     const { agents } = await deps.listAgents();
     return Promise.all(agents.map(async (agent) => {
+      // Вендора, которого человек исключил в настройках Flow, не предлагаем и не проверяем.
+      if (agent.provider !== undefined && vendors !== null && !vendors.includes(agent.provider)) return { agent, problem: hostText('flowVendorOff', { agent: agent.name }) };
       const found = await settle(projectPath, agent, ready);
       return { agent, problem: 'problem' in found ? found.problem : null };
     }));
@@ -56,8 +58,8 @@ export function createFlowOrchestrator(deps: FlowOrchestratorDeps) {
   return {
     choose,
     /** Чем запустить разбор и из кого Оркестратору выбирать; `stem` — разбор поручили этому агенту. */
-    async lead(projectPath: string, stem: string | null): Promise<Problem | { agent: FlowAgent; roster: FlowBriefAgent[] }> {
-      const all = await library(projectPath);
+    async lead(projectPath: string, stem: string | null, settings: Pick<TaskFlowSettings, 'provider' | 'model' | 'vendors'> = DEFAULT_FLOW_SETTINGS): Promise<Problem | { agent: FlowAgent; roster: FlowBriefAgent[] }> {
+      const all = await library(projectPath, settings.vendors);
       const registry = await loadProviders();
       const roster = all.map(({ agent: { stem: id, name, description, provider = '' }, problem }): FlowBriefAgent => ({
         id, name, description, vendor: Object.hasOwn(registry, provider) ? registry[provider]!.label : provider, unavailable: problem && english(problem),
@@ -68,14 +70,21 @@ export function createFlowOrchestrator(deps: FlowOrchestratorDeps) {
       }
       const free = all.find(({ problem }) => problem === null);
       if (free === undefined) return { problem: all.find(({ agent }) => agent.provider !== undefined)?.problem ?? hostText('flowNoAgents') };
+      const own = settings.provider === null ? null : { provider: settings.provider, ...(settings.model === null ? {} : { model: settings.model }) };
+      if (own !== null) {
+        const problem = await deps.ready(projectPath, { provider: own.provider, model: own.model ?? null, permissionMode: 'ask' });
+        if (problem !== null) return { problem: problem.text };
+      }
       // Роль у Оркестратора своя: чужая инструкция («ты пишешь код») ему мешала бы.
-      return { agent: { ...free.agent as FlowAgent, stem: FLOW_ORCHESTRATOR, hash: null, instructions: '' }, roster };
+      // Модель агента к чужому вендору не относится.
+      const { model, ...base } = free.agent as FlowAgent;
+      return { agent: { ...base, ...(own ?? (model === undefined ? {} : { model })), stem: FLOW_ORCHESTRATOR, hash: null, instructions: '' }, roster };
     },
     /**
      * Почему предложение принять нельзя — словами для его автора, он и исправит. Неверную форму называет сама сдача.
      * `kept` — условия, которые дал человек.
      */
-    async problems(projectPath: string, output: unknown, kept: readonly string[]): Promise<string[]> {
+    async problems(projectPath: string, output: unknown, kept: readonly string[], vendors: readonly string[] | null = null): Promise<string[]> {
       if (!parseFlowSubmission({ stage: 'parse', output, criteria: [] }).ok) return [];
       const { criteria, stages } = output as FlowProposalContent;
       const errors = kept.filter((text) => !criteria.some((one) => one.author === 'human' && one.text.trim() === text.trim()))
@@ -83,7 +92,7 @@ export function createFlowOrchestrator(deps: FlowOrchestratorDeps) {
       for (const stage of FLOW_STAGES) {
         if (!stages.some((one) => one.stage === stage)) errors.push(`output.stages must include "${stage}". Only the person can remove a stage, and they do it before the start.`);
       }
-      const all = new Map((await library(projectPath)).map(({ agent, problem }) => [agent.stem, problem]));
+      const all = new Map((await library(projectPath, vendors)).map(({ agent, problem }) => [agent.stem, problem]));
       stages.forEach(({ agent, spares, namedByHuman }, i) => {
         [agent, ...spares].forEach((id, j) => {
           const at = `output.stages[${i}].${j === 0 ? 'agent' : `spares[${j - 1}]`}`;

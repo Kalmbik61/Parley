@@ -25,6 +25,26 @@ describe('filterTasks', () => {
   });
 });
 
+describe('вид «With a team»', () => {
+  it('задачи, что у команды или сделаны ею, по родам работы', () => {
+    const flow = (state: 'working' | 'released') => ({ runId: 'r', state, round: 1, stage: null, waitReason: null, queue: null, branchSha: null });
+    const base = makeTask(1).execution;
+    const rows = [
+      makeTask(1, { column: 'in-progress', execution: { ...base, flow: flow('working') } }),
+      makeTask(2, { column: 'done', execution: { ...base, flow: flow('released') } }),
+      makeTask(3, { column: 'backlog', execution: { ...base, proposal: { state: 'ready', version: 1 } } }),
+      makeTask(4, { column: 'backlog', execution: { ...base, flow: flow('released') } }),
+      makeTask(5, { column: 'backlog', execution: { ...base, proposal: { state: 'parsing', version: 1 }, ...{ route: 'analysis' } } }),
+      makeTask(6),
+    ];
+    const of = (team: FlowFilters['team']): string[] => filterTasks(rows, { ...NO_FILTERS, team }, () => ({})).map(task => task.number);
+    expect(of('all')).toEqual(['b-001', 'b-002', 'b-003', 'b-005']);
+    expect(of('change')).toEqual(['b-001', 'b-002', 'b-003']);
+    expect(of('analysis')).toEqual(['b-005']);
+    expect(of(undefined)).toHaveLength(6);
+  });
+});
+
 describe('sortColumn', () => {
   const order = (sort: 'manual' | 'priority' | 'due'): string[] => sortColumn(tasks, sort).map(task => task.number);
 
