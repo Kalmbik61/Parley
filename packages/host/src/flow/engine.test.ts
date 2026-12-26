@@ -422,7 +422,15 @@ describe('обрыв хоста', () => {
     await writeFile(path.join(attempt.copyPath!, 'late.txt'), 'late');
     const second = await engine.removeCopy(project, attempt.id, first.removed ? null : first.seen);
     expect(second).toMatchObject({ removed: false, files: ['late.txt', 'only-here.txt'] });
-    expect(await engine.removeCopy(project, attempt.id, second.removed ? null : second.seen)).toEqual({ removed: true });
+    // Те же имена, но другое содержимое: согласие тоже новое.
+    await writeFile(path.join(attempt.copyPath!, 'late.txt'), 'edited');
+    const third = await engine.removeCopy(project, attempt.id, second.removed ? null : second.seen);
+    expect(third).toMatchObject({ removed: false, files: ['late.txt', 'only-here.txt'], total: 2 });
+    const seen = third.removed ? null : third.seen;
+    blind.on = true;
+    await expect(engine.removeCopy(project, attempt.id, seen)).rejects.toThrow(/could not check which programs work in/);
+    blind.on = false;
+    expect(await Promise.all([engine.removeCopy(project, attempt.id, seen), engine.removeCopy(project, attempt.id, seen)])).toEqual([{ removed: true }, { removed: true }]);
     expect([existsSync(attempt.copyPath!), readFlowKeptCopies(db(), attempt.projectId, attempt.taskId).size]).toEqual([false, 0]);
   });
 

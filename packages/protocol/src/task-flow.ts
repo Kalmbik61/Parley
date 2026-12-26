@@ -118,8 +118,8 @@ export interface TaskFlowView {
 }
 /** `uncommitted` — сколько незакоммиченных файлов не попадёт в копию. `stage: null` — дело в проекте, а не в этапе. */
 export interface TaskFlowCheck { uncommitted: number; problems: { stage: FlowStage | null; text: string }[] }
-/** `removed: false` — копия на месте: вот что в ней не вошло в результат сейчас. */
-export type TaskFlowCopyRemoval = { removed: true } | { removed: false; path: string; files: string[]; bytes: number | null; seen: string };
+/** `removed: false` — копия на месте: вот что в ней не вошло в результат сейчас. `files` — не больше 200 имён из `total`, `seen` — по всем. */
+export type TaskFlowCopyRemoval = { removed: true } | { removed: false; path: string; files: string[]; total: number; bytes: number | null; seen: string };
 export interface TaskFlowMethodResults extends Record<Exclude<TaskFlowMethodName, 'tasks.flow.check' | 'tasks.flow.copy' | 'tasks.flow.removeCopy'>, TaskFlowView> {
   'tasks.flow.check': TaskFlowCheck;
   'tasks.flow.copy': { path: string };

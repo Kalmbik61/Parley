@@ -321,18 +321,18 @@ describe('остановки', () => {
     const develop = await stage(runId, 'develop');
     await submit(develop, {}, DONE);
     const at = { projectId, taskId, attemptId: develop };
-    expect((await open.send('tasks.flow.removeCopy', at)).error).toMatchObject(code('task-conflict'));
     const folder = path.join(root, 'copy');
     workDb().prepare('UPDATE task_attempts SET copy_path = ? WHERE id = ?').run(folder, develop);
     await keepFlowCopy(workDb(), system(), develop, 'copy kept: excluded .env', { why: 'excluded', files: ['.env'], total: 1, bytes: 4096 });
     expect((await open.call('tasks.flow.get', { projectId, taskId })).copies).toEqual([]);
     await mkdir(folder);
+    expect((await open.send('tasks.flow.removeCopy', { ...at, attemptId: 'other' })).error).toMatchObject(code('task-conflict'));
     expect((await open.call('tasks.flow.get', { projectId, taskId })).copies)
       .toEqual([{ attemptId: develop, stage: 'develop', round: 1, why: 'excluded', files: ['.env'], total: 1, path: folder, bytes: 4096 }]);
     const { task } = await createTask(workDb(), system('human'), { title: 'other' });
     expect((await open.send('tasks.flow.removeCopy', { ...at, taskId: task.id })).error).toMatchObject(code('task-conflict'));
     expect(engine.removeCopy).not.toHaveBeenCalled();
-    engine.removeCopy.mockResolvedValueOnce({ removed: false, path: folder, files: ['.env'], bytes: 4096, seen: 's1' });
+    engine.removeCopy.mockResolvedValueOnce({ removed: false, path: folder, files: ['.env'], total: 1, bytes: 4096, seen: 's1' });
     expect(await open.call('tasks.flow.removeCopy', at)).toMatchObject({ removed: false, seen: 's1' });
     engine.removeCopy.mockResolvedValueOnce({ removed: true });
     expect(await open.call('tasks.flow.removeCopy', { ...at, seen: 's1' })).toEqual({ removed: true });
