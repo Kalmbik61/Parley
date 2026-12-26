@@ -12,7 +12,7 @@ import { autonomousPlan } from '../../test/autonomous-map.js';
 import { addSession } from './map.js';
 import { addRoom } from './rooms.js';
 import { createWork, updateMap } from './store.js';
-import { endTaskSegments, startTaskSegments } from './task-events.js';
+import { endTaskSegments, recordFileTaskEvent, startTaskSegments } from './task-events.js';
 import { HUMAN } from './types.js';
 
 let root = '';
@@ -119,6 +119,19 @@ describe('отрезки попыток', () => {
     const before = segments().length;
     await run(12);
     expect(segments().slice(before).map(row => row.data.process?.pid)).toEqual([12]);
+  });
+
+  it('карточку передали: прежняя сессия после сна отрезка не получает, а вернувшаяся карточка — снова её', async () => {
+    const give = (session: string): void => recordFileTaskEvent(project, 'b-001', { kind: 'assigned', actor: 'human', toColumn: 'in-progress', data: { taken: `${ref.workId}/${session}` } });
+    await boardTake(project, 'b-001', who);
+    await run(10);
+    give('s-99');
+    await endTaskSegments(ref);
+    await run(11);
+    expect(short()).toEqual([['attempt-started', 10, null], ['attempt-ended', null, null]]);
+    give(ref.sessionId);
+    await run(12);
+    expect(short().at(-1)).toEqual(['attempt-started', 12, null]);
   });
 
   it('проверка по правилу колонки получает отрезок по записи диспетчера', async () => {

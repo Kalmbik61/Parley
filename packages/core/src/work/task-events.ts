@@ -208,7 +208,7 @@ interface FoldedTask {
   removed: boolean;
   /** `taken` последнего назначения. */
   holder: string | undefined;
-  /** Сессии, у которых уже был отрезок по этой задаче: после пробуждения он открывается снова. */
+  /** Сессии, у которых уже был отрезок по этой задаче: после пробуждения он открывается снова. Передавшая карточку сюда не входит. */
   touched: Set<string>;
   open: Map<string, SegmentData>;
 }
@@ -234,12 +234,16 @@ function readTask(db: DatabaseSync, projectId: string, taskId: string, number: s
     }
     if (row['kind'] === 'attempt-ended') {
       task.open.delete(String(row['attempt_id']));
-      // Конец вместе с уходом карточки из работы не оставляет права открыть отрезок заново.
-      if (task.column !== 'backlog' && task.column !== 'done') task.touched.add(sessionKey(data as SegmentData));
+      // Права открыть отрезок заново конец не даёт: карточка могла уйти из работы или к другой сессии раньше него.
+      if (data['gap'] === 'start-unknown') task.touched.add(sessionKey(data as SegmentData));
       continue;
     }
     if (row['to_column'] !== null) task.column = row['to_column'] as BacklogState;
-    if (row['kind'] === 'assigned') task.holder = String(data['taken']);
+    if (row['kind'] === 'assigned') {
+      const taken = String(data['taken']);
+      if (taken !== task.holder) for (const key of task.touched) if (key.endsWith(`\0${task.holder}`)) task.touched.delete(key);
+      task.holder = taken;
+    }
     if (row['kind'] === 'removed') task.removed = true;
     if (row['kind'] === 'removed' || task.column === 'backlog' || task.column === 'done') {
       task.holder = undefined;
@@ -321,14 +325,13 @@ export async function startTaskSegments(ref: SegmentRef): Promise<void> {
     let index = 0;
     for (const [taskId, task] of tasks) {
       const card = bound.find(row => row.number === task.number);
-      if (task.removed || !(task.holder === key.session || task.touched.has(me) || (card && task.column !== 'done'))) continue;
       let running = false;
       for (const [attemptId, segment] of task.open) {
         if (sessionKey(segment) !== me) continue;
         if (segment.process?.pid === worker.process?.pid && segment.process?.startedAt === worker.process?.startedAt) { running = true; continue; }
         appendTaskEvent(db, { projectId, commandId, commandIndex: index++, actor: 'system', kind: 'attempt-ended', taskId, attemptId, data: { ...key, gap: 'end-unknown' } });
       }
-      if (running) continue;
+      if (running || task.removed || !(task.holder === key.session || task.touched.has(me) || (card && task.column !== 'done'))) continue;
       appendTaskEvent(db, { projectId, commandId, commandIndex: index++, actor: 'system', kind: 'attempt-started', taskId,
         attemptId: randomUUID(), data: { ...key, ...worker, ...(card?.shared ? { gap: 'card-shared' } : {}), ...(card?.reading ? { reading: true } : {}) } });
     }

@@ -20,6 +20,8 @@ const DAY_MS = 86_400_000;
 const USAGE_DAYS = 7;
 /** Ответ модели, начатый до полуночи, лог дописывает и после неё: за это время до границы ищем уже учтённые id. */
 const ANSWER_MS = 3_600_000;
+/** Лог дописывают с опозданием: посчитанный раньше этого срока после полуночи день ещё не закрыт. */
+const SETTLE_MS = 5 * 60_000;
 
 interface Span {
   session: string;
@@ -67,6 +69,8 @@ function readSpans(db: DatabaseSync, projectId: string): { spans: Span[]; paths:
     if (data.session !== undefined && data.workPath !== undefined) paths.set(data.session, data.workPath);
 
     if (row['kind'] === 'attempt-started') {
+      // Взяла на ходу, а выход прежнего процесса не записан: с назначения до этого старта работала она же.
+      if (unseen() && task.holder!.session === data.session) spans.push(taken(at));
       open.set(String(row['attempt_id']), {
         session: data.session!, taskId, attemptId: String(row['attempt_id']), agentKey: data.agent ? agentKeyOf(data.agent) : null, process: data.process ?? null, from: at, to: null, partial: false,
       });
@@ -121,7 +125,8 @@ function closed(span: Span, session: WorkSession | null, resolver: UsageResolver
   if (span.to !== null) return [span];
   const { process } = span;
   if (session?.lifecycle === 'active' && (process === null || (process.pid === session.pid && process.startedAt === session.startedAtProcess))) return [{ ...span, to: now }];
-  const last = Date.parse((session && resolver.bounds(session)?.endedAt) ?? '');
+  // Разговор могли сменить перед самым концом: в новом логе ещё пусто.
+  const last = Math.max(0, ...(session === null ? [] : sessionConversations(session)).flatMap(({ log }) => Date.parse(resolver.bounds(log)?.endedAt ?? '') || []));
   if (last > span.from) return [{ ...span, to: last + 1, partial: true }];
   // Спящей сессии дали карточку, и она к ней ещё не приступала.
   return span.attemptId === null ? [] : [{ ...span, to: span.from, partial: true }];
@@ -145,8 +150,11 @@ const cut = (intervals: readonly Interval[], from: number, to: number): Interval
 const atLeast = (usage: UsageSummary): UsageSummary =>
   ({ ...usage, totalInput: usage.input! + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0), completeness: 'partial' });
 
-/** Расход сессии внутри `work`: каждый разговор — по своему логу, копии прежних ответов второй раз не входят. */
-async function measure(session: WorkSession, resolver: UsageResolver, work: readonly Interval[], day: number): Promise<{ known: UsageSummary[]; missing: boolean }> {
+/**
+ * Расход сессии внутри `work`: каждый разговор — по своему логу, копии прежних ответов второй раз не входят. `others` —
+ * время той же сессии у других агентов: ответ, дописанный по обе стороны смены, принадлежит тому, у кого начался.
+ */
+async function measure(session: WorkSession, resolver: UsageResolver, work: readonly Interval[], others: readonly Interval[], day: number): Promise<{ known: UsageSummary[]; missing: boolean }> {
   const known: UsageSummary[] = [];
   let missing = 0;
   const earlier: { log: WorkSession; key: string; to: number }[] = [];
@@ -157,6 +165,13 @@ async function measure(session: WorkSession, resolver: UsageResolver, work: read
       const ids = async (one: WorkSession, window: UsageWindow): Promise<Iterable<string>> => (await resolver.ids?.(one, [window])) ?? [];
       const counted = new Set(await ids(log, { from: new Date(day - ANSWER_MS).toISOString(), to: new Date(day).toISOString() }));
       for (const before of earlier) if (before.key !== key) for (const id of await ids(before.log, { from: EPOCH, to: new Date(before.to).toISOString() })) counted.add(id);
+      if (others.length > 0) {
+        const own = new Set<string>();
+        const shared = [...work.map((one) => ({ ...one, mine: true })), ...others.map((one) => ({ ...one, mine: false }))].sort((a, b) => a.from - b.from);
+        for (const one of shared) {
+          for (const id of await ids(log, { from: new Date(one.from).toISOString(), to: new Date(one.to).toISOString() })) if (!own.has(id)) (one.mine ? own : counted).add(id);
+        }
+      }
       // Обе границы окна включены, а отрезок правую не берёт.
       const windows = pieces.map((one) => ({ from: new Date(one.from).toISOString(), to: new Date(one.to - 1).toISOString() }));
       const usage = await resolver.slice(log, windows, counted);
@@ -178,10 +193,11 @@ const only = (values: readonly (string | null)[]): string | null => (new Set(val
 async function measureDay(spans: readonly (Span & { agentKey: string })[], session: WorkSession | null, workPath: string, day: { name: string } & Interval, resolver: UsageResolver): Promise<UsageRow[]> {
   const rows: UsageRow[] = [];
   const today = spans.filter((span) => span.from < day.to && (span.to! > day.from || (span.to === span.from && span.from >= day.from)));
+  const workOf = (some: typeof today): Interval[] => cut(union(some.map((span) => ({ from: span.from, to: span.to! }))), day.from, day.to);
   for (const agentKey of new Set(today.map((span) => span.agentKey))) {
     const mine = today.filter((span) => span.agentKey === agentKey);
-    const work = cut(union(mine.map((span) => ({ from: span.from, to: span.to! }))), day.from, day.to);
-    const { known, missing } = session === null || work.length === 0 ? { known: [], missing: true } : await measure(session, resolver, work, day.from);
+    const work = workOf(mine);
+    const { known, missing } = session === null || work.length === 0 ? { known: [], missing: true } : await measure(session, resolver, work, workOf(today.filter((span) => span.agentKey !== agentKey)), day.from);
     const total = (field: 'totalInput' | 'output'): number | null => (known.length === 0 ? null : known.reduce((sum, usage) => sum + usage[field]!, 0));
     rows.push({
       work_path: workPath, session: mine[0]!.session, agent_key: agentKey, day: day.name,
@@ -197,13 +213,16 @@ async function measureDay(spans: readonly (Span & { agentKey: string })[], sessi
   return rows;
 }
 
-/** Две записи об одном времени у разных агентов: правее та, что началась позже. */
+/** Две записи об одном времени у разных агентов: правее та, что началась позже, а до и после неё считается прежняя. */
 function apart(spans: (Span & { agentKey: string })[]): (Span & { agentKey: string })[] {
   const sorted = [...spans].sort((a, b) => a.from - b.from);
   return sorted.flatMap((span, index) => {
-    const next = sorted.slice(index + 1).find((later) => later.agentKey !== span.agentKey && later.to! > later.from);
-    if (!next || next.from >= span.to!) return [span];
-    return next.from > span.from ? [{ ...span, to: next.from }] : [];
+    if (span.to === span.from) return [span];
+    let left: Interval[] = [{ from: span.from, to: span.to! }];
+    for (const later of sorted.slice(index + 1)) {
+      if (later.agentKey !== span.agentKey) left = left.flatMap((one) => [...cut([one], one.from, later.from), ...cut([one], later.to!, one.to)]);
+    }
+    return left.map((one) => ({ ...span, ...one }));
   });
 }
 
@@ -258,7 +277,7 @@ export async function measureTaskUsage(db: DatabaseSync, projectId: string, reso
       .map((span) => ({ ...span, agentKey: span.agentKey ?? agentKeyAt(session, span.from) })));
     for (const day of days) {
       const stored = sql(db, 'SELECT * FROM task_usage WHERE project_id = ? AND work_path = ? AND session = ? AND day = ?').all(projectId, workPath, id, day.name);
-      if (stored.length > 0 && stored.every((row) => row['completeness'] === 'complete' && row['stale'] === 0 && Date.parse(String(row['updated_at'])) >= day.to)) continue;
+      if (stored.length > 0 && stored.every((row) => row['completeness'] === 'complete' && row['stale'] === 0 && Date.parse(String(row['updated_at'])) >= day.to + SETTLE_MS)) continue;
       // Сессию удалили: читать нечего, а сосчитанное раньше остаётся.
       if (session === null && stored.length > 0) {
         sql(db, `UPDATE task_usage SET completeness = CASE WHEN input IS NULL THEN 'unknown' ELSE 'partial' END, stale = 1 WHERE project_id = ? AND work_path = ? AND session = ? AND day = ?`)
@@ -280,6 +299,11 @@ export async function measureTaskUsage(db: DatabaseSync, projectId: string, reso
           }
           sql(db, `INSERT OR REPLACE INTO task_usage (project_id, ${COLUMNS.join(', ')}, updated_at) VALUES (?, ${COLUMNS.map(() => '?').join(', ')}, ?)`)
             .run(projectId, ...COLUMNS.map((column) => row[column]), at);
+        }
+        // Чья была работа, карта сессий уточнила позже: день прочитан целиком, и строка прежнего агента считала бы то же второй раз.
+        if (rows.every((row) => row.completeness === 'complete')) {
+          sql(db, `DELETE FROM task_usage WHERE project_id = ? AND work_path = ? AND session = ? AND day = ? AND updated_at < ?
+            AND agent_key NOT IN (SELECT value FROM json_each(?))`).run(projectId, workPath, id, day.name, at, JSON.stringify(rows.map((row) => row.agent_key)));
         }
         db.exec('COMMIT');
       } catch (error) {
