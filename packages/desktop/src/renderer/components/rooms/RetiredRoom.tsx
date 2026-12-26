@@ -1,5 +1,5 @@
 /** Комната снятого режима Autonomous: карточка незакрытого плана в ленте и замена поля ввода. */
-import { useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import type { RoomPlan, WindowWorkEntry } from '@parley/core';
 import type { ParleyBridge } from '../../../shared/bridge.js';
 import { workKey } from '../../../shared/work-keys.js';
@@ -10,10 +10,29 @@ import { openBoard } from '../../parley-agents/open-board.js';
 import { Button } from '../../ui/button.js';
 import { usePlanRequest } from './PlanPanel.js';
 
-export function RetiredPlanCard({ plan, entry, bridge }: { plan: RoomPlan; entry: WindowWorkEntry; bridge: ParleyBridge }): JSX.Element {
+/** Форма новой задачи есть только у проекта с задачами в Parley; `null` — ещё не известно. Хост без переноса — как прежде. */
+function useTasksInParley(bridge: ParleyBridge, projectPath: string): boolean | null {
+  const supported = useHostSupports('tasks.transition.get');
+  const [mode, setMode] = useState<{ path: string; stored: boolean }>();
+  useEffect(() => {
+    if (!supported) return;
+    let stale = false;
+    void bridge.call('tasks.transition.get', { projectPath })
+      .then((state) => { if (!stale) setMode({ path: projectPath, stored: state.mode === 'db' }); })
+      .catch(() => {});
+    return () => { stale = true; };
+  }, [bridge, projectPath, supported]);
+  if (!supported) return true;
+  return mode?.path === projectPath ? mode.stored : null;
+}
+
+export function RetiredPlanCard({ plan, entry, bridge, onLayout }: { plan: RoomPlan; entry: WindowWorkEntry; bridge: ParleyBridge; onLayout?: () => void }): JSX.Element {
   const action = usePlanRequest([entry.projectPath, entry.map.work.id, plan.roomId, plan.id, plan.rev].join('\0'), bridge, entry.map.work.status);
   const canCreate = useHostSupports('tasks.create');
   const [confirming, setConfirming] = useState(false);
+  const stored = useTasksInParley(bridge, entry.projectPath);
+  // Карточка растёт после первого нажатия и с ответом: лента остаётся внизу.
+  useLayoutEffect(() => { onLayout?.(); }, [confirming, action.feedback, stored, onLayout]);
   const createTask = (): void => {
     useNewTaskDrafts.getState().request(entry.projectPath, plan.goal);
     openBoard({ projectPath: entry.projectPath, id: entry.map.work.id });
@@ -33,8 +52,9 @@ export function RetiredPlanCard({ plan, entry, bridge }: { plan: RoomPlan; entry
             {confirming ? <Button type="button" variant="outline" disabled={action.busy} onClick={() => setConfirming(false)}>{S.common.cancel}</Button> : null}
           </>
         ) : <p>{S.plans.oldHost}</p>}
-        {canCreate ? <Button type="button" variant="outline" data-create-task="" onClick={createTask}>{S.plans.createTask}</Button> : null}
+        {canCreate && stored === true ? <Button type="button" variant="outline" data-create-task="" onClick={createTask}>{S.plans.createTask}</Button> : null}
       </div>
+      {canCreate && stored === false ? <p data-move-tasks-first="">{S.plans.moveTasksFirst}</p> : null}
       {action.feedback ? <p role="status">{action.feedback}</p> : null}
     </section>
   );

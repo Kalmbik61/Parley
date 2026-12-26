@@ -6,7 +6,7 @@ import type { AgentSummary } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { TooltipProvider } from '../ui/tooltip.js';
-import { NewTask, TASK_TITLE_MAX, taskTitle, useNewTaskDrafts, type NewTaskProps } from './NewTask.js';
+import { NewTask, TASK_TITLE_MAX, taskTitle, useNewTaskDrafts, type NewTaskProps, withAsked } from './NewTask.js';
 
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
@@ -227,4 +227,10 @@ describe('форма', () => {
     show({ workspaces: [{ id: 'w-1', title: 'One' }, { id: 'w-2', title: 'Two' }] });
     expect(screen.getByText(N.workspace)).toBeTruthy();
   });
+});
+
+it('цель из другой комнаты заменяет прежнюю, набранное человеком остаётся', () => {
+  expect(withAsked(undefined, 'Build')).toEqual({ text: 'Build', asked: 'Build' });
+  expect(withAsked({ text: 'Build', asked: 'Build' }, 'Finish')).toEqual({ text: 'Finish', asked: 'Finish' });
+  expect(withAsked({ text: 'Mine\n\nBuild', asked: 'Build' }, 'Finish').text).toBe('Mine\n\nFinish');
 });
