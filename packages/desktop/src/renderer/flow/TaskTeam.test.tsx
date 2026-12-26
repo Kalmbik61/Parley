@@ -19,7 +19,7 @@ const proposal: TaskFlowView['proposal'] = {
 };
 const run: TaskFlowView['run'] = {
   id: 'run-1', round: 1, state: 'review', waitReason: null, waits: [], stages: [{ stage: 'develop', agent: 'builtin:developer', spares: [] }] as never,
-  headSha: 'a'.repeat(40), branch: 'parley/b-001', branchSha: 'a'.repeat(40), releasedAt: null,
+  headSha: 'a'.repeat(40), branch: 'parley/b-001', branchSha: 'a'.repeat(40), releasedAt: null, parts: [], held: null, canResume: false,
 };
 
 function show(first: TaskFlowView, answer: (method: string, params: Record<string, unknown>) => Promise<unknown> = async () => first) {
@@ -88,5 +88,28 @@ describe('TaskTeam', () => {
     expect(accepts[0]).not.toHaveProperty('branchSha');
     expect(accepts[1]).toMatchObject({ runId: 'run-1', codeSha: 'a'.repeat(40), branchSha: 'b'.repeat(40) });
     expect(accepts[1]!['commandId']).not.toBe(accepts[0]!['commandId']);
+  });
+
+  it('Change: человек подтверждает разобранную правку, идущая попытка называется по согласию', async () => {
+    const working = { ...run!, state: 'working' as const, held: { attemptId: 'attempt-2', stages: ['develop' as const], droppable: true } };
+    const call = show(view({ run: working, criteria: [{ id: 'c-1', text: 'kept', author: 'human', removedAt: null }], agents: [
+      { id: 'builtin:developer', name: 'Developer', vendor: 'Claude', model: null, permission: 'auto', reportsHelpers: true },
+      { id: 'other', name: 'Other', vendor: 'Codex', model: 'gpt', permission: 'auto', reportsHelpers: true },
+    ] }));
+    fireEvent.click(await screen.findByRole('button', { name: S.flow.team.change.open }));
+    fireEvent.change(document.querySelector('[data-change-stage="develop"]')!, { target: { value: 'other' } });
+    fireEvent.change(document.querySelector('[data-change-criterion]')!, { target: { value: 'fast' } });
+    fireEvent.click(screen.getByRole('button', { name: S.flow.team.change.review }));
+    expect(call).not.toHaveBeenCalledWith('tasks.flow.change', expect.anything());
+    expect(screen.getByText(S.flow.team.change.drop)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: S.flow.team.change.apply }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.criteria', expect.objectContaining({ criteria: [{ id: 'c-1', text: 'kept' }, { text: 'fast' }] })));
+    expect(call).toHaveBeenCalledWith('tasks.flow.change', expect.objectContaining({ runId: 'run-1', attemptId: 'attempt-2', stages: [{ stage: 'develop', was: 'builtin:developer', agent: 'other' }] }));
+  });
+
+  it('остановленный запуск продолжается только по canResume', async () => {
+    const call = show(view({ run: { ...run!, state: 'stopping', releasedAt: '2026-12-26T10:00:00.000Z', canResume: true } }));
+    fireEvent.click(await screen.findByRole('button', { name: S.flow.team.change.resume }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.resume', expect.objectContaining({ runId: 'run-1', version: task.version })));
   });
 });

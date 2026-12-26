@@ -10,6 +10,7 @@ import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
 import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-target.js';
 import { Button } from '../ui/button.js';
+import { ChangeTeam } from './ChangeTeam.js';
 import { FlowCopies } from './FlowCopies.js';
 import { MoveDialog } from './MoveDialog.js';
 import { Proposal } from './Proposal.js';
@@ -210,6 +211,12 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
         );
         return wide ? <TaskWork bridge={bridge} projectPath={projectPath} task={taskRef.current} seq={seq} view={view} run={run} agents={agents}>{flow}</TaskWork> : flow;
       })()}
+      {run !== null && (
+        <ChangeTeam key={run.id} run={run} attempts={view.attempts} criteria={view.criteria} agents={agents}
+          onStages={(stages, attemptId) => apply(bridge.call('tasks.flow.change', { ...command(), runId: run.id, attemptId, stages }))}
+          onCriterion={criteria => apply(bridge.call('tasks.flow.criteria', { ...command(), version: taskRef.current.version, criteria }))}
+          onResume={() => apply(bridge.call('tasks.flow.resume', { ...command(), version: taskRef.current.version, runId: run.id }))} />
+      )}
       <FlowCopies bridge={bridge} projectId={projectId} taskId={taskId} copies={view.copies ?? []}
         onRemoved={() => { void guarded(() => apply(bridge.call('tasks.flow.get', { projectId, taskId }))); }} />
       {question !== null && <MoveDialog question={question} onAnswer={question.answer} />}

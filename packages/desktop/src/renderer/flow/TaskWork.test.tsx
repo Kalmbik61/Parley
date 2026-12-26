@@ -14,7 +14,7 @@ const view: TaskFlowView = {
   projectId: task.projectId, seq: 1, criteriaVersion: 1, proposal: null,
   run: {
     id: 'run-1', round: 2, state: 'working', waitReason: null, waits: [], stages: [{ stage: 'develop', agent: 'dev', spares: [] }] as never,
-    headSha: 'a'.repeat(40), branch: null, branchSha: null, releasedAt: null,
+    headSha: 'a'.repeat(40), branch: null, branchSha: null, releasedAt: null, parts: [], held: null, canResume: false,
   },
   attempts: [{ id: 'a-1', stage: 'develop', state: 'running', agent: 'dev', model: null, copyPath: null, workId: 'w-1', sessionId: 's-1' }],
   criteria: [], checks: [], questions: [], result: null, copies: [],
