@@ -60,7 +60,7 @@ export interface RunningFlowEngine extends FlowEngine {
   proposalProblems(projectPath: string, attempt: FlowAttempt, output: unknown): Promise<string[]>;
 }
 
-/** Через сколько повторить поручение, которое терминал не принял. */
+/** Через сколько повторить поручение, которое терминал не принял, и сколько терпеть неудачный снимок. */
 const RESEND_MS = 5_000;
 const copyOf = (attempt: FlowAttempt): WorktreeInfo | null =>
   (attempt.copyPath === null || attempt.branch === null || attempt.baseSha === null ? null : { path: attempt.copyPath, branch: attempt.branch, base: attempt.baseSha, createdAt: null } as WorktreeInfo);
@@ -189,7 +189,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     }
   }
 
-  /** Сколько раз подряд не удалось сохранить работу попытки. */
+  /** С какого времени не удаётся сохранить работу попытки. */
   const unsaved = new Map<string, number>();
 
   async function complete(projectPath: string, attempt: FlowAttempt): Promise<void> {
@@ -199,9 +199,10 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     if (attempt.stage === 'develop') {
       const saved = await capture(projectPath, attempt).catch(async (error: unknown) => {
         // Мимолётный сбой пройдёт на следующем проходе; повторившийся сам не пройдёт, и человек должен его увидеть.
-        const failures = (unsaved.get(attempt.id) ?? 0) + 1;
-        unsaved.set(attempt.id, failures % 3);
-        if (failures === 3) {
+        const since = unsaved.get(attempt.id) ?? Date.now();
+        unsaved.set(attempt.id, since);
+        if (Date.now() - since >= RESEND_MS) {
+          unsaved.delete(attempt.id);
           // Команду git целиком человеку не показываем: причина — в строках после неё.
           const said = (error as Error).message.split('\n').filter((line) => line.trim() !== '' && !line.startsWith('Command failed:')).slice(0, 3).join(' ').slice(0, 500);
           await wait(attempt, { reason: 'setup', stage: attempt.stage, agent: attempt.agent, detail: hostText('flowSaveFailed', { error: said }).english });

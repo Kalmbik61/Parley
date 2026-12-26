@@ -540,16 +540,16 @@ describe('конец хода', () => {
     expect((await stageOf(runId, 'review')).brief).toContain('## Answers from the person\nQuestion: Which blue?\nAnswer: Navy');
   });
 
-  it('работу не удаётся сохранить: после трёх попыток человек видит причину, а Continue сохраняет её', async () => {
+  it('работу не удаётся сохранить: сбой не прошёл — человек видит причину, а Continue сохраняет её', async () => {
     const runId = await start([plan('develop')]);
     const attempt = await stageOf(runId, 'develop');
     await appendFile(path.join(project, '.git/info/attributes'), 'b.txt filter=broken\n');
     git('config', 'filter.broken.clean', 'false');
     git('config', 'filter.broken.required', 'true');
     await finish(attempt);
-    await until(() => { engine.wake(project); return waitsOf(runId).length > 0; });
+    expect(waitsOf(runId)).toEqual([]);
+    await until(() => { engine.wake(project); return waitsOf(runId).length > 0; }, 12_000);
     expect(runOf(runId).waits).toMatchObject([{ reason: 'setup', stage: 'develop', detail: expect.stringMatching(/could not save the work.*in its copy\. (error|fatal).*broken/s) }]);
-    expect(logged).toHaveLength(3);
     git('config', 'filter.broken.required', 'false');
     await continueFlow(db(), command(), { taskId: attempt.taskId, kind: 'continue', reason: 'setup', attemptId: null });
     engine.wake(project);
