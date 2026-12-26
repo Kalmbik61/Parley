@@ -54,7 +54,7 @@ const HAND_IN: Record<FlowAttemptStage, string> = {
 
 const WHERE: Record<FlowAttemptStage, (folder: string) => string> = {
   parse: (folder) => `Read the project in ${folder}. Nothing you write there is kept.`,
-  develop: (folder) => `Work only in ${folder}. It is a separate copy of the project for this task. Do not push, merge or publish.`,
+  develop: (folder) => `Work only in ${folder}. It is a separate copy of the project for this task. Add new commits on top: do not amend, rebase or reset the ones that were there. Do not push, merge or publish.`,
   test: (folder) => `Check the code in ${folder}. It is a throwaway copy: do not fix the code, nothing you write there becomes part of the result.`,
   review: (folder) => `Review the code in ${folder}. It is a throwaway copy: do not fix the code, nothing you write there becomes part of the result.`,
 };
@@ -75,11 +75,14 @@ export interface FlowBriefInput {
   /** Замечания прошлой проверки или Return и подсказка человека. */
   remarks?: readonly string[];
   hint?: string;
+  /** Что человек уже ответил команде об этой задаче. */
+  answers?: readonly FlowAnswer[];
   /** Ревьюеру без тестов: критерии проверяет он. */
   judgesCriteria?: boolean;
   /** Разбору: из кого выбирать. */
   agents?: readonly FlowBriefAgent[];
 }
+export interface FlowAnswer { question: string; answer: string }
 export interface FlowBriefAgent {
   id: string;
   name: string;
@@ -91,6 +94,8 @@ export interface FlowBriefAgent {
 
 const section = (title: string, body: string): string => `## ${title}\n${body}`;
 
+const answered = (answers: readonly FlowAnswer[]): string => answers.map(({ question, answer }) => `Question: ${question}\nAnswer: ${answer}`).join('\n\n');
+
 /** Полный текст задания: он хранится в попытке, поэтому правка файла агента его не меняет. */
 export function buildFlowBrief(input: FlowBriefInput): string {
   const ids = `taskId "${input.taskId}", attemptId "${input.attemptId}"`;
@@ -101,6 +106,7 @@ export function buildFlowBrief(input: FlowBriefInput): string {
   if (input.criteria.length > 0) {
     parts.push(section('Criteria', input.criteria.map((criterion, i) => `${i + 1}. [${criterion.id}] ${criterion.text}`).join('\n')));
   }
+  if (input.answers?.length) parts.push(section('Answers from the person', answered(input.answers)));
   if (input.remarks?.length) parts.push(section('Fix these', input.remarks.map((remark) => `- ${remark}`).join('\n')));
   if (input.hint) parts.push(section('Hint from the person', input.hint));
   if (input.agents?.length) {
@@ -120,9 +126,9 @@ If task_submit returns errors, fix them and call it again. Your work counts only
 }
 
 /** Что сказать той же сессии, когда её продолжают. Свой текст человека стоит после нашего: с дефиса сообщение не начнётся. */
-export function flowFollowUp(why: { kind: 'remind' } | { kind: 'continue' | 'ask-again'; hint: string | null } | { kind: 'answer'; question: string; answer: string }): string {
+export function flowFollowUp(why: { kind: 'remind' } | { kind: 'continue' | 'ask-again'; hint: string | null; answers?: readonly FlowAnswer[] } | { kind: 'answer'; question: string; answer: string }): string {
   if (why.kind === 'answer') return `The person answered your question.\n\nQuestion: ${why.question}\n\nAnswer: ${why.answer}\n\nGo on with your task and hand it in with task_submit.`;
-  const hint = why.kind === 'remind' || why.hint === null ? '' : `\n\nHint from the person: ${why.hint}`;
+  const hint = why.kind === 'remind' ? '' : `${why.answers?.length ? `\n\nThe person already answered you.\n\n${answered(why.answers)}` : ''}${why.hint === null ? '' : `\n\nHint from the person: ${why.hint}`}`;
   return why.kind !== 'continue'
     ? `Your turn ended without a hand-in. Do not start new work. Call task_submit now with what you have done.${hint}`
     : `Your work was interrupted. Check the state of your folder, then go on with the same task and hand it in with task_submit.${hint}`;

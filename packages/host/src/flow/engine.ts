@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  FLOW_ROLE_DRAFTS, TASK_SYSTEM, beginFlowCapture, beginFlowStage, buildFlowBrief, finishFlowStage, finishFlowStop, flowAttemptEnded, flowReminded, keepFlowCopy, knownTaskProject,
+  FLOW_ROLE_DRAFTS, TASK_SYSTEM, beginFlowCapture, beginFlowStage, buildFlowBrief, finishFlowStage, finishFlowStop, flowAnswers, flowAttemptEnded, flowReminded, keepFlowCopy, knownTaskProject,
   lastFlowCapture, openFlowRuns, projectFlowAttempts, publishFlow, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDecisions,
   readFlowProcess, readFlowProcessStep, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readFlowStep, readFlowSteps, readMap, readTask, readTaskProject, recordFlowAttempt,
   remindFlow, settleFlowStep, waitFlow,
@@ -136,8 +136,8 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       await launches.started(admission, { pid: handle.pid, startedAtProcess: process?.startedAtProcess ?? null, sentAt: new Date().toISOString() }, null);
       const sent = await deps.send({ ref, text: admission.prompt!, submit: true }).catch((error: unknown) => error as Error);
       if (sent instanceof Error || (sent.inserted && !sent.submitted)) await record(attempt, 'lose', { reason: 'the message may not have reached the agent' });
-      // Ничего не напечатано: терминал занят или на нём вопрос.
-      else await settle(attempt, key, sent.submitted ? 'done' : 'retry');
+      // Ничего не напечатано: терминал занят или на нём вопрос. Напечатанное доставлено, только когда агент начал ход.
+      else if (!sent.submitted) await settle(attempt, key, 'retry');
       return;
     }
     try {
@@ -292,6 +292,9 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     if (asked || pending.some(({ begun }) => !begun)) return;
     if (!await gone(ref, attempt)) return void await record(attempt, 'lose', { reason: 'the process outlived its host' });
     if (pending.length === 0 && turnOver(ref, attempt, now)) return unsubmitted(projectPath, ref, attempt);
+    // Поручение напечатали в терминал, а агент вышел, не начав ход: то же поручение получит поднятая сессия.
+    const unread = pending.find(({ receipt }) => receipt?.['sentAt'] != null);
+    if (unread !== undefined) return void await settle(attempt, unread.key, 'retry');
     await died(attempt, 'the process has stopped');
   }
 
@@ -337,9 +340,9 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
   // --- Следующий этап ---
 
   const orchestrator = createFlowOrchestrator(deps);
-  const launchOf = (attemptId: string, stage: FlowAttemptStage, agent: FlowAgent, brief: Omit<Parameters<typeof buildFlowBrief>[0], 'stage' | 'attemptId' | 'folder' | 'instructions'>): FlowLaunch => ({
+  const launchOf = (attemptId: string, stage: FlowAttemptStage, agent: FlowAgent, brief: Omit<Parameters<typeof buildFlowBrief>[0], 'stage' | 'attemptId' | 'folder' | 'instructions' | 'answers'>): FlowLaunch => ({
     attemptId, agent: agent.stem, agentHash: agent.hash, provider: agent.provider, model: agent.model ?? null,
-    brief: buildFlowBrief({ ...brief, stage, attemptId, folder: FOLDER, instructions: `${FLOW_ROLE_DRAFTS[stage]}\n\n${agent.instructions}` }),
+    brief: buildFlowBrief({ ...brief, answers: flowAnswers(db(), brief.taskId), stage, attemptId, folder: FOLDER, instructions: `${FLOW_ROLE_DRAFTS[stage]}\n\n${agent.instructions}` }),
     ...(brief.remarks?.length || brief.hint ? { input: { ...(brief.remarks?.length ? { remarks: [...brief.remarks] } : {}), ...(brief.hint ? { hint: brief.hint } : {}) } } : {}),
   });
 

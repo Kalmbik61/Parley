@@ -39,6 +39,11 @@ const FLAGS = [
 ];
 /** Каталог состояния Parley в результат не входит. Неотслеживаемое в нём — служебный шум, правки отслеживаемого снимок называет. */
 const STATE_EXCLUDES = STATE_DIRS.map((dir) => `:(exclude,glob)**/${dir}/**`);
+/**
+ * Сюда пишут хуки плагинов человека, а не исполнитель: он убрал бы такой файл из коммита, а снимок вернул бы. Неотслеживаемое
+ * здесь — шум. `.claude`, `.codex` и `.agents` сюда не входят: в них задача может создать настоящий файл.
+ */
+const HOOK_DIRS = [':(top).omc', ':(top).omx'];
 
 interface GitOptions { env?: NodeJS.ProcessEnv; input?: string }
 
@@ -348,7 +353,8 @@ async function buildTree(at: CopyAt, file: string, base: readonly IndexEntry[], 
     .filter((name) => name.endsWith('/')).map((name) => name.slice(0, -1));
   contested.push(...repositories.map((name): Contested => ({ kind: 'repository', path: name })));
 
-  const excluded = [...links.keys(), ...repositories].map((name) => `:(exclude,top,literal)${name}`);
+  const noise = fields(await run(['ls-files', '--others', '-z', '--', ...HOOK_DIRS]));
+  const excluded = [...links.keys(), ...repositories, ...noise].map((name) => `:(exclude,top,literal)${name}`);
   await run(['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], ['.', ...STATE_EXCLUDES, ...excluded].join('\0'));
   const stateFiles = async (): Promise<string[]> => stagedEntries(await run(['ls-files', '--stage', '-z'])).map((entry) => entry.name).filter(isStateFile);
   const tracked = await stateFiles();
@@ -629,12 +635,13 @@ export async function removeFlowCopy(
     const excluded = ref === null ? [] : await excludedFiles(projectPath, ref, ref);
     if (excluded.length > 0 && taken?.discardExcluded !== true) return { removed: false, reason: 'excluded', files: excluded };
     try {
+      const at = await openCopy(projectPath, copy);
       if (saved !== null) {
-        const at = await openCopy(projectPath, copy);
         await git(at.dir, [...at.pin, 'reset', '--mixed', '--quiet', saved.full]);
         // Служебный шум Parley: снимок его и не берёт.
         await git(at.dir, [...at.pin, 'clean', '-fdxq', '--', ...STATE_DIRS.map((name) => `:(glob)**/${name}/**`)]);
       }
+      await git(at.dir, [...at.pin, 'clean', '-fdxq', '--', ...HOOK_DIRS]);
       await git(projectPath, ['worktree', 'remove', ...(snapshot === null ? ['--force'] : []), '--', copy.path]);
     } catch (error) {
       if (snapshot === 'none') return { removed: false, reason: 'unsaved' };

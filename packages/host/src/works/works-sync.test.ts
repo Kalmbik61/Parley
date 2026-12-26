@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { WindowWorkEntry, WindowWorkMap } from '@parley/core';
-import { WorksSyncReducer, WORKS_SYNC_FEATURE } from '@parley/protocol';
+import { FLOW_TASKS_FEATURE, WorksSyncReducer, WORKS_SYNC_FEATURE } from '@parley/protocol';
 import type { WorksSyncPage, WorksSyncWorkKey } from '@parley/protocol';
 import type { Client } from '../client.js';
 import { WorksSyncHost, prepareWorksSyncReply, resolvePreparedWorksSyncReply } from './works-sync.js';
@@ -56,6 +56,21 @@ describe('pinned works sync transport', () => {
     expect(reducer.view.snapshot.entries).toEqual(old);
     const repaired = await finish(host, a, reducer, 1);
     expect(repaired.reducer.view.snapshot.entries).toEqual(entries);
+  });
+
+  it('gives the hidden Workspace of a Flow team only to a window that knows Flow, even at the same revision', async () => {
+    const host = new WorksSyncHost(), entries = fixture(2);
+    entries[1]!.map.work.flowTask = 'task-1';
+    await publish(host, entries);
+    const old = client('old'), current: Client = { ...client('current'), features: new Set([WORKS_SYNC_FEATURE, FLOW_TASKS_FEATURE]) };
+    const seen = async (reader: Client, reducer?: WorksSyncReducer, base?: number) => (await finish(host, reader, reducer, base)).reducer;
+    const [first, second] = [await seen(old), await seen(current)];
+    expect(first.view.snapshot.entries).toEqual([entries[0]]);
+    expect(second.view.snapshot.entries).toEqual(entries);
+    entries[1]!.map.sessions[0]!.task = 'edited'; entries[1]!.version = 2;
+    await publish(host, entries);
+    expect((await seen(old, first, 1)).view.snapshot.entries).toEqual([entries[0]]);
+    expect((await seen(current, second, 1)).view.snapshot.entries).toEqual(entries);
   });
 
   it('shares resident payloads across subscribers and regenerates evicted pages from pinned state', async () => {
