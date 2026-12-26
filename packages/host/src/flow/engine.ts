@@ -241,6 +241,14 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     await record(attempt, 'die', { reason });
   }
 
+  /** Процесс вышел. Поручение, которое напечатали в терминал, а ход по нему не начался, получит поднятая сессия; без него — остановка. */
+  async function exited(attempt: FlowAttempt, pending: readonly FlowPendingStep[]): Promise<void> {
+    const unread = pending.find(({ receipt }) => receipt?.['sentAt'] != null);
+    if (unread === undefined) return died(attempt, 'the process has stopped');
+    if (attempt.state === 'unknown') await record(attempt, 'started');
+    await settle(attempt, unread.key, 'retry');
+  }
+
   /** Ход кончился без сдачи: один раз просим сдать, потом останавливаемся и зовём человека. */
   async function unsubmitted(projectPath: string, ref: SessionRef, attempt: FlowAttempt): Promise<void> {
     if (!flowReminded(db(), attempt)) {
@@ -263,7 +271,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     if (attempt.state === 'unknown') {
       // Доказать можно два исхода: поручение дошло до живого процесса или процесс вышел вместе с группой.
       const handedIn = readFlowResult(db(), id) !== null;
-      if (!live) { if (await gone(ref, attempt, handedIn)) await died(attempt, 'the process has stopped'); }
+      if (!live) { if (await gone(ref, attempt, handedIn)) await exited(attempt, handedIn ? [] : pending); }
       else if (!pending.some(({ begun }) => begun) && !handedIn) await record(attempt, 'started');
       return;
     }
@@ -292,10 +300,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     if (asked || pending.some(({ begun }) => !begun)) return;
     if (!await gone(ref, attempt)) return void await record(attempt, 'lose', { reason: 'the process outlived its host' });
     if (pending.length === 0 && turnOver(ref, attempt, now)) return unsubmitted(projectPath, ref, attempt);
-    // Поручение напечатали в терминал, а агент вышел, не начав ход: то же поручение получит поднятая сессия.
-    const unread = pending.find(({ receipt }) => receipt?.['sentAt'] != null);
-    if (unread !== undefined) return void await settle(attempt, unread.key, 'retry');
-    await died(attempt, 'the process has stopped');
+    await exited(attempt, pending);
   }
 
   /** Останавливает попытку, которая больше не нужна. `false` — выход не доказан, резерв держим. */

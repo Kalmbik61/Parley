@@ -57,6 +57,7 @@ let launched: string[] = [];
 let logged: unknown[] = [];
 let problems: Record<string, FlowAgentProblem> = {};
 let slow: (() => Promise<unknown>) | null = null;
+let typing: ((ref: SessionRef) => Promise<{ inserted: boolean; submitted: boolean; reason: null }>) | null = null;
 
 const db = () => workDb();
 const command = (actor = 'human'): TaskCommand => ({ projectId, commandId: `c-${++key}`, actor, generation: 1 });
@@ -88,7 +89,7 @@ async function boot(): Promise<void> {
   engine = createFlowEngine({
     database: workDb, launches: { ...launches, prepare: async (...at) => { await slow?.(); return launches.prepare(...at); } }, pty, activity,
     sessions: { ...sessions, launch: async (ref, ...rest) => { if (crash.dead) throw new Error('the host is dead'); launched.push(ref.sessionId); return sessions.launch(ref, ...rest); } },
-    send: async ({ text }) => { sent.push(text); return { inserted: true, submitted: true, reason: null }; },
+    send: async ({ ref, text }) => { sent.push(text); return typing === null ? { inserted: true, submitted: true, reason: null } : typing(ref); },
     ready: async (_project, { provider, model }) => problems[model ?? provider] ?? null,
     readAgent: async (stem) => (stem === 'gone' ? null : { status: 'valid', agent: { ...agent(stem), model: stem } }),
     listAgents: async () => ({ agents: [agent('dev')] }), lastReply: async () => 'I think it is done',
@@ -172,7 +173,7 @@ const stageOf = async (runId: string, stage: FlowStage, number = 1): Promise<Flo
 beforeEach(async () => {
   root = await realpath(await mkdtemp(path.join(tmpdir(), 'parley-flow-engine-')));
   project = path.join(root, 'project');
-  [sent, launched, logged, problems, slow] = [[], [], [], {}, null];
+  [sent, launched, logged, problems, slow, typing] = [[], [], [], {}, null, null];
   for (const [name, value] of Object.entries({ HOME: root, PARLEY_HOME: path.join(root, 'home'), PARLEY_CLAUDE_BIN: STUB, PARLEY_SKILL_NAVIGATOR: '0', CLAUDE_CONFIG_DIR: undefined })) vi.stubEnv(name, value);
   execFileSync('git', ['init', '-q', '-b', 'main', project]);
   await writeFile(path.join(project, 'a.txt'), 'a\n');
@@ -465,6 +466,23 @@ describe('конец хода', () => {
     expect(sent[0]).toContain('Navy');
     await engine.settled(project);
     expect(sent).toHaveLength(1);
+  });
+
+  it('агент вышел, пока ответ печатали: отправка не удалась, но ответ получает поднятая сессия', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    const { questionId } = await askFlow(db(), command(`${attempt.workId}/${attempt.sessionId}`), { taskId: attempt.taskId, attemptId: attempt.id, text: 'Which blue?' });
+    await turn(attempt);
+    typing = async (ref) => {
+      typing = null;
+      process.kill(pty.get(ref)!.pid, 'SIGKILL');
+      while (pty.get(ref) !== undefined) await sleep(5);
+      throw new Error('The session is not running.');
+    };
+    await answerFlow(db(), command(), attempt.taskId, questionId, 'Navy');
+    engine.wake(project);
+    await until(() => launched.length === 3 && pty.get(refOf(attempt)) !== undefined);
+    expect([runOf(runId).state, waitsOf(runId), last(runId).state]).toEqual(['working', [], 'running']);
   });
 
   it('агент вышел, не прочитав ответ: его получает поднятая сессия, а потом и каждое следующее поручение', async () => {
