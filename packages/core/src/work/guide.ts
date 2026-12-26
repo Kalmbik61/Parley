@@ -305,8 +305,17 @@ The same tools work in both cases. With tasks in the database, writing needs the
 host: if a call says the tasks change only through the Parley host, ask the human to restart your
 session from Parley.
 
-The human adds a task with "New task": a card that waits in Backlog, or one agent that starts on
-it. You have no tool for that window.
+The human adds a task with "New task": a card that waits in Backlog, one agent that starts on
+it, or "A team" (tasks in the database only). You have no tool for that window.
+
+A team first shows how it understood the task: criteria and who builds, tests and reviews.
+Nothing runs until the human presses Start. It works in a separate copy on its own branch and
+publishes nothing. Its questions, its stops and the result show in the task panel and in
+"Waiting for you" on the Overview; only the human answers, continues, accepts or returns.
+
+Also in Flow: Overview (project numbers, what waits for the human, tokens by agent), Goals,
+Cycles (one runs at a time) and Flow settings (after how many days a task counts as stuck).
+The human sets a task's goal and cycle; you have no tools for any of these.
 
 On the human's request: \`backlog_take(id)\` marks a task as yours. When your result finishes
 tasks you hold, name them in \`report(status: done, backlog: ["b-012"])\`: they move to Review.
