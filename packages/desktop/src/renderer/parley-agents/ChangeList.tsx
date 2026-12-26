@@ -50,14 +50,15 @@ function valueText(field: string, value: unknown): string {
   return String(value);
 }
 
-function Diff({ fields }: { fields: AgentChangeView['fields'] }): JSX.Element {
+/** «Было → стало» — только у правки: у созданного прежнего нет, у удалённого нет нового. */
+function Diff({ action, fields }: { action: AgentChangeView['action']; fields: AgentChangeView['fields'] }): JSX.Element {
   const names: Record<string, string> = S.parleyAgents.changes.fields;
   return (
     <dl className="flex min-w-0 flex-col gap-1 text-xs">
       {fields.map((row) => (
         <div key={row.field} className="flex min-w-0 flex-wrap gap-x-1.5" data-change-field={row.field}>
           <dt className="shrink-0 text-muted-foreground">{names[row.field] ?? row.field}</dt>
-          {[row.before, row.after].map((value, index) => (
+          {(action === 'create' || action === 'run' ? [row.after] : action === 'delete' ? [row.before] : [row.before, row.after]).map((value, index) => (
             <dd key={index} className="line-clamp-3 min-w-0 break-words" title={valueText(row.field, value)}>
               {index === 1 && <span aria-hidden className="me-1.5 text-muted-foreground">→</span>}
               {valueText(row.field, value)}
@@ -141,11 +142,11 @@ function ChangeCard({ bridge, change }: { bridge: ParleyBridge; change: AgentCha
       <Origin change={change} />
       {change.reason === 'not-confirmed' && proposed && <p className="text-xs text-muted-foreground">{C.notConfirmed}</p>}
       {change.fields.length > 0 && (proposed
-        ? <Diff fields={change.fields} />
+        ? <Diff action={change.action} fields={change.fields} />
         : (
           <details className="min-w-0 text-xs">
             <summary className="cursor-pointer text-muted-foreground">{C.whatChanged}</summary>
-            <div className="pt-1"><Diff fields={change.fields} /></div>
+            <div className="pt-1"><Diff action={change.action} fields={change.fields} /></div>
           </details>
         ))}
       <KeyAddress change={change} />
