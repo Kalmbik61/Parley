@@ -10,7 +10,10 @@ import type { AgentSummary } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
 
-const STAGES: readonly FlowStage[] = ['develop', 'test', 'review'];
+const STAGES = ['develop', 'test', 'review'] as const;
+type ChangeStage = (typeof STAGES)[number];
+/** Сколько агентов обсуждают вопрос: столько же допускает хост. */
+const TALKERS = { min: 2, max: 3 };
 
 export interface ProposalAgent extends Pick<AgentSummary, 'id' | 'name'> {
   model: string;
@@ -34,7 +37,9 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
   const [added, setAdded] = useState('');
   const editable = onChange !== undefined;
   // Снятый этап помнит прежнего агента: возврат галочки не подменяет его первым из списка.
-  const removed = useRef<Partial<Record<FlowStage, FlowStagePlan>>>({});
+  const removed = useRef<Partial<Record<ChangeStage, FlowStagePlan>>>({});
+  // Команда другого маршрута: передумавший человек получает её обратно.
+  const other = useRef<FlowStagePlan[] | null>(null);
   // Крестик убранного критерия уносит с собой фокус: переводим на соседний или на поле добавления.
   const root = useRef<HTMLElement>(null);
   const focusAt = useRef<number | null>(null);
@@ -46,10 +51,23 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
     (buttons?.[Math.min(index, buttons.length - 1)] ?? root.current?.querySelector<HTMLElement>('[data-add-criterion]'))?.focus();
   }, [proposal.criteria]);
   const change = (next: Partial<FlowProposalContent>): void => onChange?.({ ...proposal, ...next });
+  const analysis = proposal.route === 'analysis';
   const stageOf = (kind: FlowStage) => proposal.stages.find(item => item.stage === kind);
-  const setStage = (kind: FlowStage, next: FlowStagePlan | null): void => change({
+  const setStage = (kind: ChangeStage, next: FlowStagePlan | null): void => change({
     stages: STAGES.flatMap(item => (item === kind ? (next === null ? [] : [next]) : stageOf(item) ?? [])),
   });
+  const picked = (stage: FlowStage, agent: string): FlowStagePlan => ({ stage, agent, spares: [], why: '', namedByHuman: false });
+  const setRoute = (route: 'change' | 'analysis'): void => {
+    if (route === proposal.route) return;
+    const first = proposal.stages[0]?.agent ?? agents[0]?.id ?? '';
+    // Второе мнение лучше брать у другого вендора.
+    const vendor = agents.find(agent => agent.id === first)?.vendor;
+    const second = proposal.stages.find(item => item.agent !== first)?.agent ?? agents.find(agent => agent.vendor !== vendor)?.id ?? first;
+    const stages = other.current ?? (route === 'analysis' ? [picked('discuss', first), picked('discuss', second)] : [picked('develop', first), picked('test', second), picked('review', second)]);
+    other.current = proposal.stages;
+    change({ route, stages });
+  };
+  const setTalker = (at: number, next: FlowStagePlan | null): void => change({ stages: proposal.stages.flatMap((item, index) => (index !== at ? [item] : next === null ? [] : [next])) });
   const addCriterion = (): void => {
     const text = added.trim();
     if (text === '') return;
@@ -58,7 +76,7 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
   };
   const checked = stageOf('test') !== undefined || stageOf('review') !== undefined;
   const why = proposal.stages.map(item => item.why).filter(Boolean);
-  const blocked = proposal.criteria.length === 0 ? P.needsCriteria
+  const blocked = !analysis && proposal.criteria.length === 0 ? P.needsCriteria
     : proposal.stages.some(item => !agents.some(agent => agent.id === item.agent)) ? P.needsAgent
       : null;
 
@@ -70,27 +88,29 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
       <div className="flex min-w-0 flex-col gap-1">
         <span className="text-xs font-medium text-muted-foreground">{P.route}</span>
         <div className="flex flex-wrap gap-1.5" role="group" aria-label={P.route}>
-          <Button type="button" size="sm" variant="default" aria-pressed>{P.change}</Button>
-          <Button type="button" size="sm" variant="outline" aria-pressed={false} disabled>{P.analysis}</Button>
+          {(['change', 'analysis'] as const).map(route => (
+            <Button key={route} type="button" size="sm" variant={route === proposal.route ? 'default' : 'outline'} aria-pressed={route === proposal.route} disabled={!editable && route !== proposal.route}
+              data-route={route} onClick={() => setRoute(route)}>{P[route]}</Button>
+          ))}
         </div>
-        <p className="m-0 text-xs text-muted-foreground">{P.routeNote}</p>
+        <p className="m-0 text-xs text-muted-foreground">{analysis ? P.analysisNote : P.routeNote}</p>
       </div>
 
       <div className="flex min-w-0 flex-col gap-1">
-        <span className="text-xs font-medium text-muted-foreground">{P.criteria}</span>
+        <span className="text-xs font-medium text-muted-foreground">{analysis ? P.cover : P.criteria}</span>
         <ul className="m-0 flex min-w-0 list-none flex-col p-0">
           {proposal.criteria.map((criterion, index) => (
             <li key={`${index}:${criterion.text}`} className="flex min-w-0 items-start gap-2 border-t border-border py-1.5 text-sm">
               <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{criterion.text}</span>
               <span className="shrink-0 text-xs text-muted-foreground">{P.from[criterion.author]}</span>
-              {editable && proposal.criteria.length > 1 && (
+              {editable && (analysis || proposal.criteria.length > 1) && (
                 <button type="button" aria-label={P.remove(criterion.text)} data-remove-criterion className="shrink-0 rounded-full p-0.5 text-muted-foreground hover:bg-accent"
                   onClick={() => { focusAt.current = index; change({ criteria: proposal.criteria.filter((_, i) => i !== index) }); }}><X className="size-3.5" aria-hidden /></button>
               )}
             </li>
           ))}
         </ul>
-        {editable && proposal.criteria.length === 1 && <p className="m-0 text-xs text-muted-foreground" data-last-criterion="">{P.lastCriterion}</p>}
+        {editable && !analysis && proposal.criteria.length === 1 && <p className="m-0 text-xs text-muted-foreground" data-last-criterion="">{P.lastCriterion}</p>}
         {editable && (
           <form className="flex min-w-0 gap-1.5" onSubmit={event => { event.preventDefault(); addCriterion(); }}>
             <input value={added} data-add-criterion aria-label={P.addPlaceholder} placeholder={P.addPlaceholder} onChange={event => setAdded(event.target.value)}
@@ -103,7 +123,30 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
       <div className="flex min-w-0 flex-col gap-1">
         <span className="text-xs font-medium text-muted-foreground">{P.who}</span>
         <ol className="m-0 flex min-w-0 list-none flex-col p-0">
-          {STAGES.map(kind => {
+          {analysis && proposal.stages.map((stage, at) => {
+            const agent = agents.find(item => item.id === stage.agent);
+            const label = P.talker(at + 1);
+            return (
+              <li key={at} data-talker={at + 1} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-border py-1.5 text-sm">
+                <span className="w-24 shrink-0">{label}</span>
+                <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+                  {editable ? (
+                    <select aria-label={P.agentOf(label)} value={agent === undefined ? '' : stage.agent}
+                      onChange={event => setTalker(at, { ...stage, agent: event.target.value, why: '', namedByHuman: true })}
+                      className="h-7 min-w-0 max-w-full rounded-md border border-input bg-background px-1 text-sm">
+                      {agent === undefined && <option value="" disabled>{P.pickAgent}</option>}
+                      {agents.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                    </select>
+                  ) : <span className="min-w-0 truncate">{agent?.name ?? stage.agent}</span>}
+                  {agent !== undefined && <span className="min-w-0 text-xs text-muted-foreground">{agent.vendor} · {agent.model} · {P.permission[agent.permission]}</span>}
+                </span>
+                {editable && proposal.stages.length > TALKERS.min && (
+                  <button type="button" aria-label={P.remove(label)} className="shrink-0 rounded-full p-0.5 text-muted-foreground hover:bg-accent" onClick={() => setTalker(at, null)}><X className="size-3.5" aria-hidden /></button>
+                )}
+              </li>
+            );
+          })}
+          {!analysis && STAGES.map(kind => {
             const stage = stageOf(kind);
             const agent = agents.find(item => item.id === stage?.agent);
             return (
@@ -136,9 +179,13 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
               </li>
             );
           })}
-          <li className="flex min-w-0 gap-2 border-t border-border py-1.5 text-sm"><span className="w-24 shrink-0">{P.acceptance}</span><span className="min-w-0 text-muted-foreground">{P.youAccept}</span></li>
+          <li className="flex min-w-0 gap-2 border-t border-border py-1.5 text-sm"><span className="w-24 shrink-0">{analysis ? P.outcome : P.acceptance}</span><span className="min-w-0 text-muted-foreground">{analysis ? P.youRead : P.youAccept}</span></li>
         </ol>
-        {!checked && <p className="m-0 text-xs text-muted-foreground">{P.notChecked}</p>}
+        {analysis && editable && proposal.stages.length < TALKERS.max && agents[0] !== undefined && (
+          <Button type="button" size="sm" variant="outline" className="self-start" data-add-talker
+            onClick={() => change({ stages: [...proposal.stages, picked('discuss', (agents.find(agent => !proposal.stages.some(item => item.agent === agent.id)) ?? agents[0]!).id)] })}>{P.addTalker}</Button>
+        )}
+        {!analysis && !checked && <p className="m-0 text-xs text-muted-foreground">{P.notChecked}</p>}
       </div>
 
       {why.length > 0 && (

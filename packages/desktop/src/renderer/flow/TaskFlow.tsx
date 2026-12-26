@@ -49,7 +49,7 @@ export interface TaskFlowActions {
 export interface FlowStop { reason: FlowWaitReason; attemptId: string | null }
 
 export interface TaskFlowProps {
-  run: Pick<FlowRun, 'state' | 'waitReason' | 'waits' | 'stages' | 'headSha' | 'branch' | 'branchSha'> & Partial<Pick<FlowRun, 'releasedAt'>>;
+  run: Pick<FlowRun, 'state' | 'waitReason' | 'waits' | 'stages' | 'headSha' | 'branch' | 'branchSha'> & Partial<Pick<FlowRun, 'releasedAt' | 'route'>>;
   criteriaVersion: number;
   /** Попытки текущего круга по времени. */
   attempts: readonly Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath'>[];
@@ -118,6 +118,8 @@ const Heading = ({ children }: { children: ReactNode }): JSX.Element => <h4 clas
 
 export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, questions, result, returns = [], agents, actions = {} }: TaskFlowProps): JSX.Element {
   const F = S.flow.team;
+  /** Участников, реплики и выводы анализа показывает `Discussion`. */
+  const analysis = run.route === 'analysis';
   // `back` — форму закрыли отменой: фокус возвращается на кнопку, которая её открыла.
   const [returning, setReturning] = useState<boolean | 'back'>(false);
   const [stopping, setStopping] = useState<boolean | 'back'>(false);
@@ -283,9 +285,9 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
 
   return (
     <section aria-label={F.title} className="flex min-w-0 flex-col gap-3" data-task-flow data-state={run.state}>
-      <h3 className="m-0 text-sm font-semibold">{F.title}<span className="ml-2 text-xs font-normal text-muted-foreground">{run.releasedAt == null && F.state[run.state]}</span></h3>
+      <h3 className="m-0 text-sm font-semibold">{F.title}<span className="ml-2 text-xs font-normal text-muted-foreground">{run.releasedAt == null && (analysis && run.state === 'review' ? F.findings.ready : F.state[run.state])}</span></h3>
 
-      {run.state === 'working' && (
+      {run.state === 'working' && !(analysis && current !== undefined) && (
         <p className="m-0 text-sm [overflow-wrap:anywhere]" data-flow-now>
           {current === undefined ? F.preparing : <>{current.state === 'reserved' ? F.queued : F.now}: {agentLine(current.agent, current.model)}</>}
         </p>
@@ -312,7 +314,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
         </div>
       )}
 
-      {run.state === 'review' && (
+      {run.state === 'review' && !analysis && (
         <div className="flex min-w-0 flex-col gap-2 rounded-2xl border border-primary bg-card p-3" data-flow-result>
           <p className="m-0 whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{result ?? F.noResultText}</p>
           {run.releasedAt == null && <p className={note}>{F.publishes}</p>}
@@ -339,7 +341,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
 
       {run.branch !== null && <p className={note} data-flow-branch>{F.branch}: <code>{run.branch}</code>{run.branchSha === null ? '' : ` · ${run.branchSha.slice(0, 8)}`}</p>}
 
-      <div className="flex min-w-0 flex-col gap-1">
+      {!analysis && <div className="flex min-w-0 flex-col gap-1">
         <Heading>{F.stages}</Heading>
         <ol className="m-0 flex list-none flex-col p-0">
           {run.stages.map(({ stage, agent }) => {
@@ -348,7 +350,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
             return (
               <li key={stage} data-stage={stage} data-stage-state={state} {...(state === 'now' ? { 'aria-current': 'step' as const } : {})}
                 className="flex min-w-0 flex-wrap items-baseline gap-x-2 border-t border-border py-1.5 text-sm">
-                <span className="w-24 shrink-0 font-medium">{S.flow.proposal.stage[stage]}</span>
+                <span className="w-24 shrink-0 font-medium">{stageName(stage)}</span>
                 <span className="min-w-0 flex-1 basis-40 [overflow-wrap:anywhere]">{agentLine(attempt?.agent ?? agent, attempt?.model)}</span>
                 <span className="text-xs text-muted-foreground">{F.stageState[state]}</span>
               </li>
@@ -356,11 +358,11 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
           })}
         </ol>
         {silent.length > 0 && <p className={note} data-flow-no-helpers>{F.noHelpers(silent.join(', '))}</p>}
-      </div>
+      </div>}
 
       {live.length > 0 && (
         <div className="flex min-w-0 flex-col gap-1">
-          <Heading>{S.flow.proposal.criteria}</Heading>
+          <Heading>{analysis ? S.flow.proposal.cover : S.flow.proposal.criteria}</Heading>
           <ul className="m-0 flex list-none flex-col p-0">
             {live.map(criterion => {
               const check = checkOf(criterion.id);
@@ -369,7 +371,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
                 <li key={criterion.id} data-verdict={verdict} className="flex min-w-0 flex-col border-t border-border py-1.5 text-sm">
                   <span className="flex min-w-0 items-start gap-2">
                     <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{criterion.text}</span>
-                    <span className={`shrink-0 text-xs ${verdict === 'fail' ? 'text-destructive' : 'text-muted-foreground'}`}>{F.verdict[verdict]}</span>
+                    {!analysis && <span className={`shrink-0 text-xs ${verdict === 'fail' ? 'text-destructive' : 'text-muted-foreground'}`}>{F.verdict[verdict]}</span>}
                   </span>
                   {verdict === 'fail' && check !== undefined && <p className={note}>{F.expected(check.expected ?? '—', check.actual ?? '—')}</p>}
                 </li>

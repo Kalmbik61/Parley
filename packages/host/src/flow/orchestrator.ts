@@ -4,7 +4,7 @@
  * работе, тесты и ревью на месте, условия человека целы. Имён вендоров здесь нет, они приходят из реестра.
  */
 import {
-  FLOW_STAGES, loadProviders, parseFlowSubmission, type FlowBriefAgent, type FlowProposalContent, type ParleyAgent, type ParsedAgent,
+  loadProviders, parseFlowSubmission, type FlowBriefAgent, type FlowProposalContent, type ParleyAgent, type ParsedAgent,
 } from '@parley/core';
 import { hostText, type HostText } from '../host-text.js';
 import type { FlowAgentChoice, FlowAgentProblem } from './ready.js';
@@ -73,14 +73,15 @@ export function createFlowOrchestrator(deps: FlowOrchestratorDeps) {
     },
     /**
      * Почему предложение принять нельзя — словами для его автора, он и исправит. Неверную форму называет сама сдача.
-     * `kept` — условия, которые дал человек.
+     * `kept` — условия, которые дал человек; `implement` — человек уже решил менять проект.
      */
-    async problems(projectPath: string, output: unknown, kept: readonly string[]): Promise<string[]> {
+    async problems(projectPath: string, output: unknown, kept: readonly string[], implement = false): Promise<string[]> {
       if (!parseFlowSubmission({ stage: 'parse', output, criteria: [] }).ok) return [];
-      const { criteria, stages } = output as FlowProposalContent;
+      const { route, criteria, stages } = output as FlowProposalContent;
       const errors = kept.filter((text) => !criteria.some((one) => one.author === 'human' && one.text.trim() === text.trim()))
         .map((text) => `output.criteria must keep the person's criterion word for word, with "author": "human": ${JSON.stringify(text)}.`);
-      for (const stage of FLOW_STAGES) {
+      if (implement && route !== 'change') errors.push('output.route must be "change": the person has read the findings and asked to carry them out.');
+      for (const stage of route === 'change' ? ['develop', 'test', 'review'] : []) {
         if (!stages.some((one) => one.stage === stage)) errors.push(`output.stages must include "${stage}". Only the person can remove a stage, and they do it before the start.`);
       }
       const all = new Map((await library(projectPath)).map(({ agent, problem }) => [agent.stem, problem]));

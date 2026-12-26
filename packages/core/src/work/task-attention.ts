@@ -5,7 +5,7 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 import type { DispatchText } from './board-dispatch.js';
-import { readFlowProposal, readFlowRun, type FlowWait } from './flow-store.js';
+import { readFlowFindings, readFlowProposal, readFlowRun, type FlowWait } from './flow-store.js';
 import { sql } from './sql-statements.js';
 import { readTransaction } from './store.js';
 import { readTaskMoveStates, requireHuman, runTaskCommand, type TaskCommand } from './task-commands.js';
@@ -141,7 +141,7 @@ function causesOf(db: DatabaseSync, projectId: string, now: string): { task: Tas
     // Ручной Review без сдачи сюда не входит: принимать там нечего.
     if (task.column === 'review' && state?.submitted === true && state.unaccepted) {
       const kind = state.analysis ? 'findings' : 'result';
-      causes.push({ cause: `${kind}:${at ?? ''}`, kind, at });
+      causes.push({ cause: `${kind}:${at ?? ''}`, kind, at, ...(state.analysis ? { text: readFlowFindings(db, task.id)?.findings.answer ?? null } : {}) });
     }
     if (task.dueDate !== null && task.dueDate < today) causes.push({ cause: `due:${task.dueDate}`, kind: 'due', at: task.dueDate });
     const owner = state?.owner?.ref ?? null;

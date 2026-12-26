@@ -7,7 +7,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import {
-  answerFlow, askFlow, changeFlowCriteria, closeWorkDb, continueFlow, createTask, grantTrust, isAlive, openTaskProject, processStartedAt, readFlowAttempts, readFlowCriteria, readFlowKeptCopies, readFlowProcess,
+  answerFlow, askFlow, changeFlowCriteria, closeWorkDb, continueFlow, createTask, implementFlow, grantTrust, isAlive, openTaskProject, processStartedAt, readFlowAttempts, readFlowCriteria, readFlowFindings, readFlowKeptCopies, readFlowProcess,
   readFlowProposal, readFlowQuestions, readFlowRun, readFlowSteps, readMap, readTask, recordFlowAttempt, requestFlow, returnFlow, saveConfig, startFlow, stopFlow, submitFlow, workDb,
   type FlowAttempt, type FlowRun, type FlowStage, type FlowStagePlan, type ParleyAgent, type SessionActivity, type TaskCommand,
 } from '@parley/core';
@@ -123,14 +123,14 @@ const refOf = ({ workId, sessionId }: FlowAttempt): SessionRef => ({ projectPath
 const waitsOf = (id: string): string[] => runOf(id).waits.map(({ reason }) => reason);
 
 /** Карточка, которую команда уже разобрала, и её Start. */
-async function start(stages = ALL): Promise<string> {
+async function start(stages = ALL, route: 'change' | 'analysis' = 'change'): Promise<string> {
   const { task } = await createTask(db(), command(), { title: 'Blue button' });
   const { launch, baseSha } = await engine.planParse(project, task.id, 'planner', { criteria: ['It is blue'], wishes: 'Be quick' });
   await requestFlow(db(), command(), { taskId: task.id, version: task.version }, launch, baseSha);
   const parse = await running(() => readFlowAttempts(db(), task.id)[0]!);
   await submitFlow(db(), command(`${parse.workId}/${parse.sessionId}`), {
     taskId: task.id, attemptId: parse.id, criteriaVersion: parse.criteriaVersion, summary: 'Plan', artifacts: [],
-    output: { title: 'Blue button', route: 'change', criteria: [{ text: 'It is blue', author: 'human' }], stages },
+    output: { title: 'Blue button', route, criteria: [{ text: 'It is blue', author: 'human' }], stages },
   });
   await turn(parse);
   await until(() => readFlowAttempts(db(), task.id)[0]!.state === 'finished');
@@ -252,6 +252,83 @@ describe('путь задачи', () => {
     await until(() => runOf(named).state === 'waiting');
     expect(runOf(named).waits).toEqual([{ reason: 'setup', stage: 'develop', agent: 'develop', detail: 'Sign in first' }]);
     expect(await engine.startCheck(project, [plan('develop', { namedByHuman: true }), plan('test')])).toMatchObject({ uncommitted: 0, problems: [{ stage: 'develop', text: 'Sign in first' }] });
+  });
+});
+
+describe('анализ', () => {
+  const FINDINGS = { answer: 'Blue is taken', options: [{ title: 'Use navy', text: 'Close to blue' }, { title: 'Keep it', text: 'No work' }], disagreements: [], unknown: [] };
+  /** Очередной участник говорит и заканчивает ход; черновики в его копии никуда не попадут. */
+  async function speak(runId: string, part: string): Promise<FlowAttempt> {
+    const attempt = await running(() => attemptsOf(runId).find((one) => (one.part || one.stage) === part)!);
+    await writeFile(path.join(attempt.copyPath!, 'a.txt'), `rewritten by ${part}\n`);
+    await writeFile(path.join(attempt.copyPath!, 'draft.txt'), 'draft');
+    await submitFlow(db(), command(`${attempt.workId}/${attempt.sessionId}`), {
+      taskId: attempt.taskId, attemptId: attempt.id, criteriaVersion: attempt.criteriaVersion, summary: `Words of ${part}`, artifacts: [], ...(part === 'findings' ? { output: FINDINGS } : {}),
+    });
+    await turn(attempt);
+    return attempt;
+  }
+
+  it('мнения вслепую, потом ответы и выводы; хост перезапускали, а проект не изменился', async () => {
+    const before = git('for-each-ref');
+    const runId = await start([plan('discuss', { agent: 'one' }), plan('discuss', { agent: 'one' })], 'analysis');
+    const first = await speak(runId, 'position:1');
+    const second = await speak(runId, 'position:2');
+    expect(first.brief).toContain('You are one (1).');
+    expect(second.brief).toContain('You are one (2).');
+    expect(second.brief).not.toContain('Words of');
+    await until(() => last(runId).part === 'reply:2' && last(runId).state === 'running');
+    await reboot();
+    if (runOf(runId).state === 'paused') {
+      await continueFlow(db(), command(), { taskId: first.taskId, kind: 'continue', reason: 'interrupted', attemptId: last(runId).id });
+      engine.wake(project);
+    }
+    const reply = await speak(runId, 'reply:2');
+    expect(reply.brief).toContain('### one (1)\nWords of position:1');
+    const findings = await speak(runId, 'findings');
+    expect(findings.brief).toContain('Words of reply:2');
+    await until(() => runOf(runId).state === 'review' && attemptsOf(runId).every(({ copyPath }) => !existsSync(copyPath!)));
+
+    expect(attemptsOf(runId).map(({ part, state }) => [part, state])).toEqual([['position:1', 'finished'], ['position:2', 'finished'], ['reply:2', 'finished'], ['', 'finished']]);
+    expect(new Set(attemptsOf(runId).map(({ sessionId }) => sessionId)).size).toBe(4);
+    expect(runOf(runId)).toMatchObject({ branch: null, branchSha: null });
+    expect(readTask(db(), projectId, first.taskId)!.column).toBe('review');
+    expect(readFileSync(path.join(project, 'a.txt'), 'utf8')).toBe('a\n');
+    expect(git('status', '--porcelain')).toBe('');
+    // Внутренний указатель запуска остаётся, ветки — нет.
+    expect(git('for-each-ref', 'refs/heads')).toBe(before);
+  });
+
+  it('«Implement»: разбор и разработчик читают выводы, выбранный вариант и прежние ответы человека', async () => {
+    const runId = await start([plan('discuss', { agent: 'one' }), plan('discuss', { agent: 'two' })], 'analysis');
+    const asked = await running(() => attemptsOf(runId)[0]!);
+    await askFlow(db(), command(`${asked.workId}/${asked.sessionId}`), { taskId: asked.taskId, attemptId: asked.id, text: 'Which shade?' });
+    await turn(asked);
+    await answerFlow(db(), command(), asked.taskId, readFlowQuestions(db(), asked.taskId)[0]!.id, 'A dark one');
+    engine.wake(project);
+    for (const part of ['position:1', 'position:2', 'reply:2', 'findings']) await speak(runId, part);
+    await until(() => runOf(runId).state === 'review');
+    const { attemptId } = readFlowFindings(db(), asked.taskId)!;
+    const chosen = { attemptId, option: 0, note: 'Only the button' };
+    const { launch, baseSha } = await engine.planParse(project, asked.taskId, null, { criteria: [], wishes: '', chosen });
+    for (const words of ['Blue is taken', 'Use navy', 'Only the button', 'A dark one']) expect(launch.brief).toContain(words);
+    expect(launch.brief).not.toContain('It is blue');
+    await expect(engine.planParse(project, asked.taskId, null, { criteria: [], wishes: '', chosen: { ...chosen, option: 5 } })).rejects.toThrow();
+    const task = readTask(db(), projectId, asked.taskId)!;
+    await implementFlow(db(), command(), { taskId: task.id, version: task.version, runId, column: 'review' }, { ...launch, input: { criteria: [], wishes: '', chosen } }, baseSha);
+    engine.wake(project);
+    const parse = await running(() => readFlowAttempts(db(), task.id).findLast(({ stage }) => stage === 'parse')!);
+    expect(await engine.proposalProblems(project, parse, { title: 'Navy', route: 'analysis', criteria: [], stages: [plan('discuss', { agent: 'dev' }), plan('discuss', { agent: 'dev' })] })).toEqual([expect.stringContaining('"change"')]);
+    await submitFlow(db(), command(`${parse.workId}/${parse.sessionId}`), {
+      taskId: task.id, attemptId: parse.id, criteriaVersion: parse.criteriaVersion, summary: 'Plan', artifacts: [],
+      output: { title: 'Navy', route: 'change', criteria: [{ text: 'It is navy', author: 'team' }], stages: ALL },
+    });
+    await turn(parse);
+    await until(() => readFlowProposal(db(), task.id)!.state === 'ready');
+    const { run } = await startFlow(db(), command(), { taskId: task.id, version: readTask(db(), projectId, task.id)!.version }, { proposalVersion: readFlowProposal(db(), task.id)!.version, headSha: baseSha });
+    engine.wake(project);
+    const develop = await stageOf(run.id, 'develop');
+    for (const words of ['Use navy', 'Only the button', 'It is navy']) expect(develop.brief).toContain(words);
   });
 });
 

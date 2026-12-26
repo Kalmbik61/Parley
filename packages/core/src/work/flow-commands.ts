@@ -9,14 +9,14 @@ import type { DatabaseSync } from 'node:sqlite';
 import { parseFlowSubmission, type FlowCheckInput } from './flow-brief.js';
 import { FLOW_TARGET, cancelFlowAttempt, planFlowEffect, revokeFlowProposal, type FlowEffect } from './flow-effects.js';
 import {
-  FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowProposalTransition, flowRunTransition, flowStuck, nextFlowStep,
+  FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowProposalTransition, flowRunTransition, flowStuck, flowTalker, nextFindingsStep, nextFlowStep,
   type FlowAttemptEvent, type FlowFailEvent, type FlowOutcome, type FlowRunEvent, type FlowRunStatus, type FlowStep,
 } from './flow-rules.js';
 import {
   readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDecisions, readFlowProposal, readFlowQuestions,
-  readFlowResult, readFlowRun,
+  readFlowFindings, readFlowResult, readFlowRun,
   type FlowContested, type FlowJson,
-  type FlowAttempt, type FlowAttemptInput, type FlowCriterion, type FlowDecision, type FlowKeptCopy, type FlowProposal, type FlowProposalContent, type FlowReviewOutput,
+  type FlowAttempt, type FlowAttemptInput, type FlowCriterion, type FlowDecision, type FlowKeptCopy, type FlowProposal, type FlowProposalContent, type FlowReviewOutput, type FlowRoute,
   type FlowRun, type FlowStage, type FlowStagePlan, type FlowWait, type FlowWaitReason,
 } from './flow-store.js';
 import { sql } from './sql-statements.js';
@@ -166,11 +166,11 @@ function moveAttempt(db: DatabaseSync, tx: TaskCommandTx, attempt: FlowAttempt, 
   return readFlowAttempt(db, attempt.id)!;
 }
 
-function addAttempt(db: DatabaseSync, tx: TaskCommandTx, task: Task, run: FlowRun | null, stage: FlowAttempt['stage'], launch: FlowLaunch, baseSha: string): FlowAttempt {
+function addAttempt(db: DatabaseSync, tx: TaskCommandTx, task: Task, run: FlowRun | null, stage: FlowAttempt['stage'], launch: FlowLaunch, baseSha: string, part = ''): FlowAttempt {
   const number = 1 + readFlowAttempts(db, task.id)
-    .filter((attempt) => attempt.runId === (run?.id ?? null) && attempt.stage === stage && (run === null || attempt.round === run.round)).length;
+    .filter((attempt) => attempt.runId === (run?.id ?? null) && attempt.stage === stage && attempt.part === part && (run === null || attempt.round === run.round)).length;
   insert(db, 'task_attempts', {
-    id: launch.attemptId, project_id: task.projectId, task_id: task.id, run_id: run?.id ?? null, round: run?.round ?? 1, stage, number,
+    id: launch.attemptId, project_id: task.projectId, task_id: task.id, run_id: run?.id ?? null, round: run?.round ?? 1, stage, part, number,
     start_key: launch.attemptId, brief: launch.brief, input_json: launch.input === undefined ? null : JSON.stringify(launch.input),
     criteria_version: task.criteriaVersion, agent: launch.agent, agent_hash: launch.agentHash, provider: launch.provider, model: launch.model,
     // Работу без запросов разрешений человек ещё не разрешил (§9).
@@ -234,7 +234,7 @@ function readProgress(db: DatabaseSync, run: FlowRun): { outcomes: FlowOutcome[]
     ] });
     if (attempt.round !== run.round) continue;
     outcomes.push({
-      stage: attempt.stage, codeSha, criteriaVersion: attempt.criteriaVersion, verdicts: own.map(({ criterionId, verdict }) => ({ criterionId, verdict })),
+      stage: attempt.stage, part: attempt.part, codeSha, criteriaVersion: attempt.criteriaVersion, verdicts: own.map(({ criterionId, verdict }) => ({ criterionId, verdict })),
       ...(review === undefined ? {} : { review }), ...(answered.has(attempt.id) ? { answered: true } : {}),
     });
   }
@@ -260,8 +260,10 @@ function readProgress(db: DatabaseSync, run: FlowRun): { outcomes: FlowOutcome[]
 function stepOf(db: DatabaseSync, run: FlowRun): FlowStep | null {
   if (run.releasedAt !== null || run.state !== 'working' || activeAttempt(db, run)) return null;
   const { outcomes, history, allowances } = readProgress(db, run);
+  const { criteriaVersion } = readTask(db, run.projectId, run.taskId)!;
+  if (run.route === 'analysis') return nextFindingsStep({ participants: run.stages.length, criteriaVersion, outcomes });
   return nextFlowStep({
-    stages: run.stages.map(({ stage }) => stage), criteria: activeCriteria(db, run.taskId), criteriaVersion: readTask(db, run.projectId, run.taskId)!.criteriaVersion,
+    stages: run.stages.map(({ stage }) => stage), criteria: activeCriteria(db, run.taskId), criteriaVersion,
     headSha: run.headSha!, outcomes, history, reworkAllowances: allowances,
   });
 }
@@ -272,10 +274,17 @@ export function readFlowStep(db: DatabaseSync, runId: string): FlowStep | null {
   return run && stepOf(db, run);
 }
 
-/** Дальше нужен человек — открывает причину той же транзакцией, что привела к ней. */
+/** Дальше нужен человек — открывает причину той же транзакцией, что привела к ней. Выводы анализа сразу кладёт в Review: ветки у него нет. */
 function settle(db: DatabaseSync, tx: TaskCommandTx, run: FlowRun): FlowRun {
   const step = stepOf(db, run);
   if (step === null || step.kind === 'stage' || step.kind === 'publish') return run;
+  if (step.kind === 'findings') {
+    const task = readTask(db, run.projectId, run.taskId)!;
+    const next = moveRun(db, tx, run, { type: 'checks-passed' });
+    reassigned(db, tx, task, 'review');
+    tx.event({ kind: 'submitted', taskId: task.id, fromColumn: task.column, toColumn: 'review', runId: run.id, round: run.round, data: { flow: 'findings' } });
+    return next;
+  }
   if (step.kind === 'rework-limit') return openWait(db, tx, run, { reason: 'rework', reworks: step.reworks });
   const criteria = activeCriteria(db, run.taskId);
   const checks = readFlowChecks(db, run.taskId);
@@ -369,20 +378,26 @@ export async function requestFlow(db: DatabaseSync, command: TaskCommand, change
     const open = currentRun(db, tx, taskId);
     if (open) throw busy(open);
     if (task.column !== 'backlog') throw conflict();
-    const proposal = readFlowProposal(db, taskId);
-    const state = flowProposalTransition(proposal?.state ?? 'none', 'parse');
-    const active = readFlowAttempts(db, taskId).find((attempt) => attempt.runId === null && attempt.endedAt === null);
-    if (active) {
-      // Прежний разбор ещё может идти: ждём, пока его остановят.
-      if (active.state !== 'not-submitted' && active.state !== 'interrupted') throw conflict();
-      cancelAttempt(db, tx, active, 'started-over');
-      // Новый разбор прежнего не ждёт, а сессию и копию движок уберёт.
-      cancelFlowAttempt(db, tx, active);
-    }
-    const attempt = addAttempt(db, tx, task, null, 'parse', launch, baseSha);
-    saveProposal(db, tx, taskId, { state, version: (proposal?.version ?? 0) + 1, attemptId: attempt.id, content: proposal?.content ?? null, reason: null, action: null });
-    return { projectId: tx.project.id, seq: note(db, tx, { taskId, attemptId: attempt.id }, 'parse'), proposal: readFlowProposal(db, taskId)! };
+    return openParse(db, tx, task, launch, baseSha);
   });
+}
+
+/** Заводит разбор свободной карточки из Backlog. */
+function openParse(db: DatabaseSync, tx: TaskCommandTx, task: Task, launch: FlowLaunch, baseSha: string): FlowProposalResult {
+  const taskId = task.id;
+  const proposal = readFlowProposal(db, taskId);
+  const state = flowProposalTransition(proposal?.state ?? 'none', 'parse');
+  const active = readFlowAttempts(db, taskId).find((attempt) => attempt.runId === null && attempt.endedAt === null);
+  if (active) {
+    // Прежний разбор ещё может идти: ждём, пока его остановят.
+    if (active.state !== 'not-submitted' && active.state !== 'interrupted') throw conflict();
+    cancelAttempt(db, tx, active, 'started-over');
+    // Новый разбор прежнего не ждёт, а сессию и копию движок уберёт.
+    cancelFlowAttempt(db, tx, active);
+  }
+  const attempt = addAttempt(db, tx, task, null, 'parse', launch, baseSha);
+  saveProposal(db, tx, taskId, { state, version: (proposal?.version ?? 0) + 1, attemptId: attempt.id, content: proposal?.content ?? null, reason: null, action: null });
+  return { projectId: tx.project.id, seq: note(db, tx, { taskId, attemptId: attempt.id }, 'parse'), proposal: readFlowProposal(db, taskId)! };
 }
 
 /** Правка предложения человеком. `change.version` здесь и в отказе — версия предложения. */
@@ -409,11 +424,11 @@ export async function dismissFlowProposal(db: DatabaseSync, command: TaskCommand
   });
 }
 
-function openRun(db: DatabaseSync, tx: TaskCommandTx, task: Task, headSha: string, stages: readonly FlowStagePlan[], previousRunId: string | null): FlowRun {
+function openRun(db: DatabaseSync, tx: TaskCommandTx, task: Task, route: FlowRoute, headSha: string, stages: readonly FlowStagePlan[], previousRunId: string | null): FlowRun {
   const { id } = addRun(db, tx, task.id, tx.actor, { kind: 'flow', workProjectPath: null, owner: null, state: 'working' });
-  sql(db, `UPDATE task_runs SET route = 'change', head_sha = ?, stages_json = ?, previous_run_id = ?,
+  sql(db, `UPDATE task_runs SET route = ?, head_sha = ?, stages_json = ?, previous_run_id = ?,
     queue_seq = (SELECT COALESCE(MAX(queue_seq), 0) + 1 FROM task_runs WHERE project_id = ?) WHERE id = ?`)
-    .run(headSha, JSON.stringify(stages), previousRunId, task.projectId, id);
+    .run(route, headSha, JSON.stringify(stages), previousRunId, task.projectId, id);
   return readFlowRun(db, id)!;
 }
 
@@ -437,11 +452,11 @@ export async function startFlow(db: DatabaseSync, command: TaskCommand, change: 
     const proposal = requireProposal(db, tx, { taskId, version: proposalVersion });
     flowProposalTransition(proposal.state, 'start');
     const { route, title, criteria, stages } = proposal.content!;
-    if (task.column !== 'backlog' || route !== 'change') throw conflict();
+    if (task.column !== 'backlog' || route === 'analysis-change') throw conflict();
     const known = activeCriteria(db, taskId);
     const ready = setCriteria(db, tx, rename ? { ...task, ...checkedFields({ title }) } : task,
       criteria.map((one) => ({ ...one, id: known.find(({ text }) => text === one.text)?.id })));
-    const run = openRun(db, tx, ready, headSha, stages, null);
+    const run = openRun(db, tx, ready, route, headSha, stages, null);
     const next = reassigned(db, tx, ready, 'in-progress');
     decide(db, tx, run, taskId, 'start', { codeSha: headSha, criteriaVersion: next.criteriaVersion });
     const seq = tx.event({
@@ -453,15 +468,19 @@ export async function startFlow(db: DatabaseSync, command: TaskCommand, change: 
 
 // Попытка: пишет движок.
 
+/** Кто ведёт этап: у реплики анализа свой участник, а выводы сдаёт первый. */
+export const flowStagePlan = (run: Pick<FlowRun, 'route' | 'stages'>, stage: FlowStage, part = ''): FlowStagePlan | undefined =>
+  (run.route === 'analysis' ? run.stages[flowTalker(part)] : run.stages.find((one) => one.stage === stage));
+
 /** Создаёт попытку этапа, который сейчас положен. Устаревший шаг, чужая голова и агент не из предложения — конфликт. */
-export async function beginFlowStage(db: DatabaseSync, command: TaskCommand, at: { runId: string; stage: FlowStage; headSha: string }, launch: FlowLaunch): Promise<FlowAttemptResult> {
+export async function beginFlowStage(db: DatabaseSync, command: TaskCommand, at: { runId: string; stage: FlowStage; part?: string | undefined; headSha: string }, launch: FlowLaunch): Promise<FlowAttemptResult> {
   requireSystem(command);
-  const { runId, stage, headSha } = at;
-  return flowCommand(db, command, { op: 'flow-begin', runId, stage, headSha, launch }, (tx) => {
+  const { runId, stage, part, headSha } = at;
+  return flowCommand(db, command, { op: 'flow-begin', runId, stage, part, headSha, launch }, (tx) => {
     const run = requireRun(db, tx, runId);
     const step = stepOf(db, run);
-    const plan = run.stages.find((one) => one.stage === stage);
-    if (step?.kind !== 'stage' || step.stage !== stage || run.headSha !== headSha || !plan) throw conflict();
+    const plan = flowStagePlan(run, stage, part);
+    if (step?.kind !== 'stage' || step.stage !== stage || step.part !== part || run.headSha !== headSha || !plan) throw conflict();
     if (launch.agent !== plan.agent) {
       if (plan.namedByHuman || !plan.spares.includes(launch.agent)) throw conflict();
       // Замену человек видит там же, где причину выбора.
@@ -471,7 +490,7 @@ export async function beginFlowStage(db: DatabaseSync, command: TaskCommand, at:
         sql(db, 'UPDATE task_runs SET stages_json = ? WHERE id = ?').run(JSON.stringify(stages), runId);
       }
     }
-    const attempt = addAttempt(db, tx, readTask(db, run.projectId, run.taskId)!, run, stage, launch, headSha);
+    const attempt = addAttempt(db, tx, readTask(db, run.projectId, run.taskId)!, run, stage, launch, headSha, part);
     return { projectId: tx.project.id, seq: note(db, tx, { taskId: run.taskId, run, attemptId: attempt.id }, 'stage', { stage }), attempt };
   });
 }
@@ -769,7 +788,8 @@ export async function submitFlow(db: DatabaseSync, command: TaskCommand, submit:
     const { attempt, run } = ownFlowAttempt(db, command, submit);
     if (readFlowResult(db, attemptId) || criteriaVersion !== attempt.criteriaVersion) throw conflict();
     const { stage } = attempt;
-    const checker = stage === 'test' || stage === 'review';
+    /** Кода не меняет: сдача относится к тому, что лежало в копии. */
+    const checker = stage !== 'develop' && stage !== 'parse';
     // Условия или код изменились: проверка прежних уже никому не нужна.
     if (checker && (readTask(db, tx.project.id, taskId)!.criteriaVersion !== criteriaVersion || run!.headSha !== attempt.baseSha)) throw stale();
     const parsed = parseFlowSubmission({
@@ -942,7 +962,7 @@ export async function changeFlowCriteria(db: DatabaseSync, command: TaskCommand,
     if (next === task) return { projectId: tx.project.id, seq: tx.project.seq, task, run };
     run = moveRun(db, tx, run, { type: 'criteria-changed' });
     const active = activeAttempt(db, run);
-    if (active?.stage === 'test' || active?.stage === 'review') cancelFlowAttempt(db, tx, active);
+    if (active !== null && active.stage !== 'develop') cancelFlowAttempt(db, tx, active);
     // Вопрос «не проверено» и остановка по критерию были о прежних условиях.
     const asked = readFlowQuestions(db, taskId).filter((one) => one.state === 'open' && one.key.endsWith(NOT_CHECKED));
     for (const { attemptId } of asked) withdrawQuestions(db, attemptId!, 'criteria-changed');
@@ -1005,6 +1025,56 @@ export async function acceptFlow(db: DatabaseSync, command: TaskCommand, seen: F
   });
 }
 
+/** Прочитанный анализ: `column` — откуда нажал человек, `version` — карточка, которую он видел. */
+export interface FlowFindingsSeen extends TaskChange { runId: string; column: 'review' | 'done' }
+
+/** Последний анализ карточки с выводами, если человек видел именно его. */
+function requireFindings(db: DatabaseSync, tx: TaskCommandTx, seen: FlowFindingsSeen): { task: Task; run: FlowRun; attemptId: string } {
+  const task = requireTask(db, tx.project.id, seen);
+  const last = readLastRun(db, task.id);
+  const run = last && readFlowRun(db, last.id);
+  const found = readFlowFindings(db, task.id);
+  if (!run || run.id !== seen.runId || run.route !== 'analysis' || task.column !== seen.column || found?.runId !== run.id) throw conflict();
+  if (seen.column === 'review' ? run.state !== 'review' || run.releasedAt !== null : task.closed?.kind !== 'analysis') throw conflict();
+  return { task, run, attemptId: found.attemptId };
+}
+
+/** «Close the task»: принимать в выводах нечего, карточка закрыта как прочитанный анализ. */
+export async function closeFlowFindings(db: DatabaseSync, command: TaskCommand, seen: TaskChange & { runId: string }): Promise<TaskResult> {
+  requireHuman(command);
+  const { taskId, version, runId } = seen;
+  return flowCommand(db, command, { op: 'flow-read', taskId, version, runId }, (tx) => {
+    const { task, run } = requireFindings(db, tx, { ...seen, column: 'review' });
+    moveRun(db, tx, run, { type: 'read' });
+    decide(db, tx, run, taskId, 'read', { criteriaVersion: task.criteriaVersion });
+    const next = reassigned(db, tx, { ...task, closed: { at: tx.at, kind: 'analysis' }, archivedAt: null }, 'done');
+    const seq = tx.event({
+      kind: 'closed', taskId, fromColumn: 'review', toColumn: 'done', runId, round: run.round, data: { flow: 'read', closeAs: 'analysis', released: null, reason: 'read' },
+    });
+    return { projectId: tx.project.id, seq, task: next };
+  });
+}
+
+/**
+ * «Implement»: та же карточка уходит в Backlog на новый разбор — уже изменения. Что выбрал человек, лежит в
+ * `launch.input.chosen`; менять проект команда начнёт только после Start.
+ */
+export async function implementFlow(db: DatabaseSync, command: TaskCommand, seen: FlowFindingsSeen, launch: FlowLaunch, baseSha: string): Promise<FlowProposalResult> {
+  requireHuman(command);
+  const { taskId, version, runId, column } = seen;
+  return flowCommand(db, command, { op: 'flow-implement', taskId, version, runId, column, launch, baseSha }, (tx) => {
+    const { task, run, attemptId } = requireFindings(db, tx, seen);
+    const chosen = launch.input?.chosen;
+    const { options } = readFlowFindings(db, taskId)!.findings;
+    if (chosen?.attemptId !== attemptId || (chosen.option === null ? options.length > 0 : options[chosen.option] === undefined)) throw conflict();
+    if (run.releasedAt === null) moveRun(db, tx, run, { type: 'read' });
+    decide(db, tx, run, taskId, 'implement', { attemptId, note: chosen.option === null ? null : options[chosen.option]!.title });
+    const next = reassigned(db, tx, { ...task, closed: null, archivedAt: null }, 'backlog');
+    tx.event({ kind: 'column', taskId, fromColumn: column, toColumn: 'backlog', runId, round: run.round, data: { flow: 'implement', option: chosen.option, released: null } });
+    return openParse(db, tx, next, launch, baseSha);
+  });
+}
+
 /**
  * Return с замечанием: оно становится критерием человека, а круг растёт. После Done открывает новый запуск с теми же
  * этапами. `headSha` — продолжить не от проверенного кода, а от ветки, которую изменил человек.
@@ -1027,7 +1097,7 @@ export async function returnFlow(db: DatabaseSync, command: TaskCommand, seen: F
       data: { decision: 'return', note: text, submission: { runId, owner: null } },
     });
     const head = headSha ?? run.headSha!;
-    if (run.releasedAt !== null) return { projectId: tx.project.id, seq, task: next, run: openRun(db, tx, next, head, run.stages, run.id) };
+    if (run.releasedAt !== null) return { projectId: tx.project.id, seq, task: next, run: openRun(db, tx, next, run.route!, head, run.stages, run.id) };
     moveRun(db, tx, run, { type: 'return' });
     sql(db, 'UPDATE task_runs SET round = round + 1, head_sha = ? WHERE id = ?').run(head, runId);
     if (head !== run.headSha) planFlowEffect(tx, runId, `${runId}:head:${run.round + 1}`, { kind: 'head', from: run.headSha!, to: head });
@@ -1063,10 +1133,12 @@ export async function finishFlowStop(db: DatabaseSync, command: TaskCommand, run
     const step = sql(db, 'SELECT payload_json FROM task_outbox WHERE project_id = ? AND effect_key = ?').get(run.projectId, `${FLOW_TARGET}${runId}:stop:1`)!;
     const { to } = JSON.parse(String(step['payload_json'])) as { to: 'backlog' | 'done' };
     const task = readTask(db, run.projectId, run.taskId)!;
-    const next = reassigned(db, tx, to === 'done' ? { ...task, closed: { at: tx.at, kind: 'unaccepted' }, archivedAt: null } : task, to);
+    // У анализа принимать нечего: остановленный закрыт просто человеком.
+    const closeAs = run.route === 'analysis' ? 'manual' : 'unaccepted';
+    const next = reassigned(db, tx, to === 'done' ? { ...task, closed: { at: tx.at, kind: closeAs }, archivedAt: null } : task, to);
     const seq = tx.event({
       kind: to === 'done' ? 'closed' : 'column', taskId: task.id, fromColumn: task.column, toColumn: to, runId, round: run.round,
-      data: { released: null, reason: 'stopped', ...(to === 'done' ? { closeAs: 'unaccepted' } : {}), ...(kept === undefined ? {} : { kept }) },
+      data: { released: null, reason: 'stopped', ...(to === 'done' ? { closeAs } : {}), ...(kept === undefined ? {} : { kept }) },
     });
     return { projectId: tx.project.id, seq, task: next };
   });

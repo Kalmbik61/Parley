@@ -6,7 +6,7 @@
  */
 import { z } from 'zod';
 import type {
-  FlowAttempt, FlowCheck, FlowCriterion, FlowPermissionMode, FlowProposal, FlowProposalContent, FlowQuestion, FlowRun, FlowStage, FlowWaitReason,
+  FlowAttempt, FlowCheck, FlowCriterion, FlowFindings, FlowPermissionMode, FlowProposal, FlowProposalContent, FlowQuestion, FlowRemark, FlowRun, FlowStage, FlowWaitReason,
 } from '@parley/core';
 
 const id = z.string().min(1).max(128);
@@ -42,7 +42,7 @@ export const taskFlowMethodSchemas = {
       title: line, route: z.enum(['change', 'analysis', 'analysis-change']),
       criteria: z.array(z.strictObject({ text: line, author: z.enum(['human', 'team']) })).max(100),
       stages: z.array(z.strictObject({
-        stage: z.enum(['develop', 'test', 'review']), agent: id, spares: z.array(id).max(100), why: z.string().max(65536), namedByHuman: z.boolean(),
+        stage: z.enum(['discuss', 'findings', 'develop', 'test', 'review']), agent: id, spares: z.array(id).max(100), why: z.string().max(65536), namedByHuman: z.boolean(),
       })).max(3),
     }),
   }),
@@ -67,6 +67,15 @@ export const taskFlowMethodSchemas = {
    * ответа. Хост смотрит копию заново: список другой — копия на месте, в ответе новый список и новый `seen`.
    */
   'tasks.flow.removeCopy': z.strictObject({ projectId: id, taskId: id, attemptId: id, seen: id.optional() }),
+  /** «Close the task» у выводов анализа: принимать в них нечего. `version` — версия карточки. */
+  'tasks.flow.closeFindings': z.strictObject({ ...command, version, runId: id }),
+  /**
+   * «Implement»: та же карточка уходит на новый разбор, уже изменения, и ждёт Start. `attemptId` — выводы, которые видел человек,
+   * `option` — номер варианта с нуля; null — вариантов в них нет.
+   */
+  'tasks.flow.implement': z.strictObject({
+    ...command, version, runId: id, column: z.enum(['review', 'done']), attemptId: id, option: z.int().min(0).nullable(), note: text.optional(),
+  }),
   'tasks.flow.stop': z.strictObject({ ...command, runId: id, to: z.enum(['backlog', 'done']) }),
   /** Принимает только проверенный `codeSha`, даже если ветку сдвинули. */
   'tasks.flow.accept': z.strictObject({ ...command, ...seen, branchSha }),
@@ -92,7 +101,18 @@ export interface TaskFlowAgentView {
   /** Показывает ли вендор помощников агента. */
   reportsHelpers: boolean;
 }
-export type TaskFlowAttemptView = Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath' | 'workId' | 'sessionId'>;
+export type TaskFlowAttemptView = Pick<FlowAttempt, 'id' | 'stage' | 'part' | 'state' | 'agent' | 'model' | 'copyPath' | 'workId' | 'sessionId'>;
+/** Обсуждение анализа по последним условиям: чьих реплик ещё нет, тех здесь нет. */
+export interface TaskFlowDiscussion {
+  runId: string;
+  /** По порядку. `part` — `position:N` (мнение участника N, данное вслепую) или `reply:N` (его ответ остальным). */
+  remarks: FlowRemark[];
+  /** Сколько реплик всего, без выводов. */
+  total: number;
+  /** Подписи провайдеров, на которых работали участники, без повторов. */
+  vendors: string[];
+  findings: (FlowFindings & { attemptId: string }) | null;
+}
 export interface TaskFlowView {
   projectId: string;
   seq: number;
@@ -100,7 +120,7 @@ export interface TaskFlowView {
   /** `attempt` — действующий разбор. */
   proposal: (Pick<FlowProposal, 'version' | 'state' | 'reason' | 'action' | 'content'> & { attempt: TaskFlowAttemptView | null }) | null;
   /** Последний запуск команды; `releasedAt` — уже закрыт. null — карточку ведёт не команда. */
-  run: Pick<FlowRun, 'id' | 'round' | 'state' | 'waitReason' | 'waits' | 'stages' | 'headSha' | 'branch' | 'branchSha' | 'releasedAt'> | null;
+  run: Pick<FlowRun, 'id' | 'route' | 'round' | 'state' | 'waitReason' | 'waits' | 'stages' | 'headSha' | 'branch' | 'branchSha' | 'releasedAt'> | null;
   /** Попытки, вердикты — текущего круга, по времени. */
   attempts: TaskFlowAttemptView[];
   criteria: Pick<FlowCriterion, 'id' | 'text' | 'author' | 'removedAt'>[];
@@ -111,6 +131,8 @@ export interface TaskFlowView {
   copies: { attemptId: string; stage: FlowAttempt['stage']; round: number; why: string; files: string[]; total: number; path: string; bytes: number | null }[];
   /** Вопросы запуска и разбора. */
   questions: Pick<FlowQuestion, 'id' | 'attemptId' | 'text' | 'options' | 'state' | 'answer'>[];
+  /** Последний анализ задачи; остаётся и после «Implement». null — анализа не было. */
+  discussion: TaskFlowDiscussion | null;
   /** Что сделано — словами разработчика. */
   result: string | null;
   /** Из кого выбирать, и все, кто уже работал. */

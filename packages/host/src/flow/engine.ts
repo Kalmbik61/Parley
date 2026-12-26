@@ -10,11 +10,11 @@ import { access, constants, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  FLOW_ROLE_DRAFTS, TASK_SYSTEM, beginFlowCapture, beginFlowStage, buildFlowBrief, finishFlowStage, finishFlowStop, flowAnswers, flowAttemptEnded, flowRemarks, flowReminded, keepFlowCopy, knownTaskProject,
-  lastFlowCapture, openFlowRuns, projectFlowAttempts, publishFlow, readFlowAttempt, readFlowAttempts, readFlowCriteria, readFlowDecisions,
+  FLOW_ROLE_DRAFTS, TASK_SYSTEM, beginFlowCapture, beginFlowStage, buildFlowBrief, finishFlowStage, finishFlowStop, flowAnswers, flowAttemptEnded, flowRemarks, flowReminded, flowStagePlan, flowTalker, keepFlowCopy, knownTaskProject,
+  lastFlowCapture, openFlowRuns, projectFlowAttempts, publishFlow, readFlowAttempt, readFlowAttempts, readFlowChoice, readFlowCriteria, readFlowDecisions, readFlowDiscussion,
   readFlowProcess, readFlowProcessStep, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readFlowStep, readFlowSteps, readMap, readTask, readTaskProject, recordFlowAttempt,
   remindFlow, settleFlowStep, waitFlow,
-  type FlowAttempt, type FlowAttemptStage, type FlowEngineWait, type FlowLaunch, type FlowPendingStep, type FlowRun,
+  type FlowAttempt, type FlowAttemptStage, type FlowChoice, type FlowEngineWait, type FlowFindings, type FlowLaunch, type FlowPendingStep, type FlowRun,
   type ParsedAgent, type ParleyAgent, type SessionActivity, type SessionNeed, type TaskCommand, type WorktreeInfo,
 } from '@parley/core';
 import type { SendResult, SessionRef, TaskFlowCopyRemoval } from '@parley/protocol';
@@ -411,6 +411,20 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     return { remarks, ...(hint ? { hint } : {}) };
   }
 
+  /** Что решили по анализу: это читает и разбор изменения, и каждый его этап. */
+  const decidedOf = (findings: FlowFindings, { option, note }: FlowChoice) => ({ answer: findings.answer, option: option === null ? null : findings.options[option]!, note });
+
+  /** Кто говорит и что он слышал: мнения дают вслепую, ответы и выводы — по всему, что сказано. */
+  function talkOf(run: FlowRun, part: string, criteriaVersion: number): NonNullable<Parameters<typeof buildFlowBrief>[0]['talk']> {
+    const speaker = (of: string): string => {
+      const at = flowTalker(of);
+      const { agent } = run.stages[at]!;
+      return run.stages.filter((one) => one.agent === agent).length > 1 ? `${agent} (${at + 1})` : agent;
+    };
+    if (part.startsWith('position:')) return { speaker: speaker(part) };
+    return { speaker: speaker(part), said: readFlowDiscussion(db(), run.taskId, run.id, criteriaVersion).map((one) => ({ speaker: speaker(one.part), text: one.text })) };
+  }
+
   async function advance(projectPath: string, runId: string): Promise<void> {
     const run = readFlowRun(db(), runId)!;
     const step = readFlowStep(db(), runId);
@@ -421,10 +435,10 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       const branch = await issueBranch(projectPath, task.number, headSha);
       return void await publishFlow(db(), commandOf(run.projectId), runId, { branch, sha: headSha });
     }
-    const { stage } = step;
+    const { stage, part } = step;
     const setup = (agent: string, detail: string) =>
       waitFlow(db(), commandOf(run.projectId), { taskId: run.taskId, runId }, { reason: 'setup', stage, agent, detail });
-    const plan = run.stages.find((one) => one.stage === stage)!;
+    const plan = flowStagePlan(run, stage, part)!;
     const head = await readFlowHead(projectPath, runId);
     if (head !== headSha && (head !== null || (await moveFlowHead(projectPath, runId, null, headSha)).status === 'conflict')) {
       return void await setup(plan.agent, hostText('flowHeadMoved').english);
@@ -435,12 +449,15 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       if ('problem' in choice) { first ??= choice.problem; continue; }
       await tidy(projectPath, task.id);
       const { remarks, hint } = feedback(run);
+      const decided = run.route === 'change' ? readFlowChoice(db(), task.id) : null;
       const launch = launchOf(randomUUID(), stage, choice.agent, {
         taskId: task.id, criteriaVersion: task.criteriaVersion, title: task.title, request: task.description,
         criteria: readFlowCriteria(db(), task.id).filter(({ removedAt }) => removedAt === null), judgesCriteria: !run.stages.some((one) => one.stage === 'test'),
         ...(stage === 'develop' ? { remarks, ...(hint === undefined ? {} : { hint }) } : {}),
+        ...(run.route === 'analysis' ? { talk: talkOf(run, part ?? '', task.criteriaVersion) } : {}),
+        ...(decided === null ? {} : { decided: decidedOf(decided.findings, decided.choice) }),
       });
-      return void await beginFlowStage(db(), commandOf(run.projectId), { runId, stage, headSha }, { ...launch, ...(first === undefined ? {} : { instead: english(first) }) });
+      return void await beginFlowStage(db(), commandOf(run.projectId), { runId, stage, part, headSha }, { ...launch, ...(first === undefined ? {} : { instead: english(first) }) });
     }
     await setup(plan.agent, english(first!));
   }
@@ -577,14 +594,18 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       const request = [task.description,
         ...(ask.criteria.length ? [`The person will accept it when:\n${ask.criteria.map((one) => `- ${one}`).join('\n')}`] : []),
         ...(ask.wishes.trim() ? [`Wishes of the person about the team:\n${ask.wishes.trim()}`] : [])].join('\n\n');
+      const found = ask.chosen && readFlowResult(db(), ask.chosen.attemptId)?.output as FlowFindings | null | undefined;
+      if (ask.chosen && (!found || (ask.chosen.option !== null && found.options[ask.chosen.option] === undefined))) throw new HostError('conflict', hostText('flowChanged'));
       return { baseSha: head.head, launch: launchOf(randomUUID(), 'parse', lead.agent, {
-        taskId, criteriaVersion: task.criteriaVersion, title: task.title, request, criteria: readFlowCriteria(db(), taskId).filter(({ removedAt }) => removedAt === null),
-        agents: lead.roster,
+        // Условия анализа говорили, что должен покрыть ответ: к изменению они не относятся.
+        taskId, criteriaVersion: task.criteriaVersion, title: task.title, request, criteria: found ? [] : readFlowCriteria(db(), taskId).filter(({ removedAt }) => removedAt === null),
+        agents: lead.roster, ...(found ? { decided: decidedOf(found, ask.chosen!) } : {}),
       }) };
     },
     proposalProblems(projectPath, attempt, output) {
-      const criteria = readFlowCriteria(db(), attempt.taskId).filter(({ author, removedAt }) => author === 'human' && removedAt === null).map(({ text }) => text);
-      return orchestrator.problems(projectPath, output, [...new Set([...attempt.input?.criteria ?? [], ...criteria])]);
+      const implement = attempt.input?.chosen !== undefined;
+      const criteria = implement ? [] : readFlowCriteria(db(), attempt.taskId).filter(({ author, removedAt }) => author === 'human' && removedAt === null).map(({ text }) => text);
+      return orchestrator.problems(projectPath, output, [...new Set([...attempt.input?.criteria ?? [], ...criteria])], implement);
     },
     questionProblems(projectPath, attempt, question) {
       const task = readTask(db(), attempt.projectId, attempt.taskId);

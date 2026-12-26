@@ -226,6 +226,41 @@ describe('карточка команды (7.10а): строки таблицы 
     expect(toast).not.toHaveBeenCalled();
   });
 
+  describe('анализ (7.9б)', () => {
+    const execution = { submitted: true, analysis: true, route: 'analysis' as const };
+    const found = makeTask(1, { column: 'review', execution: { ...execution, unaccepted: true, owner: { runId: 'run-1', ref: null, exclusive: true }, flow: { ...flow, state: 'review', stage: null } } });
+    const read = makeTask(1, { column: 'done', execution: { ...execution, unaccepted: false, owner: null, flow: { ...flow, state: 'released', stage: null } } });
+    const findings = { attemptId: 'attempt-5', answer: 'A', options: [{ title: 'One', text: 'x' }, { title: 'Two', text: 'y' }], disagreements: [], unknown: [] };
+
+    it('«Close as read» идёт своей командой и без вопроса, в Backlog — остановкой с вопросом; набором анализ не переносят', async () => {
+      const { actions, flowed, asked } = await setup(found);
+      expect(await actions.move(found, 'done')).toBe(true);
+      expect(asked).not.toHaveBeenCalled();
+      expect(flowed).toHaveBeenLastCalledWith('tasks.flow.closeFindings', expect.objectContaining({ taskId: found.id, version: found.version, runId: 'run-1' }));
+      expect(await actions.bulkMove([found.id], 'done')).toEqual([found.id]);
+      expect(await actions.move(found, 'backlog')).toBe(true);
+      expect(flowed).toHaveBeenLastCalledWith('tasks.flow.stop', expect.objectContaining({ to: 'backlog' }));
+    });
+
+    it.each([[found, 'review'], [read, 'done']] as const)('перенос в In progress спрашивает вариант и отдаёт его команде: %#', async (task, column) => {
+      const { actions, flowed, asked, sent } = await setup(task, undefined, async () => ({ note: 'Today', option: 1 }));
+      flowed.mockResolvedValueOnce({ discussion: { runId: 'run-1', findings } });
+      expect(await actions.move(task, 'in-progress')).toBe(true);
+      expect(asked.mock.calls[0]![0]).toMatchObject({ options: findings.options, note: false });
+      expect(flowed).toHaveBeenLastCalledWith('tasks.flow.implement', expect.objectContaining({ runId: 'run-1', column, attemptId: 'attempt-5', option: 1, note: 'Today' }));
+      expect(sent).not.toHaveBeenCalled();
+    });
+
+    it('передумал или выводы уже другие — ничего не отправлено', async () => {
+      const { actions, flowed } = await setup(found, undefined, async () => null);
+      flowed.mockResolvedValueOnce({ discussion: { runId: 'run-1', findings } });
+      expect(await actions.move(found, 'in-progress')).toBe(false);
+      flowed.mockResolvedValueOnce({ discussion: { runId: 'run-2', findings } });
+      expect(await actions.move(found, 'in-progress')).toBe(false);
+      expect(flowed.mock.calls.map(([method]) => method)).toEqual(['tasks.flow.get', 'tasks.flow.get']);
+    });
+  });
+
   it('из Done в Backlog — обычный перенос; вручную в Review нельзя; отказ хоста показан его словами', async () => {
     const done = await setup(accepted);
     expect(await done.actions.move(accepted, 'backlog')).toBe(true);

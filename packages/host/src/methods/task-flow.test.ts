@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   TaskStoreError, acceptFlow, askFlow, beginFlowStage, closeWorkDb, createTask, createWorktree, finishFlowStage, finishFlowStop, keepFlowCopy, openTaskProject, plannedWorktree, publishFlow, readFlowAttempt, readFlowAttempts,
-  readFlowDecisions, readFlowRun, readTask, readTaskProject, recordFlowAttempt, submitFlow, waitFlow, workDb,
+  readFlowDecisions, readFlowRun, readFlowStep, readTask, readTaskProject, recordFlowAttempt, submitFlow, waitFlow, workDb,
 } from '@parley/core';
 import type { FlowProposalContent, FlowStage, FlowSubmit, TaskCommand } from '@parley/core';
 import { FLOW_TASKS_FEATURE, taskFlowMethodSchemas } from '@parley/protocol';
@@ -141,7 +141,7 @@ describe('предложение и Start', () => {
     const first = await call('tasks.flow.request', ask);
     expect(first).toMatchObject({ projectId, run: null, attempts: [], result: null, proposal: { version: 1, state: 'parsing', content: null, attempt: { stage: 'parse', state: 'reserved', agent: 'parley:lead' } } });
     expect(await call('tasks.flow.request', ask)).toEqual(first);
-    expect(engine.planParse.mock.calls).toEqual([[project, task.id, null, { criteria: ['Works'], wishes: 'Fast' }]]);
+    expect(engine.planParse.mock.calls).toEqual([[project, task.id, null, { criteria: ['Works'], wishes: 'Fast', chosen: undefined }]]);
     expect((await send('tasks.flow.request', { ...ask, commandId: 'other' })).error).toMatchObject(code('task-conflict'));
 
     const parse = await running(first.proposal!.attempt!.id);
@@ -150,7 +150,7 @@ describe('предложение и Start', () => {
     await recordFlowAttempt(workDb(), system(), parse, 'die');
     const again = await call('tasks.flow.request', { ...command(task.id), version: 1 });
     expect(again.questions).toEqual([]);
-    expect(engine.planParse).toHaveBeenLastCalledWith(project, task.id, null, { criteria: ['Works'], wishes: 'Fast' });
+    expect(engine.planParse).toHaveBeenLastCalledWith(project, task.id, null, { criteria: ['Works'], wishes: 'Fast', chosen: undefined });
     expect(readFlowAttempt(workDb(), again.proposal!.attempt!.id)?.input).toEqual({ criteria: ['Works'], wishes: 'Fast', created: true });
     expect(engine.wake.mock.calls.at(-1)).toEqual([project]);
     expect(cardChanged.mock.calls.at(-1)).toEqual([project, task.number]);
@@ -216,6 +216,62 @@ describe('предложение и Start', () => {
   });
 });
 
+describe('анализ', () => {
+  const FINDINGS = { answer: 'Take the first', options: [{ title: 'First', text: 'Less work' }], disagreements: [], unknown: ['The price'] };
+  async function speak(runId: string): Promise<void> {
+    const step = readFlowStep(workDb(), runId);
+    if (step?.kind !== 'stage') throw new Error('no stage');
+    const { attempt } = await beginFlowStage(workDb(), system(), { runId, stage: step.stage, part: step.part, headSha: HEAD }, launch());
+    await submit(await running(attempt.id), step.stage === 'findings' ? { output: FINDINGS } : {});
+  }
+  async function analysed(open: Window) {
+    const { taskId, proposal } = await proposed(open);
+    const edited = await open.call('tasks.flow.edit', { ...command(taskId), version: proposal!.version, content: { ...content(['discuss', 'discuss']), route: 'analysis' } });
+    const { run } = await open.call('tasks.flow.start', { ...command(taskId), version: card(taskId).version, proposalVersion: edited.proposal!.version });
+    return { taskId, runId: run!.id };
+  }
+
+  it('состояние несёт реплики по порядку, сколько их всего, вендоров и выводы; после «Implement» они остаются', async () => {
+    const open = await window();
+    const { taskId, runId } = await analysed(open);
+    const get = () => open.call('tasks.flow.get', { projectId, taskId });
+    expect(await get()).toMatchObject({ run: { route: 'analysis' }, discussion: null });
+    await speak(runId);
+    expect((await get()).discussion).toMatchObject({ runId, total: 3, remarks: [{ part: 'position:1', agent: 'parley:dev' }], findings: null });
+    for (let i = 0; i < 3; i += 1) await speak(runId);
+    const { discussion } = await get();
+    expect(discussion).toMatchObject({ remarks: [{ part: 'position:1' }, { part: 'position:2' }, { part: 'reply:2' }], findings: FINDINGS });
+    expect(discussion!.vendors).toHaveLength(1);
+
+    const seen = { version: card(taskId).version, runId };
+    const go = { ...command(taskId), ...seen, column: 'review', attemptId: discussion!.findings!.attemptId, option: 0, note: 'Today' };
+    engine.planParse.mockRejectedValueOnce(new HostError('conflict', hostText('flowAgentLimit', { provider: 'Vendor' }), { code: 'flow-not-ready' }));
+    expect((await open.send('tasks.flow.implement', go)).error).toMatchObject(code('flow-not-ready'));
+    expect(card(taskId).column).toBe('review');
+    const next = await open.call('tasks.flow.implement', go);
+    expect(await open.call('tasks.flow.implement', go)).toEqual(next);
+    const chosen = { attemptId: go.attemptId, option: 0, note: 'Today' };
+    expect(engine.planParse).toHaveBeenLastCalledWith(project, taskId, null, { criteria: [], wishes: 'Fast', chosen });
+    expect(next).toMatchObject({ proposal: { state: 'parsing' }, run: { id: runId, releasedAt: expect.any(String) }, discussion: { findings: FINDINGS } });
+    expect(card(taskId)).toMatchObject({ column: 'backlog', closed: null });
+    // Разбор сорвался: заново — по тем же выводам, а новый запрос человека их отменяет.
+    await recordFlowAttempt(workDb(), system(), await running(next.proposal!.attempt!.id), 'die');
+    const again = await open.call('tasks.flow.request', { ...command(taskId), version: card(taskId).version });
+    expect(engine.planParse).toHaveBeenLastCalledWith(project, taskId, null, { criteria: [], wishes: 'Fast', chosen });
+    expect(readFlowAttempt(workDb(), again.proposal!.attempt!.id)?.input).toMatchObject({ chosen });
+  });
+
+  it('прочитанный анализ закрывают без приёмки; устаревшая версия карточки не пройдёт', async () => {
+    const open = await window();
+    const { taskId, runId } = await analysed(open);
+    for (let i = 0; i < 4; i += 1) await speak(runId);
+    const version = card(taskId).version;
+    expect((await open.send('tasks.flow.closeFindings', { ...command(taskId), version: version - 1, runId })).error).toMatchObject(code('task-conflict'));
+    await open.call('tasks.flow.closeFindings', { ...command(taskId), version, runId });
+    expect(card(taskId)).toMatchObject({ column: 'done', closed: { kind: 'analysis' } });
+  });
+});
+
 describe('остановки', () => {
   it('причины возврата от тестов и рецензента видны по кругам, и пока новой разработки ещё нет', async () => {
     const open = await window();
@@ -242,8 +298,8 @@ describe('остановки', () => {
     const test = await stage(runId, 'test');
     const view = await open.call('tasks.flow.get', { projectId, taskId });
     expect(view.attempts).toEqual([
-      { id: develop, stage: 'develop', state: 'finished', agent: 'parley:dev', model: 'm-1', copyPath: `/copies/${develop}`, workId: 'w-9', sessionId: develop },
-      { id: test, stage: 'test', state: 'running', agent: 'parley:dev', model: 'm-1', copyPath: `/copies/${test}`, workId: 'w-9', sessionId: test },
+      { id: develop, stage: 'develop', part: '', state: 'finished', agent: 'parley:dev', model: 'm-1', copyPath: `/copies/${develop}`, workId: 'w-9', sessionId: develop },
+      { id: test, stage: 'test', part: '', state: 'running', agent: 'parley:dev', model: 'm-1', copyPath: `/copies/${test}`, workId: 'w-9', sessionId: test },
     ]);
     expect(view.result).toBe(`Done ${develop}`);
     // Агент разбора из списка пропал, но свою работу сделал.

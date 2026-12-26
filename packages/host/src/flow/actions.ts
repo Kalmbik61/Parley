@@ -1,5 +1,5 @@
 /** Что методам окна (7.3е) нужно от движка флоу (`engine.ts`, 7.3г). Записи делают команды ядра, движок их доводит. */
-import type { FlowLaunch, FlowPermissionMode, FlowStage, FlowStagePlan } from '@parley/core';
+import type { FlowChoice, FlowLaunch, FlowPermissionMode, FlowStage, FlowStagePlan } from '@parley/core';
 import type { TaskFlowCopyRemoval } from '@parley/protocol';
 import type { HostText } from '../host-text.js';
 
@@ -10,9 +10,9 @@ export interface FlowEngine {
   wake(projectPath: string): void;
   /**
    * Готовность агента, текст задания и HEAD проекта для разбора; `agent: null` — выбирает движок. Не готов — `HostError` с причиной.
-   * `ask` — условия и пожелания из новой задачи.
+   * `ask` — условия и пожелания из новой задачи; `chosen` — разбор готовит изменение по выводам анализа.
    */
-  planParse(projectPath: string, taskId: string, agent: string | null, ask: { criteria: readonly string[]; wishes: string }): Promise<{ launch: FlowLaunch; baseSha: string }>;
+  planParse(projectPath: string, taskId: string, agent: string | null, ask: { criteria: readonly string[]; wishes: string; chosen?: FlowChoice | undefined }): Promise<{ launch: FlowLaunch; baseSha: string }>;
   /**
    * До Start: HEAD, число незакоммиченных файлов и что мешает этапам (git, вход, лимит, доверие, режим). Без git и без
    * коммита — тоже ответ, с причиной у `stage: null`.

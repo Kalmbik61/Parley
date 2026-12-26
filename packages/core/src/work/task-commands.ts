@@ -10,7 +10,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { validateBacklogInput } from './backlog.js';
 import { ALIVE_STATES } from './board-dispatch.js';
 import { revokeFlowProposal } from './flow-effects.js';
-import { readFlowAttempts, readFlowRun, type FLOW_RUN_STATES, type FlowStage, type FlowWaitReason } from './flow-store.js';
+import { readFlowAttempts, readFlowRun, type FLOW_RUN_STATES, type FlowRoute, type FlowStage, type FlowWaitReason } from './flow-store.js';
 import { sql } from './sql-statements.js';
 import { isRoomArchived, isRoomClosed } from './rooms.js';
 import { SharedStateError, WorkNotFoundError, readTransaction, viewMap, writeLocked } from './store.js';
@@ -595,9 +595,11 @@ const readTaskWork = (db: DatabaseSync, { projectId, id }: Task): TaskWork => wo
 export interface TaskMoveSummary extends TaskWork {
   /** `ref: null` — запуск ещё в очереди. `exclusive` — запуск выделен под карточку. `runId` с `ref` окно вернёт в `TaskMove.run`. */
   owner: { runId: string; ref: string | null; exclusive: boolean } | null;
-  /** Вида «анализ» в карточке пока нет. */
-  analysis: false;
-  /** Команда агентов на карточке: открытый запуск, а у карточки в Done — ещё и принятый (Return требует его). */
+  /** Последней карточку вела команда, и вела анализ: принимать и возвращать в нём нечего. */
+  analysis: boolean;
+  /** Чем занята команда: по готовому предложению, а без него — по её последнему запуску, в том числе закрытому. */
+  route?: FlowRoute | undefined;
+  /** Команда агентов на карточке: открытый запуск, а у карточки в Done — ещё и принятый (Return требует его) или прочитанный анализ (из него делают «Implement»). */
   flow?: TaskFlowSummary | undefined;
   /** Команда до Start: Оркестратор читает запрос или предложение готово. */
   /** `asks` — разбор задал человеку вопрос и ждёт ответа. */
@@ -622,7 +624,7 @@ function flowSummaries(db: DatabaseSync, projectId: string): Map<string, TaskFlo
   const waiting: { taskId: string; queueSeq: number }[] = [];
   const rows = sql(db, `SELECT id FROM task_runs r WHERE project_id = ? AND kind = 'flow'
     AND generation = (SELECT MAX(generation) FROM task_runs WHERE task_id = r.task_id)
-    AND (released_at IS NULL OR EXISTS (SELECT 1 FROM tasks t WHERE t.id = r.task_id AND t.board_column = 'done' AND t.closed_kind = 'accepted'))`).all(projectId);
+    AND (released_at IS NULL OR EXISTS (SELECT 1 FROM tasks t WHERE t.id = r.task_id AND t.board_column = 'done' AND t.closed_kind IN ('accepted', 'analysis')))`).all(projectId);
   for (const row of rows) {
     const run = readFlowRun(db, String(row['id']))!;
     const attempt = readFlowAttempts(db, run.taskId).findLast((item) => item.runId === run.id);
@@ -634,6 +636,9 @@ function flowSummaries(db: DatabaseSync, projectId: string): Map<string, TaskFlo
   waiting.sort((a, b) => a.queueSeq - b.queueSeq).forEach((item, index) => { found.get(item.taskId)!.queue = index + 1; });
   return found;
 }
+/** Вела ли карточку последней команда с маршрутом «Анализ». */
+const analysedLast = (db: DatabaseSync, last: TaskRun | null): boolean => last?.kind === 'flow' && readFlowRun(db, last.id)?.route === 'analysis';
+
 /** Сводки по ID карточек проекта. Нет в ответе — агенты карточку не трогали. */
 export function readTaskMoveStates(db: DatabaseSync, projectId: string): Map<string, TaskMoveSummary> {
   return readTransaction(db, () => {
@@ -651,9 +656,17 @@ export function readTaskMoveStates(db: DatabaseSync, projectId: string): Map<str
       return known;
     };
     for (const [taskId, flow] of flowSummaries(db, projectId)) summary(taskId).flow = flow;
-    for (const row of sql(db, "SELECT task_id, state, version, reason FROM flow_proposals WHERE project_id = ? AND state IN ('parsing', 'ready', 'failed')").all(projectId)) {
+    for (const row of sql(db, `SELECT task_id, route, generation = (SELECT MAX(generation) FROM task_runs WHERE task_id = r.task_id) AS last FROM task_runs r
+      WHERE project_id = ? AND kind = 'flow' ORDER BY generation`).all(projectId)) {
+      const known = summary(String(row['task_id']));
+      known.route = (row['route'] ?? undefined) as FlowRoute | undefined;
+      known.analysis = row['last'] === 1 && row['route'] === 'analysis';
+    }
+    for (const row of sql(db, "SELECT task_id, state, version, reason, CASE WHEN state = 'ready' THEN json_extract(content_json, '$.route') END AS route FROM flow_proposals WHERE project_id = ? AND state IN ('parsing', 'ready', 'failed')").all(projectId)) {
       const state = row['state'] as 'parsing' | 'ready' | 'failed';
-      summary(String(row['task_id'])).proposal = {
+      const known = summary(String(row['task_id']));
+      if (row['route'] !== null) known.route = row['route'] as FlowRoute;
+      known.proposal = {
         state, version: Number(row['version']), ...(row['reason'] === 'question' ? { asks: true as const } : {}),
         // Разбор не состоялся: карточка называет причину, а не молчит.
         ...(state === 'failed' && typeof row['reason'] === 'string' ? { reason: row['reason'] } : {}),
@@ -830,7 +843,7 @@ function planMove(db: DatabaseSync, project: TaskProject, change: TaskChange, mo
   const stored = sql(db, "SELECT state FROM flow_proposals WHERE task_id = ? AND state IN ('parsing', 'ready')").get(task.id)?.['state'];
   const proposal = (stored ?? null) as 'parsing' | 'ready' | null;
   const decision = decideTaskMove(
-    { from: task.column, owner: run && { exclusive: isExclusive(run) }, ...work, analysis: false, proposal, rule }, move.toColumn);
+    { from: task.column, owner: run && { exclusive: isExclusive(run) }, ...work, analysis: analysedLast(db, last), proposal, rule }, move.toColumn);
   const set = (values: readonly string[]): string => [...new Set(values)].sort().join();
   if (!decision.allowed || set(decision.requires) !== set(move.requires ?? [])) throw conflict();
   if (decision.requires.includes('return-note') !== (move.note !== undefined)) throw conflict();

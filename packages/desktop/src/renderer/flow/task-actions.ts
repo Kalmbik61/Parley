@@ -5,17 +5,25 @@
 import { toast } from 'sonner';
 import { decideTaskMove, type TaskMoveState } from '@parley/core/task-move';
 import type { TaskColumn } from '@parley/core';
-import type { TaskFlowMethodName, TaskFlowMethodParams, TaskMethodParams, TaskMethodResults } from '@parley/protocol';
+import type { TaskFlowMethodName, TaskFlowMethodParams, TaskFlowMethodResults, TaskMethodParams, TaskMethodResults } from '@parley/protocol';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
+import { implementQuestion } from './Discussion.js';
 import { columnTitle, moveOption, type MoveNames } from './move-text.js';
 import { moveNeighbours } from './filters.js';
 import { tasksByColumn, type FlowTask } from './task-model.js';
 import type { FlowBridge, TaskStore } from './task-store.js';
 
-export interface MoveQuestion { title: string; text: string; note: boolean; confirm?: string; alternative?: string }
+export interface MoveQuestion {
+  title: string; text: string; note: boolean; confirm?: string; alternative?: string;
+  /** Поле, которое можно оставить пустым. */
+  hint?: string;
+  /** Выбрать надо один; отмечен первый. */
+  options?: readonly { title: string; text: string }[];
+}
+export interface MoveAnswer { note: string; alternative?: boolean; option?: number }
 /** `null` — человек отказался. */
-export type AskMove = (question: MoveQuestion) => Promise<{ note: string; alternative?: boolean } | null>;
+export type AskMove = (question: MoveQuestion) => Promise<MoveAnswer | null>;
 
 export interface MoveRequest {
   /** Перед какой задачей колонки встать; `null` — в конец. */
@@ -114,10 +122,38 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
       void store.refresh().finally(done);
     }
   };
+  const flowCall = bridge.call as unknown as <M extends TaskFlowMethodName>(method: M, params: TaskFlowMethodParams<M>) => Promise<TaskFlowMethodResults[M]>;
+  /** «Implement» переносом в In progress: какой вариант делать, человек выбирает по выводам. */
+  const implement = async (task: FlowTask, scheduled: string | undefined): Promise<boolean> => {
+    const { projectId } = store.getState();
+    const { flow } = task.execution;
+    if (projectId === null || flow === undefined || busy.has(task.id)) return false;
+    busy.add(task.id);
+    let view: TaskFlowMethodResults['tasks.flow.get'];
+    try {
+      view = await flowCall('tasks.flow.get', { projectId, taskId: task.id });
+    } catch (error) {
+      return fail(error);
+    } finally {
+      busy.delete(task.id);
+    }
+    const findings = view.discussion?.findings;
+    if (view.discussion?.runId !== flow.runId || findings == null) { toast(S.flow.panel.conflict); void store.refresh(); return false; }
+    const asked = implementQuestion(`${task.number} ${task.title}`, findings);
+    const answer = await options.ask(scheduled === undefined ? asked : { ...asked, text: `${S.flow.cancelStart} ${asked.text}` });
+    if (answer === null) return false;
+    return write(task.id, async commandId => {
+      if (scheduled !== undefined) await cancelStart(scheduled);
+      await flowCall('tasks.flow.implement', {
+        projectId, commandId, taskId: task.id, version: task.version, runId: flow.runId, column: task.column === 'done' ? 'done' : 'review',
+        attemptId: findings.attemptId, option: answer.option ?? null, ...(answer.note === '' ? {} : { note: answer.note }),
+      });
+    }, true);
+  };
   /** Команда `tasks.flow.*` вместо переноса; `null` — это обычный перенос. */
   const teamCommand = (task: FlowTask, to: TaskColumn, requires: readonly string[], note: string | undefined):
     ((command: { projectId: string; commandId: string; taskId: string }) => Promise<unknown>) | null => {
-    const call = bridge.call as unknown as <M extends TaskFlowMethodName>(method: M, params: TaskFlowMethodParams<M>) => Promise<unknown>;
+    const call = flowCall;
     const { flow, proposal } = task.execution;
     if (requires.includes('start-proposal') && proposal !== undefined) {
       return command => call('tasks.flow.start', { ...command, version: task.version, proposalVersion: proposal.version });
@@ -131,6 +167,7 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
     // Принятый запуск закрыт: дальше карточка переносится как обычная.
     if (flow.state === 'released') return null;
     if (requires.includes('accept')) return command => call('tasks.flow.accept', { ...command, ...seen });
+    if (to === 'done' && task.column === 'review' && task.execution.analysis) return command => call('tasks.flow.closeFindings', { ...command, version: task.version, runId: flow.runId });
     return to === 'backlog' || to === 'done' ? command => call('tasks.flow.stop', { ...command, runId: flow.runId, to }) : null;
   };
   const cancelStart = (rowId: string): Promise<unknown> =>
@@ -165,7 +202,9 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
       if (projectId === null || tasks.length === 0) return [];
       // Всё, о чём надо спрашивать по задаче, кроме запуска агента, набором не делается.
       const rows = tasks.map(task => ({ task, decision: decideTaskMove(state(task), to) }));
-      const single = rows.filter(({ task, decision }) => !decision.allowed || decision.requires.some(item => item !== 'start-rule') || options.scheduled?.(task) !== undefined);
+      const single = rows.filter(({ task, decision }) => !decision.allowed || decision.requires.some(item => item !== 'start-rule') || options.scheduled?.(task) !== undefined
+        // Анализ закрывает и отдаёт на изменение его команда: у неё свой вопрос.
+        || (task.execution.analysis && task.execution.flow !== undefined && (task.execution.flow.state !== 'released' || decision.offers.length > 0)));
       if (single.length > 0) {
         const text = S.flow.bulk.single(single.map(row => row.task.number).join(', '));
         const answer = await options.ask({ title: columnTitle(to), text, note: false, confirm: S.flow.bulk.deselectThese });
@@ -207,6 +246,7 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
       const decision = decideTaskMove(facts, to);
       if (!decision.allowed) { toast(moveOption(facts, to).text); return false; }
       if (busy.has(task.id)) return false;
+      if (decision.offers.includes('implement')) return implement(task, scheduled);
       // Переносы подряд: следующий берёт версию порядка после того, как прежний перечитан.
       while (reorder !== null) await reorder;
       // Порядок, который видел человек: его версия уйдёт с командой.

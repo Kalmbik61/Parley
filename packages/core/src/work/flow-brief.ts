@@ -2,9 +2,10 @@
  * Задания этапов флоу и разбор их сдачи (спецификация движка 2026-12-25, §5.1, §5.5; задача 7.4а). Чистые функции: кого
  * выбрать и можно ли убрать этап, решает хост (7.4б). Тексты заданий английские; вендоров здесь нет.
  */
+import { FLOW_TALKERS } from './flow-rules.js';
 import {
-  FLOW_AUTHORS, FLOW_ROUTES, FLOW_STAGES, FLOW_VERDICTS,
-  type FlowAttemptStage, type FlowProposalContent, type FlowReviewOutput, type FlowVerdict,
+  FLOW_AUTHORS, FLOW_ROUTES, FLOW_VERDICTS,
+  type FlowAttemptStage, type FlowFindings, type FlowProposalContent, type FlowReviewOutput, type FlowVerdict,
 } from './flow-store.js';
 
 /** Название задачи команды — не длиннее (план, 7.1, пункт 7). */
@@ -17,17 +18,25 @@ Read the request to its last line before you decide: people often explain first 
 
 Title: the result the person wants, in your own words, as one short phrase. Not the first words of the request, and not the story behind it.
 
-Criteria: what someone can check by running the result or looking at it, one thing in each. Keep every condition the person gave. Do not retell the request and do not add wishes of your own.
+Route: "change" when the request says what must change in the project. "analysis" when the person only wants to know something, or when it is not clear what should change: agents discuss it, hand in findings and leave the project as it is, and the person decides what to do with them. Never turn an unclear request into a change yourself.
 
-Team: always "develop", "test" and "review". Only the person can remove a stage, before the start; if they asked to skip one, keep it and say in its \`why\` that they can remove it.
+Criteria: for a change, what someone can check by running the result or looking at it, one thing in each. For an analysis, what the answer must cover, or [] if the question itself is enough. Keep every condition the person gave. Do not retell the request and do not add wishes of your own.
+
+Team for a change: always "develop", "test" and "review". Only the person can remove a stage, before the start; if they asked to skip one, keep it and say in its \`why\` that they can remove it.
+Team for an analysis: "discuss" two or three times, once for each agent that takes part. The first one also writes the findings. Take agents of different vendors if you can. The same agent may take part twice if there is no other: these are separate sessions.
 Choose agents by what their descriptions say. If you can, give test and review to an agent of another vendor than the developer. This is a wish of Parley, not a condition of the person: if no fitting agent is of another vendor, take one of the same vendor, say so in \`why\` and go on.
 In \`spares\` put other agents that could do the stage, or [] if there are none. In \`why\` say in one sentence why this agent fits.
 
 Ask the person instead of guessing when:
-- the request does not say what must change, or two readings of it would give different results;
-- the person only wants to know something: this team can only change the project, so ask what to change and do not offer an answer without a change;
+- it is clear that something must change, but two readings of the request would give different results;
 - the person named an agent or set a condition in the request that you cannot follow, for example the agent is not available.
 Do not ask about details that the project or common sense answers, or which agent to take: that is your decision.`,
+  discuss: `You are one of several agents who look into a question of the person. You do not change the project.
+Find the answer in the project itself: read the code, run it if that helps, and name the files that show it. Say what you are sure of and what you only suppose.
+If there is a choice to make, say which option you would take and why, and what speaks against it.`,
+  findings: `You close the discussion of several agents and write the findings for the person. You do not change the project.
+You took part in it yourself, so be fair to the others: check what they said in the project before you agree or disagree.
+Do not hide a disagreement and do not settle it by leaving it out: the person decides.`,
   develop: `You make the change the task asks for, and only that.
 Read the code before you edit it, follow how the project already does things, and run its checks.
 Meet every criterion. Say in your summary what you changed and what you did not check.`,
@@ -40,10 +49,16 @@ For each problem write what you expected and what you got, so the developer can 
 
 const HAND_IN: Record<FlowAttemptStage, string> = {
   parse: `Send your proposal in \`output\`:
-{"title": string (at most ${FLOW_TITLE_MAX} characters), "route": "change",
+{"title": string (at most ${FLOW_TITLE_MAX} characters), "route": "change" | "analysis",
  "criteria": [{"text": string, "author": "human" | "team"}],
- "stages": [{"stage": "develop" | "test" | "review", "agent": string, "spares": string[], "why": string, "namedByHuman": boolean}]}
+ "stages": [{"stage": "develop" | "test" | "review" | "discuss", "agent": string, "spares": string[], "why": string, "namedByHuman": boolean}]}
 \`author\` is "human" for a condition the person stated. \`namedByHuman\` is true only if the person named that agent.`,
+  discuss: 'Put all you have to say in `summary`: only that text reaches the others and the person. Do not send `checks` or `output`.',
+  findings: `Send your findings in \`output\`:
+{"answer": string, "options": [{"title": string, "text": string}], "disagreements": string[], "unknown": string[]}
+\`answer\` is the answer in two or three sentences. \`options\` are the ways to go on, the one you advise first, each with what speaks for and against it; [] if there is nothing to choose. The person may ask a team to carry out one of them, so each must make sense on its own.
+\`disagreements\` say on what you and the others still differ and who thinks what; [] only if you all agree. \`unknown\` is what nobody could find out, or [].
+In \`summary\` say in one sentence how you came to this. Do not send \`checks\`.`,
   develop: 'Put what you changed and what you did not check in `summary`. Do not send `checks` or `output`.',
   test: `Send one entry in \`checks\` for every criterion:
 {"criterionId": string, "verdict": "pass" | "fail" | "not-checked", "expected"?: string, "actual"?: string, "reason"?: string, "evidence"?: string}
@@ -57,6 +72,8 @@ const PLAIN_COMMANDS = 'Run one simple command at a time, without loops, shell v
 
 const WHERE: Record<FlowAttemptStage, (folder: string) => string> = {
   parse: (folder) => `Read the project in ${folder}. Nothing you write there is kept.`,
+  discuss: (folder) => `Read the project in ${folder}. It is a throwaway copy: nothing you write there is kept. ${PLAIN_COMMANDS}`,
+  findings: (folder) => `Read the project in ${folder}. It is a throwaway copy: nothing you write there is kept. ${PLAIN_COMMANDS}`,
   develop: (folder) => `Work only in ${folder}. It is a separate copy of the project for this task. Add new commits on top: do not amend, rebase or reset the ones that were there. Do not use git stash: stashed work is not part of the result. Files ignored by git are not part of it either: before you submit, look at \`git status --ignored\` and add the ones the task needs with \`git add -f\`. Nothing inside .omc, .omx or .parley becomes part of the result. Do not push, merge or publish.`,
   test: (folder) => `Check the code in ${folder}. It is a throwaway copy: do not fix the code, nothing you write there becomes part of the result. ${PLAIN_COMMANDS}`,
   review: (folder) => `Review the code in ${folder}. It is a throwaway copy: do not fix the code, nothing you write there becomes part of the result. ${PLAIN_COMMANDS}`,
@@ -84,6 +101,10 @@ export interface FlowBriefInput {
   judgesCriteria?: boolean;
   /** Разбору: из кого выбирать. */
   agents?: readonly FlowBriefAgent[];
+  /** Анализ: кто из участников говорит и что уже сказано. Без `said` он даёт своё мнение вслепую. */
+  talk?: { speaker: string; said?: readonly { speaker: string; text: string }[] };
+  /** Изменение по выводам анализа: ответ, выбранный вариант и слова человека к нему. */
+  decided?: { answer: string; option: { title: string; text: string } | null; note?: string | undefined };
 }
 export interface FlowAnswer { question: string; answer: string }
 export interface FlowBriefAgent {
@@ -106,12 +127,26 @@ export function buildFlowBrief(input: FlowBriefInput): string {
     section('Your role', input.instructions.trim()),
     section('Task', `${input.title}\n\n${input.request}`),
   ];
+  if (input.decided) {
+    const { answer, option, note } = input.decided;
+    parts.push(section('Decided after an analysis', [`A team already looked into this task and found: ${answer}`,
+      `The person read the findings and asked to carry ${option === null ? 'them out' : `out this option: ${option.title}\n${option.text}`}`,
+      ...(note ? [`The person added: ${note}`] : []),
+      ...(input.stage === 'parse' ? ['So the route is "change", the title and the criteria are about this change, and there is nothing more to analyse.'] : [])].join('\n\n')));
+  }
   if (input.criteria.length > 0) {
-    parts.push(section('Criteria', input.criteria.map((criterion, i) => `${i + 1}. [${criterion.id}] ${criterion.text}`).join('\n')));
+    parts.push(section(input.talk ? 'The answer must cover' : 'Criteria', input.criteria.map((criterion, i) => `${i + 1}. [${criterion.id}] ${criterion.text}`).join('\n')));
   }
   if (input.answers?.length) parts.push(section('Answers from the person', answered(input.answers)));
   if (input.remarks?.length) parts.push(section('Fix these', input.remarks.map((remark) => `- ${remark}`).join('\n')));
   if (input.hint) parts.push(section('Hint from the person', input.hint));
+  if (input.talk) {
+    const { speaker, said } = input.talk;
+    parts.push(said === undefined
+      ? section('Your turn', `You are ${speaker}. Other agents answer the same question separately. You do not see their answers yet, so give your own.`)
+      : section('What was said', `You are ${speaker}. ${input.stage === 'findings' ? 'This is the whole discussion.' : 'Answer the others: what you agree with, what you do not and why, and what they missed. Do not repeat your own answer.'}\n\n${
+        said.map(({ speaker: name, text: words }) => `### ${name}\n${words}`).join('\n\n')}`));
+  }
   if (input.agents?.length) {
     parts.push(section('Agents to choose from', `Use the id before the brackets.\n${input.agents.map(({ id, name, vendor, description, unavailable }) =>
       `- ${id} (${[...(name === id ? [] : [`"${name}"`]), ...(vendor === '' ? [] : [`vendor ${vendor}`]), ...(unavailable === null ? [] : [`NOT AVAILABLE: ${unavailable}`])].join(', ')}): ${description}`).join('\n')}`));
@@ -157,7 +192,7 @@ export interface FlowSubmissionInput {
 }
 
 export type FlowSubmission =
-  | { ok: true; output: FlowProposalContent | FlowReviewOutput | null; checks: FlowCheckInput[] }
+  | { ok: true; output: FlowProposalContent | FlowReviewOutput | FlowFindings | null; checks: FlowCheckInput[] }
   | { ok: false; errors: string[] };
 
 type Report = (error: string) => void;
@@ -195,7 +230,10 @@ function proposal(value: unknown, report: Report): void {
   }
   choice(source['route'], FLOW_ROUTES, 'output.route', report);
   const criteria = list(source['criteria'], 'output.criteria', report);
-  if (Array.isArray(source['criteria']) && criteria.length === 0) report('output.criteria must not be empty.');
+  const analysis = source['route'] === 'analysis';
+  if (source['route'] === 'analysis-change') report('output.route "analysis-change" is not available yet. Choose "analysis" or "change".');
+  // У анализа условия не обязательны: ответа ждёт сам вопрос.
+  if (!analysis && Array.isArray(source['criteria']) && criteria.length === 0) report('output.criteria must not be empty.');
   criteria.forEach((entry, i) => {
     const at = `output.criteria[${i}]`;
     const criterion = record(entry, at, ['text', 'author'], report);
@@ -209,15 +247,17 @@ function proposal(value: unknown, report: Report): void {
     const at = `output.stages[${i}]`;
     const stage = record(entry, at, ['stage', 'agent', 'spares', 'why', 'namedByHuman'], report);
     if (!stage) return;
-    choice(stage['stage'], FLOW_STAGES, `${at}.stage`, report);
-    if (seen.has(stage['stage'])) report(`${at}.stage is listed twice.`);
+    choice(stage['stage'], analysis ? ['discuss'] : ['develop', 'test', 'review'], `${at}.stage`, report);
+    if (!analysis && seen.has(stage['stage'])) report(`${at}.stage is listed twice.`);
     seen.add(stage['stage']);
     text(stage['agent'], `${at}.agent`, report);
     list(stage['spares'], `${at}.spares`, report).forEach((spare, j) => text(spare, `${at}.spares[${j}]`, report));
     if (typeof stage['why'] !== 'string') report(`${at}.why must be a string.`);
     if (typeof stage['namedByHuman'] !== 'boolean') report(`${at}.namedByHuman must be true or false.`);
   });
-  if (!seen.has('develop')) report('output.stages must include "develop".');
+  if (analysis) {
+    if (stages.length < FLOW_TALKERS.min || stages.length > FLOW_TALKERS.max) report(`output.stages must list "discuss" ${FLOW_TALKERS.min} or ${FLOW_TALKERS.max} times, once for each agent that takes part.`);
+  } else if (!seen.has('develop')) report('output.stages must include "develop".');
 }
 
 function review(value: unknown, report: Report): void {
@@ -229,6 +269,17 @@ function review(value: unknown, report: Report): void {
   if (source['verdict'] === 'changes' && Array.isArray(source['notes']) && notes.length === 0) {
     report('output.notes must not be empty when the verdict is "changes".');
   }
+}
+
+function findings(value: unknown, report: Report): void {
+  const source = record(value, 'output', ['answer', 'options', 'disagreements', 'unknown'], report);
+  if (!source) return;
+  text(source['answer'], 'output.answer', report);
+  list(source['options'], 'output.options', report).forEach((entry, i) => {
+    const option = record(entry, `output.options[${i}]`, ['title', 'text'], report);
+    for (const field of option ? ['title', 'text'] : []) text(option![field], `output.options[${i}].${field}`, report);
+  });
+  for (const field of ['disagreements', 'unknown']) list(source[field], `output.${field}`, report).forEach((entry, i) => text(entry, `output.${field}[${i}]`, report));
 }
 
 function checksOf(value: unknown, input: FlowSubmissionInput, report: Report): void {
@@ -259,6 +310,7 @@ export function parseFlowSubmission(input: FlowSubmissionInput): FlowSubmission 
 
   if (stage === 'parse') proposal(input.output, report);
   else if (stage === 'review') review(input.output, report);
+  else if (stage === 'findings') findings(input.output, report);
   else if (input.output !== undefined) report(`Stage "${stage}" takes no output.`);
 
   if (stage === 'test' || stage === 'review') {
@@ -269,7 +321,7 @@ export function parseFlowSubmission(input: FlowSubmissionInput): FlowSubmission 
   if (errors.length > 0) return { ok: false, errors };
   return {
     ok: true,
-    output: (input.output ?? null) as FlowProposalContent | FlowReviewOutput | null,
+    output: (input.output ?? null) as FlowProposalContent | FlowReviewOutput | FlowFindings | null,
     checks: (input.checks ?? []) as FlowCheckInput[],
   };
 }
