@@ -18,4 +18,13 @@ describe('task flow protocol', () => {
     expect([ok({}), ok({ branchSha: sha, from: 'branch' }), ok({ branchSha: null, from: 'checked' })]).toEqual([true, true, true]);
     for (const extra of [{ branchSha: sha }, { from: 'checked' }, { branchSha: null, from: 'branch' }, { remark: ' ' }, { codeSha: 'HEAD' }, { actor: 'human' }]) expect(ok(extra), JSON.stringify(extra)).toBe(false);
   });
+
+  it('правят предложение со всеми этапами изменения, а этап анализа в идущее изменение не добавить', () => {
+    const stages = ['plan', 'split', 'develop', 'test', 'review', 'report'];
+    const command = { projectId: 'p', commandId: 'c', taskId: 't' };
+    const edit = { ...command, version: 1, content: { title: 'T', route: 'change', criteria: [], stages: stages.map(stage => ({ stage, agent: 'a', spares: [], why: '', namedByHuman: false })) } };
+    expect(taskFlowMethodSchemas['tasks.flow.edit'].safeParse(edit).success).toBe(true);
+    const change = (stage: string) => taskFlowMethodSchemas['tasks.flow.change'].safeParse({ ...command, runId: 'r', attemptId: null, stages: [{ stage, was: null, agent: 'a' }] }).success;
+    expect([...stages, 'discuss', 'findings'].filter(change)).toEqual(stages);
+  });
 });

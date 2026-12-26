@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   answerFlow, askFlow, changeFlowCriteria, changeFlowStages, closeWorkDb, continueFlow, createTask, implementFlow, grantTrust, isAlive, openTaskProject, processStartedAt, readFlowAttempts, readFlowCriteria, readFlowFindings, readFlowKeptCopies, readFlowProcess,
   readFlowProposal, readFlowQuestions, readFlowRun, readFlowSteps, readMap, readTask, recordFlowAttempt, requestFlow, resumeFlow, returnFlow, saveConfig, splitFlow, startFlow, stopFlow, submitFlow, workDb,
-  type FlowAttempt, type FlowRun, type FlowStage, type FlowStagePlan, type ParleyAgent, type SessionActivity, type TaskCommand,
+  type FlowAttempt, type FlowRun, type FlowStage, type FlowStagePlan, type ParleyAgent, type SessionActivity, type TaskCommand, DEFAULT_FLOW_SETTINGS, setTaskSettings,
 } from '@parley/core';
 import { refKey, type SessionRef } from '@parley/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -311,6 +311,16 @@ describe('анализ', () => {
     expect(git('for-each-ref', 'refs/heads')).toBe(before);
   });
 
+  it('за участника говорил запасной — ему и остальным называют его имя', async () => {
+    problems = { two: { reason: 'setup', text: 'Sign in first' } as unknown as FlowAgentProblem };
+    const runId = await start([plan('discuss', { agent: 'one' }), plan('discuss', { agent: 'two', spares: ['three'] })], 'analysis');
+    await speak(runId, 'position:1');
+    const second = await speak(runId, 'position:2');
+    expect([second.agent, second.brief]).toEqual(['three', expect.stringContaining('You are three.')]);
+    expect((await speak(runId, 'reply:2')).brief).toContain('### three\nWords of position:2');
+    expect((await speak(runId, 'findings')).brief).toContain('### three\nWords of reply:2');
+  });
+
   it('«Implement»: разбор и разработчик читают выводы, выбранный вариант и прежние ответы человека', async () => {
     const runId = await start([plan('discuss', { agent: 'one' }), plan('discuss', { agent: 'two' })], 'analysis');
     const asked = await running(() => attemptsOf(runId)[0]!);
@@ -588,6 +598,85 @@ describe('части одновременно (7.9в)', () => {
     expect(files(runOf(run.id).headSha!)).toBe('a.txt\na2.txt\nbase.txt\nc2.txt\nhalf.txt');
   });
 
+  it('обрыв сразу после сдвига головы, а рядом сдана часть, начатая раньше: сливаются обе', async () => {
+    const runId = await parallel('a', 'b');
+    const [a, b] = [await partOf(runId, 'a'), await partOf(runId, 'b')];
+    await write(a, 'a2.txt', 'a\n');
+    await write(b, 'b2.txt', 'b\n');
+    await submit(a);
+    await submit(b);
+    Object.assign(crash, { at: 'moveFlowHead', when: 'after' });
+    await turn(b);
+    await until(() => crash.dead);
+    await reboot();
+    expect(files((await stageOf(runId, 'test')).baseSha!)).toBe('a.txt\na2.txt\nb2.txt\nbase.txt');
+  });
+
+  it('прерванная часть продолжает со своего снимка: готовыми в её папке названы только те, что там есть', async () => {
+    const runId = await parallel('a', 'b');
+    const [a, b] = [await partOf(runId, 'a'), await partOf(runId, 'b')];
+    await write(b, 'half.txt', 'half\n');
+    await engine.stopProcess(project, b.id);
+    await write(a, 'a2.txt', 'a\n');
+    await done(a);
+    await until(() => attemptsOf(runId).find(({ id }) => id === a.id)!.state === 'finished');
+    await changeFlowStages(db(), command(), { taskId: b.taskId, runId, attemptId: b.id }, [{ stage: 'develop', was: 'develop', agent: 'other' }]);
+    engine.wake(project);
+    const again = await partOf(runId, 'b', 2);
+    expect(existsSync(path.join(again.copyPath!, 'half.txt'))).toBe(true);
+    expect(/Already in your folder: .*Part a/.test(again.brief)).toBe(existsSync(path.join(again.copyPath!, 'a2.txt')));
+  });
+
+  it('снимок прерванной не сходится со слитыми: папка от снимка, а готовые части названы отдельно', async () => {
+    const runId = await parallel('a', 'b');
+    const [a, b] = [await partOf(runId, 'a'), await partOf(runId, 'b')];
+    await write(b, 'a.txt', 'half\n');
+    await engine.stopProcess(project, b.id);
+    await write(a, 'a.txt', 'other\n');
+    await done(a);
+    await until(() => attemptsOf(runId).find(({ id }) => id === a.id)!.state === 'finished');
+    await changeFlowStages(db(), command(), { taskId: b.taskId, runId, attemptId: b.id }, [{ stage: 'develop', was: 'develop', agent: 'other' }]);
+    engine.wake(project);
+    const again = await partOf(runId, 'b', 2);
+    expect(readFileSync(path.join(again.copyPath!, 'a.txt'), 'utf8')).toBe('half\n');
+    expect(again.brief).toContain('Already in your folder: Part base.\nAlready done, but not in your folder: Part a.');
+    const [, range] = /git diff (\S+)`/.exec(again.brief)!;
+    expect(execFileSync('git', ['-C', again.copyPath!, 'diff', '--name-only', range!], { encoding: 'utf8' })).toBe('a.txt\n');
+  });
+
+  it('голову сдвинул не Parley: ждёт только сданная часть, после «Продолжить» она сливается', async () => {
+    const runId = await parallel('a', 'b');
+    const [a, b] = [await partOf(runId, 'a'), await partOf(runId, 'b')];
+    await write(b, 'b2.txt', 'b\n');
+    const head = runOf(runId).headSha!;
+    git('update-ref', `refs/parley/flow/${runId}/head`, git('commit-tree', `${head}^{tree}`, '-p', head, '-m', 'stranger'));
+    await done(b);
+    await until(() => waitsOf(runId).includes('setup'));
+    expect([runOf(runId).waits, runOf(runId).headSha]).toEqual([[expect.objectContaining({ reason: 'setup', saving: b.id })], head]);
+    git('update-ref', `refs/parley/flow/${runId}/head`, head);
+    await done(a);
+    await until(() => attemptsOf(runId).find(({ id }) => id === a.id)!.state === 'finished');
+    expect(attemptsOf(runId).find(({ id }) => id === b.id)!.state).toBe('submitted');
+    await continueFlow(db(), command(), { taskId: b.taskId, kind: 'continue', reason: 'setup', attemptId: null });
+    engine.wake(project);
+    await stageOf(runId, 'test');
+  });
+
+  it('агент новой части не готов: сданная соседняя всё равно сливается', async () => {
+    free = 10e9;
+    const runId = await parallel('a', 'b');
+    const a = await partOf(runId, 'a');
+    await engine.settled(project);
+    problems = { develop: { reason: 'setup', text: 'Sign in first' } as unknown as FlowAgentProblem };
+    free = 1e12;
+    engine.wake(project);
+    await until(() => waitsOf(runId).includes('setup'));
+    await write(a, 'a2.txt', 'a\n');
+    await done(a);
+    await until(() => attemptsOf(runId).find(({ id }) => id === a.id)!.state === 'finished');
+    expect(files(runOf(runId).headSha!)).toBe('a.txt\na2.txt\nbase.txt');
+  });
+
   it.each([['mergePart', 'after'], ['moveFlowHead', 'after'], ['finishFlowStage', 'after'], ['redoFlowPart', 'after']])('обрыв посреди слияния (%s, %s): работа обеих частей цела и слита один раз', async (at, when) => {
     const runId = await parallel('a', 'b');
     const [a, b] = [await partOf(runId, 'a'), await partOf(runId, 'b')];
@@ -611,6 +700,33 @@ describe('части одновременно (7.9в)', () => {
   });
 });
 
+describe('план, деление и отчёт (7.9а.2)', () => {
+  it('план доходит до деления и разработчика, отчёт идёт последним и с тем, что сдал разработчик', async () => {
+    const runId = await start([plan('plan'), plan('split'), plan('develop'), plan('report')]);
+    const hand = async (attempt: FlowAttempt, summary: string, output?: unknown): Promise<void> => {
+      await submitFlow(db(), command(`${attempt.workId}/${attempt.sessionId}`), {
+        taskId: attempt.taskId, attemptId: attempt.id, criteriaVersion: attempt.criteriaVersion, summary, artifacts: [], ...(output === undefined ? {} : { output }),
+      });
+      await turn(attempt);
+    };
+    await hand(await stageOf(runId, 'plan'), 'Paint it in theme.css');
+    const split = await stageOf(runId, 'split');
+    expect(split.brief).toContain('Paint it in theme.css');
+    const [criterion] = readFlowCriteria(db(), runOf(runId).taskId);
+    await hand(split, 'One part', { parts: [{ id: 'a', title: 'Theme', criterionIds: [criterion!.id], after: [] }] });
+    const develop = await stageOf(runId, 'develop');
+    expect(develop.brief).toContain('Paint it in theme.css');
+    expect(develop.brief).toContain('You do part 1: Theme.');
+    await writeFile(path.join(develop.copyPath!, 'b.txt'), 'blue\n');
+    await hand(develop, 'Painted the button');
+    const report = await stageOf(runId, 'report');
+    expect(report.brief).toContain('Painted the button');
+    await hand(report, 'The button is blue');
+    await until(() => runOf(runId).state === 'review');
+    expect(attemptsOf(runId).map(({ stage, state }) => [stage, state])).toEqual([['plan', 'finished'], ['split', 'finished'], ['develop', 'finished'], ['report', 'finished']]);
+  });
+});
+
 describe('Оркестратор', () => {
   it('встроенный ведёт разбор без чужой инструкции; условия человека из формы и с карточки в предложении обязательны', async () => {
     const runId = await start([plan('develop')]);
@@ -628,6 +744,33 @@ describe('Оркестратор', () => {
     expect(await engine.proposalProblems(project, fresh, { ...output, criteria: [{ text: 'Fast', author: 'human' }] })).toEqual([]);
     expect(await engine.questionProblems(project, fresh, 'May dev test it?')).toHaveLength(1);
     expect(await engine.questionProblems(project, { ...fresh, input: { wishes: 'Let dev build it' } }, 'May dev test it?')).toEqual([]);
+  });
+
+  it('«Check before the start» выключен: готовое предложение стартует само и один раз; включённую проверку смена настройки не отменяет', async () => {
+    const off = { ...DEFAULT_FLOW_SETTINGS, checkBeforeStart: false };
+    const ask = async (): Promise<FlowAttempt> => {
+      const { task } = await createTask(db(), command(), { title: 'Blue button' });
+      const { launch, baseSha } = await engine.planParse(project, task.id, 'planner', { criteria: ['It is blue'], wishes: '' });
+      await requestFlow(db(), command(), { taskId: task.id, version: task.version }, launch, baseSha);
+      return running(() => readFlowAttempts(db(), task.id)[0]!);
+    };
+    const answer = async (parse: FlowAttempt): Promise<void> => {
+      await submitFlow(db(), command(`${parse.workId}/${parse.sessionId}`), {
+        taskId: parse.taskId, attemptId: parse.id, criteriaVersion: parse.criteriaVersion, summary: 'Plan', artifacts: [],
+        output: { title: 'Blue button', route: 'change', criteria: [{ text: 'It is blue', author: 'human' }], stages: [plan('develop')] },
+      });
+      await turn(parse);
+      await until(() => readFlowAttempts(db(), parse.taskId)[0]!.state === 'finished');
+    };
+    const checked = await ask();
+    await setTaskSettings(db(), command(), { stallHours: 72, previous: 72, flow: off, previousFlow: DEFAULT_FLOW_SETTINGS });
+    await answer(checked);
+    expect(readTask(db(), projectId, checked.taskId)!.column).toBe('backlog');
+
+    const unchecked = await ask();
+    await answer(unchecked);
+    await until(() => readTask(db(), projectId, unchecked.taskId)!.column === 'in-progress');
+    expect(readTask(db(), projectId, checked.taskId)!.column).toBe('backlog');
   });
 });
 

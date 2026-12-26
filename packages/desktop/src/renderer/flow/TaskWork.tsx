@@ -118,7 +118,8 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
   const human = events.filter(event => event.data?.['decision'] === 'return');
   const backs = [
     ...run.stages.flatMap(({ stage }, at) => {
-      if (stage === 'develop') return [];
+      // Назад в разработку работу отправляют только проверки.
+      if (stage !== 'test' && stage !== 'review') return [];
       const own = view.returns.filter(item => item.stage === stage);
       return [{ key: stage as string, at, from: nameOf(stage), count: own.length, why: own.at(-1)?.remarks[0] ?? '' }];
     }),

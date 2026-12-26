@@ -44,7 +44,7 @@ export const FLOW_TOOLS: Tool[] = [
     annotations,
     inputSchema: {
       type: 'object',
-      properties: { taskId: id, attemptId: id, commandId: { ...id, description: 'The one your task gives for this question.' }, text, options: { ...strings, maxItems: 10 } },
+      properties: { taskId: id, attemptId: id, commandId: { ...id, description: 'From the task' }, text, options: { ...strings, maxItems: 10 }, approval: { type: 'boolean' } },
       required: ['taskId', 'attemptId', 'commandId', 'text'],
       additionalProperties: false,
     },
@@ -57,7 +57,7 @@ export const mayUseFlowTools = (session: Pick<WorkSession, 'flowAttempt'> | unde
 interface Subject { taskId: string; attemptId: string; commandId: string }
 export type FlowToolRequest =
   | Subject & { tool: 'task_submit'; criteriaVersion: number; summary: string; artifacts: string[]; checks?: unknown; output?: unknown }
-  | Subject & { tool: 'task_ask'; text: string; options?: string[] };
+  | Subject & { tool: 'task_ask'; text: string; options?: string[]; approval?: boolean };
 
 /** Аргументы этапа. Все ошибки разом: их исправляет та же сессия. Содержание `output` и `checks` проверит сдача. */
 export function flowToolRequest(tool: string, args: Record<string, unknown>): FlowToolRequest {
@@ -73,7 +73,10 @@ export function flowToolRequest(tool: string, args: Record<string, unknown>): Fl
   if (tool === 'task_submit') {
     if (!Number.isSafeInteger(args['criteriaVersion'])) errors.push('criteriaVersion must be the number from your task.');
     lists('artifacts', 100);
-  } else if (args['options'] !== undefined) lists('options', 10);
+  } else {
+    if (args['options'] !== undefined) lists('options', 10);
+    if (args['approval'] !== undefined && typeof args['approval'] !== 'boolean') errors.push('approval must be true or false.');
+  }
   const known = Object.keys(FLOW_TOOLS.find(({ name }) => name === tool)!.inputSchema.properties!);
   for (const key of Object.keys(args)) if (!known.includes(key)) errors.push(`Unknown argument "${key}".`);
   if (errors.length > 0) throw new Error(`invalid: ${errors.join(' ')}`);

@@ -1043,6 +1043,8 @@ export const MIGRATIONS: readonly MigrationStep[] = [
     db.exec(`DROP INDEX IF EXISTS task_attempts_active;
 CREATE UNIQUE INDEX task_attempts_active ON task_attempts (run_id, part) WHERE ended_at IS NULL AND run_id IS NOT NULL;`);
   } },
+  // 46: настройки Flow проекта (план 2026-12-24, §7.8; задача 7.6б) — JSON; NULL — всё по умолчанию.
+  { version: 46, up: (db) => addColumns(db, [['task_projects', 'flow_settings', 'TEXT']]) },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

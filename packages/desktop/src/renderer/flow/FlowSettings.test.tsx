@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { encodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
+import { useProvidersStore } from '../store/providers.js';
 import { FlowSettings } from './FlowSettings.js';
 
 afterEach(cleanup);
@@ -40,5 +41,26 @@ describe('настройки Flow', () => {
     await waitFor(() => expect(input().value).toBe('2'));
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole('alert').textContent).toBe(S.flow.settings.changed);
+  });
+
+  it('настройки команды уходят вместе с увиденными; без вендоров не сохраняются', async () => {
+    const flow = { lead: null, provider: null, model: null, vendors: null, checkBeforeStart: true };
+    const call = vi.fn(async (method: string) => (method === 'tasks.views' ? { stallHours: 72, flow } : method === 'agents.list' ? { agents: [] } : {}));
+    useProvidersStore.setState({ providers: [{ id: 'claude', label: 'Claude' }, { id: 'codex', label: 'Codex' }] as never });
+    const onClose = vi.fn();
+    render(<FlowSettings bridge={{ call: call as never }} projectId="p" onClose={onClose} />);
+    const check = await screen.findByLabelText(S.flow.settings.check);
+    fireEvent.click(screen.getByLabelText('Claude'));
+    fireEvent.click(screen.getByLabelText('Codex'));
+    save();
+    expect(screen.getByRole('alert').textContent).toBe(S.flow.settings.needsVendor);
+    fireEvent.click(screen.getByLabelText('Codex'));
+    fireEvent.click(check);
+    save();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(call).toHaveBeenLastCalledWith('tasks.settings', expect.objectContaining({
+      stallHours: 72, previous: 72, previousFlow: flow, flow: { ...flow, vendors: ['codex'], checkBeforeStart: false },
+    }));
+    useProvidersStore.setState({ providers: [] });
   });
 });

@@ -18,7 +18,24 @@ export interface TaskViewSettings {
 export interface TaskView { id: string; name: string; version: number; settings: TaskViewSettings }
 /** Лимит ничего не запрещает, окно только предупреждает; null — лимита нет. */
 export type TaskColumnLimits = Record<TaskColumn, number | null>;
-export interface TaskViews { views: TaskView[]; limits: TaskColumnLimits; stallHours: number }
+/** Настройки Flow проекта (план, §7.8). Действуют на новые разборы; идущие задачи не трогают. */
+export interface TaskFlowSettings {
+  /** Агент, который ведёт разбор; null — выбирает Оркестратор. */
+  lead: string | null;
+  /** Вендор и модель самого Оркестратора; null — как у первого готового агента. */
+  provider: string | null;
+  model: string | null;
+  /** Каких вендоров Оркестратору предлагать; null — всех доступных. */
+  vendors: string[] | null;
+  /** Команда ждёт Start; false — начинает сразу после разбора. */
+  checkBeforeStart: boolean;
+  /** Человек утверждает план до работы. */
+  approvePlan: boolean;
+  /** Обсудить перед планом (маршрут `analysis-change`). Переключателя в окне нет, пока маршрут закрыт. */
+  discussBeforePlan: boolean;
+}
+export const DEFAULT_FLOW_SETTINGS: TaskFlowSettings = { lead: null, provider: null, model: null, vendors: null, checkBeforeStart: true, approvePlan: false, discussBeforePlan: false };
+export interface TaskViews { views: TaskView[]; limits: TaskColumnLimits; stallHours: number; flow: TaskFlowSettings }
 export interface TaskViewsResult extends TaskViews { projectId: string; seq: number }
 
 /** Видов в проекте не больше этого: список читается целиком. */
@@ -37,9 +54,14 @@ export function readTaskViews(db: DatabaseSync, projectId: string): TaskViews {
   }
   const views = sql(db, 'SELECT id, name, version, settings_json FROM task_views WHERE project_id = ? ORDER BY position, id').all(projectId)
     .map((row) => ({ id: String(row['id']), name: String(row['name']), version: Number(row['version']), settings: JSON.parse(String(row['settings_json'])) as TaskViewSettings }));
-  const stallHours = Number(sql(db, 'SELECT stall_hours FROM task_projects WHERE id = ?').get(projectId)!['stall_hours']);
-  return { views, limits, stallHours };
+  const project = sql(db, 'SELECT stall_hours, flow_settings FROM task_projects WHERE id = ?').get(projectId)!;
+  const stored = project['flow_settings'] === null ? {} : JSON.parse(String(project['flow_settings'])) as Partial<TaskFlowSettings>;
+  return { views, limits, stallHours: Number(project['stall_hours']), flow: { ...DEFAULT_FLOW_SETTINGS, ...stored } };
 }
+
+/** Один порядок ключей: настройки сравниваются строкой. */
+const flowKey = ({ lead, provider, model, vendors, checkBeforeStart, approvePlan, discussBeforePlan }: TaskFlowSettings): string =>
+  JSON.stringify({ lead, provider, model, vendors: vendors && [...vendors].sort(), checkBeforeStart, approvePlan, discussBeforePlan });
 
 /** `change` возвращает данные события или null, если менять нечего. */
 async function edit(db: DatabaseSync, command: TaskCommand, input: object, change: (tx: TaskCommandTx) => Record<string, unknown> | null): Promise<TaskViewsResult> {
@@ -114,13 +136,18 @@ export async function setColumnLimit(db: DatabaseSync, command: TaskCommand, col
   });
 }
 
-/** Порог застоя проекта в часах. `previous` — значение, которое видел человек, как у лимита колонки. */
-export async function setStallHours(db: DatabaseSync, command: TaskCommand, { stallHours, previous }: { stallHours: number; previous: number }): Promise<TaskViewsResult> {
+/** Порог застоя проекта в часах и настройки Flow. `previous*` — значения, которые видел человек, как у лимита колонки. */
+export async function setTaskSettings(db: DatabaseSync, command: TaskCommand,
+  { stallHours, previous, flow, previousFlow }: { stallHours: number; previous: number; flow?: TaskFlowSettings | undefined; previousFlow?: TaskFlowSettings | undefined }): Promise<TaskViewsResult> {
   if (!Number.isInteger(stallHours) || stallHours < 1 || stallHours > STALL_MAX) throw invalid();
-  return edit(db, command, { op: 'stall-hours', stallHours, previous }, (tx) => {
-    if (readTaskViews(db, tx.project.id).stallHours !== previous) throw new TaskStoreError('task-conflict');
-    if (stallHours === previous) return null;
+  if ((flow === undefined) !== (previousFlow === undefined)) throw invalid();
+  return edit(db, command, { op: 'settings', stallHours, previous, ...(flow === undefined ? {} : { flow, previousFlow }) }, (tx) => {
+    const now = readTaskViews(db, tx.project.id);
+    if (now.stallHours !== previous || (previousFlow !== undefined && flowKey(now.flow) !== flowKey(previousFlow))) throw new TaskStoreError('task-conflict');
+    const changed = flow !== undefined && flowKey(flow) !== flowKey(now.flow);
+    if (stallHours === previous && !changed) return null;
     sql(db, 'UPDATE task_projects SET stall_hours = ? WHERE id = ?').run(stallHours, tx.project.id);
-    return { before: { stallHours: previous }, after: { stallHours } };
+    if (changed) sql(db, 'UPDATE task_projects SET flow_settings = ? WHERE id = ?').run(flowKey(flow), tx.project.id);
+    return { before: { stallHours: previous, ...(changed ? { flow: now.flow } : {}) }, after: { stallHours, ...(changed ? { flow } : {}) } };
   });
 }

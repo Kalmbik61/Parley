@@ -100,7 +100,7 @@ import { workTitleText } from '../../lib/participant.js';
 import { workKey } from '../../lib/tree-order.js';
 import type { BacklogTakeContext } from '../../store/ui.js';
 import { useUiStore } from '../../store/ui.js';
-import { useWorksStore } from '../../store/works.js';
+import { useWorksStore, listedWorks } from '../../store/works.js';
 import { Button } from '../../ui/button.js';
 import { Checkbox } from '../../ui/checkbox.js';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '../../ui/dialog.js';
@@ -262,7 +262,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
 
   // Работа диалога: выбор человека или та, для которой открыли, иначе активная, иначе первая из активных (не активной,
   // `done` и архивной работе новая сессия не нужна — в списке их нет).
-  const activeWorks = entries.filter((entry) => entry.map.work.status === 'active' && (!backlog || entry.projectPath === backlog.projectPath));
+  const activeWorks = listedWorks(entries).filter((entry) => entry.map.work.status === 'active' && (!backlog || entry.projectPath === backlog.projectPath));
   const has = (key: string | null): key is string => key !== null && activeWorks.some((entry) => keyOf(entry) === key);
   const firstKey = activeWorks[0] === undefined ? null : keyOf(activeWorks[0]);
   const selectedKey = has(workChoice) ? workChoice : has(activeWorkKey) ? activeWorkKey : firstKey;

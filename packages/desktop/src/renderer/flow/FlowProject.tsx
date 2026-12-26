@@ -354,7 +354,7 @@ export function FlowProject({ bridge, project, header, fallback, visible, menu }
           panel={section === 'board' && panel} />
       </div>
       <NewTask open={adding} onClose={() => setAdding(false)} onReopen={() => setAdding(true)} bridge={bridge} projectPath={projectPath}
-        workspaces={works} preset={preset.current} teamUnavailable={teamReason} onCreate={create}
+        workspaces={works} preset={preset.current} teamUnavailable={teamReason} teamStartsNow={views.flow?.checkBeforeStart === false} onCreate={create}
         onCreateAgent={works[0] === undefined ? undefined : () => {
           setAdding(false);
           useLayoutStore.getState().apply(works[0]!.id, layout => openTab(layout, { kind: 'agents', id: tabId.agents() }));

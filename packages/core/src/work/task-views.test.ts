@@ -10,7 +10,7 @@ import { closeWorkDb, workDb } from './db.js';
 import { resetProjectContextCache } from './project-context.js';
 import { createTask, moveTask, type TaskCommand } from './task-commands.js';
 import { openTaskProject, readTaskList, readTaskProject } from './task-store.js';
-import { createTaskView, readTaskViews, removeTaskView, setColumnLimit, setStallHours, updateTaskView, type TaskViewSettings } from './task-views.js';
+import { createTaskView, readTaskViews, removeTaskView, setColumnLimit, setTaskSettings, updateTaskView, DEFAULT_FLOW_SETTINGS, type TaskViewSettings } from './task-views.js';
 
 let root = '';
 let db: DatabaseSync;
@@ -63,7 +63,7 @@ describe('сохранённые виды', () => {
     db = workDb();
     expect(readTaskViews(db, projectId).views).toEqual([{ ...urgent, name: 'Zeta', version: 3, settings: { ...settings, sort: 'manual' } }, second]);
     await removeTaskView(db, command(), { viewId: urgent!.id, version: 3 });
-    expect(readTaskViews(db, projectId)).toEqual({ views: [second], limits: NO_LIMITS, stallHours: 72 });
+    expect(readTaskViews(db, projectId)).toEqual({ views: [second], limits: NO_LIMITS, stallHours: 72, flow: DEFAULT_FLOW_SETTINGS });
   });
 
   it('повтор ключа возвращает прежний ответ и ничего не пишет; каждая правка двигает журнал', async () => {
@@ -152,10 +152,19 @@ describe('лимит колонки', () => {
 describe('порог застоя', () => {
   it('меняется от увиденного значения и только в пределах 1–720 часов', async () => {
     expect(readTaskViews(db, projectId).stallHours).toBe(72);
-    const result = await setStallHours(db, command(), { stallHours: 24, previous: 72 });
+    const result = await setTaskSettings(db, command(), { stallHours: 24, previous: 72 });
     expect(result.stallHours).toBe(24);
-    await expect(setStallHours(other, command(), { stallHours: 48, previous: 72 })).rejects.toMatchObject({ code: 'task-conflict' });
-    for (const stallHours of [0, 721, 1.5]) await expect(setStallHours(db, command(), { stallHours, previous: 24 })).rejects.toMatchObject({ code: 'task-invalid' });
+    await expect(setTaskSettings(other, command(), { stallHours: 48, previous: 72 })).rejects.toMatchObject({ code: 'task-conflict' });
+    for (const stallHours of [0, 721, 1.5]) await expect(setTaskSettings(db, command(), { stallHours, previous: 24 })).rejects.toMatchObject({ code: 'task-invalid' });
     expect(readTaskViews(db, projectId).stallHours).toBe(24);
+
+    const flow = { ...DEFAULT_FLOW_SETTINGS, lead: 'developer', vendors: ['claude', 'codex'], checkBeforeStart: false };
+    const saved = await setTaskSettings(db, command(), { stallHours: 24, previous: 24, flow, previousFlow: DEFAULT_FLOW_SETTINGS });
+    expect(saved.flow).toEqual(flow);
+    // Порядок вендоров значения не имеет, а чужая правка — конфликт.
+    await expect(setTaskSettings(db, command(), { stallHours: 24, previous: 24, flow: DEFAULT_FLOW_SETTINGS, previousFlow: DEFAULT_FLOW_SETTINGS }))
+      .rejects.toMatchObject({ code: 'task-conflict' });
+    await setTaskSettings(db, command(), { stallHours: 24, previous: 24, flow: DEFAULT_FLOW_SETTINGS, previousFlow: { ...flow, vendors: ['codex', 'claude'] } });
+    expect(readTaskViews(db, projectId).flow).toEqual(DEFAULT_FLOW_SETTINGS);
   });
 });

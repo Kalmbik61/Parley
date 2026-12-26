@@ -7,8 +7,11 @@ import type { DatabaseSync } from 'node:sqlite';
 import { sql } from './sql-statements.js';
 import { readRun, type TaskRun } from './task-store.js';
 
+/** Этапы изменения по порядку. `plan`, `split` и `report` необязательны (план, §7.3). */
+export const FLOW_CHANGE_STAGES = ['plan', 'split', 'develop', 'test', 'review', 'report'] as const;
+export type FlowChangeStage = (typeof FLOW_CHANGE_STAGES)[number];
 /** `discuss` и `findings` — маршрут «Анализ»: реплики участников и выводы, которые сдаёт первый из них. */
-export const FLOW_STAGES = ['discuss', 'findings', 'develop', 'test', 'review'] as const;
+export const FLOW_STAGES = ['discuss', 'findings', ...FLOW_CHANGE_STAGES] as const;
 export type FlowStage = (typeof FLOW_STAGES)[number];
 /** `parse` — разбор запроса до Start: этап попытки, но не этап команды. */
 export const FLOW_ATTEMPT_STAGES = ['parse', ...FLOW_STAGES] as const;
@@ -52,6 +55,8 @@ export class FlowDataError extends Error {
 
 export interface FlowStagePlan {
   stage: FlowStage;
+  /** Только у `plan`: человек утверждает план до работы. Ставит хост по настройке, а не Оркестратор. */
+  approve?: boolean | undefined;
   agent: string;
   spares: string[];
   why: string;
@@ -93,6 +98,10 @@ export interface FlowFindings {
 }
 /** Что из выводов человек решил сделать; `option: null` — вариантов не было. */
 export interface FlowChoice { attemptId: string; option: number | null; note?: string | undefined }
+/** Сдача деления: части по порядку зависимостей. */
+export interface FlowSplitOutput {
+  parts: FlowPart[];
+}
 
 export interface FlowContested {
   kind: (typeof FLOW_CONTESTED_KINDS)[number];
@@ -112,7 +121,8 @@ export type FlowWait =
   | { reason: 'criterion'; criterionId: string | null; failures: { attemptId: string; expected: string | null; actual: string | null }[]; unchanged?: boolean | undefined }
   /** Предел возвратов в разработку за круг. */
   | { reason: 'rework'; reworks: number }
-  | { reason: 'setup'; stage: FlowAttemptStage; agent: string; detail: string }
+  /** `saving` — не сохранилась или не слилась сданная работа этой попытки; без него — не готов агент. */
+  | { reason: 'setup'; stage: FlowAttemptStage; agent: string; detail: string; saving?: string | undefined }
   | { reason: 'capture'; attemptId: string; number: number; items: FlowContested[] }
   /** В терминале агента чужой неотправленный текст: поручение ждёт, пока его не отправят или не сотрут. */
   | { reason: 'draft'; attemptId: string };
@@ -130,6 +140,10 @@ export interface FlowAttemptInput {
   created?: boolean;
   /** «Implement»: разбор готовит изменение по выводам анализа. */
   chosen?: FlowChoice;
+  /** Разбор просили без проверки перед стартом (§7.8): готовое предложение хост запускает сам. */
+  autoStart?: boolean;
+  /** Разбор просили с утверждением плана (§7.8). */
+  approvePlan?: boolean;
 }
 
 export type FlowEvidence = { text: string } | { artifact: string };
@@ -213,8 +227,8 @@ export interface FlowResult {
   text: string | null;
   /** `file` — имя в папке артефактов. */
   artifacts: { path: string; sha256: string; file: string }[];
-  /** Ответ разбора, ревью или выводы анализа; у прочих этапов null. */
-  output: FlowProposalContent | FlowReviewOutput | FlowFindings | null;
+  /** Ответ разбора, деления, ревью или выводы анализа; у прочих этапов null. */
+  output: FlowProposalContent | FlowReviewOutput | FlowSplitOutput | FlowFindings | null;
   codeSha: string | null;
   source: string;
   submittedAt: string;
@@ -261,6 +275,8 @@ export interface FlowQuestion {
   key: string;
   text: string;
   options: string[];
+  /** Просьба утвердить план: варианты дал хост, `text` — сам план. */
+  approval: boolean;
   state: 'open' | 'answered' | 'withdrawn';
   answer: string | null;
   answeredBy: string | null;
@@ -311,8 +327,9 @@ const boolean: Read<boolean> = (value, at, fail) => (typeof value === 'boolean' 
 const nullOr = <T>(read: Read<T>): Read<T | null> => (value, at, fail) => (value === null ? null : read(value, at, fail));
 const optional = <T>(read: Read<T>): Read<T | undefined> => (value, at, fail) => (value === undefined ? undefined : read(value, at, fail));
 
-const stagePlan = object<FlowStagePlan>({ stage: oneOf(FLOW_STAGES), agent: text, spares: list(text), why: string, namedByHuman: boolean });
+const stagePlan = object<FlowStagePlan>({ stage: oneOf(FLOW_STAGES), approve: optional(boolean), agent: text, spares: list(text), why: string, namedByHuman: boolean });
 const part = object<FlowPart>({ id: text, title: text, criterionIds: list(text), after: list(text) });
+const splitOutput = object<FlowSplitOutput>({ parts: list(part) });
 const proposalContent = object<FlowProposalContent>({
   title: text, route: oneOf(FLOW_ROUTES),
   criteria: list(object<FlowProposalContent['criteria'][number]>({ text, author: oneOf(FLOW_AUTHORS) })),
@@ -325,7 +342,7 @@ const findingsOutput = object<FlowFindings>({
 const artifacts = list(object<FlowResult['artifacts'][number]>({ path: text, sha256: text, file: text }));
 const attemptInput = object<FlowAttemptInput>({
   proposalVersion: optional(integer), resultId: optional(text), remarks: optional(list(string)), hint: optional(string),
-  criteria: optional(list(string)), wishes: optional(string), created: optional(boolean),
+  criteria: optional(list(string)), wishes: optional(string), created: optional(boolean), autoStart: optional(boolean), approvePlan: optional(boolean),
   chosen: optional(object<FlowChoice>({ attemptId: text, option: nullOr(integer), note: optional(string) })),
 });
 const textEvidence = object<{ text: string }>({ text });
@@ -344,7 +361,7 @@ const WAITS: { [R in FlowWait['reason']]: Read<WaitOf<R>> } = {
   'not-submitted': object<WaitOf<'not-submitted'>>({ reason: oneOf(['not-submitted']), attemptId: text, lastReply: nullOr(string) }),
   criterion: object<WaitOf<'criterion'>>({ reason: oneOf(['criterion']), criterionId: nullOr(text), failures: list(failure), unchanged: optional(boolean) }),
   rework: object<WaitOf<'rework'>>({ reason: oneOf(['rework']), reworks: integer }),
-  setup: object<WaitOf<'setup'>>({ reason: oneOf(['setup']), stage: oneOf(FLOW_ATTEMPT_STAGES), agent: text, detail: string }),
+  setup: object<WaitOf<'setup'>>({ reason: oneOf(['setup']), stage: oneOf(FLOW_ATTEMPT_STAGES), agent: text, detail: string, saving: optional(text) }),
   capture: object<WaitOf<'capture'>>({ reason: oneOf(['capture']), attemptId: text, number: integer, items: list(contested) }),
   draft: object<WaitOf<'draft'>>({ reason: oneOf(['draft']), attemptId: text }),
 };
@@ -483,6 +500,7 @@ export function readFlowResult(db: DatabaseSync, attemptId: string): FlowResult 
   const output = stage === 'parse' ? c.jsonOrNull<FlowProposalContent>('output_json', proposalContent)
     : stage === 'review' ? c.jsonOrNull<FlowReviewOutput>('output_json', reviewOutput)
     : stage === 'findings' ? c.jsonOrNull<FlowFindings>('output_json', findingsOutput)
+    : stage === 'split' ? c.jsonOrNull<FlowSplitOutput>('output_json', splitOutput)
       : found['output_json'] === null ? null : c.fail('output_json')(`stage ${stage} has no output`);
   return {
     attemptId: c.text('attempt_id'), projectId: c.text('project_id'), taskId: c.text('task_id'), text: c.textOrNull('text'),
@@ -554,13 +572,17 @@ export function flowRemarks(db: DatabaseSync, taskId: string, attemptIds: readon
   return [...failed, ...notes];
 }
 
+/** Начало ключа вопроса об утверждении плана и ответ, который одного его и утверждает. */
+export const FLOW_APPROVAL = 'approve-plan:';
+export const FLOW_APPROVE = 'Approve';
+
 export function readFlowQuestions(db: DatabaseSync, taskId: string): FlowQuestion[] {
   return (sql(db, 'SELECT * FROM task_questions WHERE task_id = ? ORDER BY created_at, rowid').all(taskId) as Row[]).map((found) => {
     const c = columns('task_questions', found, 'id');
     return {
       id: c.text('id'), projectId: c.text('project_id'), taskId: c.text('task_id'), runId: c.textOrNull('run_id'),
       round: c.intOrNull('round'), attemptId: c.textOrNull('attempt_id'), recipient: c.text('recipient'), key: c.text('question_key'),
-      text: c.text('text'), options: c.jsonOrNull('options_json', list(text)) ?? [],
+      text: c.text('text'), options: c.jsonOrNull('options_json', list(text)) ?? [], approval: c.text('question_key').startsWith(FLOW_APPROVAL),
       state: c.oneOf('state', ['open', 'answered', 'withdrawn']), answer: c.textOrNull('answer'),
       answeredBy: c.textOrNull('answered_by'), answeredAt: c.textOrNull('answered_at'),
       withdrawnReason: c.textOrNull('withdrawn_reason'), createdAt: c.text('created_at'),

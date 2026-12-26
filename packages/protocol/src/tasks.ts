@@ -4,6 +4,7 @@
  * В `METHODS` каждый попадает вместе с обработчиком: `hello` объявляет все имена оттуда.
  */
 import { z } from 'zod';
+import { FLOW_STAGE_NAMES } from './task-flow.js';
 import type { CycleFinishResult, CyclePreview, CycleReportResult, CycleResult, Task, TaskCloseKind, TaskColumnLimits, TaskEventKind, TaskMoveRequirement, TaskMoveSummary, TaskPriority, TaskStoreErrorCode, TaskUsage, TaskView } from '@parley/core';
 import { backlogState } from './backlog.js';
 
@@ -69,7 +70,7 @@ export const taskCard = z.strictObject({
     /** Команда агентов на карточке; нет поля — её ведёт не команда (или хост старый). */
     flow: z.strictObject({
       runId: id, state: z.enum(['working', 'waiting', 'paused', 'stopping', 'review', 'released']), round: z.int().min(1),
-      stage: z.enum(['discuss', 'findings', 'develop', 'test', 'review']).nullable(),
+      stage: z.enum(FLOW_STAGE_NAMES).nullable(),
       waitReason: z.enum(['question', 'permission', 'limit', 'not-submitted', 'criterion', 'rework', 'setup', 'capture', 'draft', 'unknown', 'interrupted']).nullable(),
       queue: z.int().min(1).nullable(), branchSha: text.nullable(),
     }).optional(),
@@ -137,7 +138,12 @@ export const taskView = z.strictObject({ id, name: z.string().max(256), version,
 export const taskColumnLimit = z.int().min(1).max(9999).nullable();
 export const taskColumnLimits = z.strictObject({ backlog: taskColumnLimit, 'in-progress': taskColumnLimit, review: taskColumnLimit, done: taskColumnLimit });
 /** Виды в порядке создания и лимиты всех колонок: так отвечают и чтение, и каждая правка. */
-export const taskViewsResult = z.strictObject({ projectId: id, seq, views: z.array(taskView).max(100), limits: taskColumnLimits, stallHours: z.int().min(1).max(720) });
+/** Настройки Flow проекта (план 2026-12-24, §7.8). `null` — по умолчанию: ведёт и выбирает Оркестратор, вендоры все. */
+export const taskFlowSettings = z.strictObject({
+  lead: z.string().min(1).max(128).nullable(), provider: z.string().min(1).max(128).nullable(), model: z.string().min(1).max(256).nullable(),
+  vendors: z.array(z.string().min(1).max(128)).min(1).max(100).nullable(), checkBeforeStart: z.boolean(), approvePlan: z.boolean(), discussBeforePlan: z.boolean(),
+});
+export const taskViewsResult = z.strictObject({ projectId: id, seq, views: z.array(taskView).max(100), limits: taskColumnLimits, stallHours: z.int().min(1).max(720), flow: taskFlowSettings.optional() });
 export const tasksChanged = z.strictObject({ projectId: id, seq });
 export const goalAssessment = z.enum(['reached', 'not-reached']);
 export const taskGoal = z.strictObject({
@@ -307,8 +313,8 @@ export const taskMethodSchemas = {
   'tasks.view.remove': z.strictObject({ ...command, viewId: id, version }),
   /** `previous` — лимит, который показан человеку: его успели сменить — `task-conflict`. */
   'tasks.column.limit': z.strictObject({ ...command, column: backlogState, limit: taskColumnLimit, previous: taskColumnLimit }),
-  /** Настройки Flow проекта: порог застоя в часах; читает его `tasks.views`. */
-  'tasks.settings': z.strictObject({ ...command, stallHours: z.int().min(1).max(720), previous: z.int().min(1).max(720) }),
+  /** Настройки Flow проекта: порог застоя в часах и настройки плана; читает их `tasks.views`. */
+  'tasks.settings': z.strictObject({ ...command, stallHours: z.int().min(1).max(720), previous: z.int().min(1).max(720), flow: taskFlowSettings.optional(), previousFlow: taskFlowSettings.optional() }),
   'tasks.needs': z.strictObject({ projectId: id }),
   /** `snooze: false` возвращает причину сейчас; отложенная вернётся завтра в 09:00 по поясу проекта. */
   'tasks.needs.snooze': z.strictObject({ ...command, taskId: id, cause: z.string().min(1).max(512), snooze: z.boolean() }),

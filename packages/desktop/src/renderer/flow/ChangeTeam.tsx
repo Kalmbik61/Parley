@@ -5,17 +5,16 @@
  */
 import { useState } from 'react';
 import type { TaskFlowView } from '@parley/protocol';
-import type { FlowStage } from '@parley/core';
+import type { FlowChangeStage, FlowStage } from '@parley/core';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
 import type { TaskFlowAgent } from './TaskFlow.js';
 
-type Stage = Change['stage'];
-const STAGES: readonly Stage[] = ['develop', 'test', 'review'];
+const STAGES: readonly FlowChangeStage[] = ['plan', 'split', 'develop', 'test', 'review', 'report'];
 type Run = NonNullable<TaskFlowView['run']>;
 type Hold = Run['held'][number];
-type Change = { stage: 'develop' | 'test' | 'review'; was: string | null; agent: string | null };
+type Change = { stage: FlowChangeStage; was: string | null; agent: string | null };
 const control = 'h-8 min-w-0 rounded-[10px] border border-input bg-background px-2 text-sm';
 
 export function ChangeTeam({ run, attempts, agents, onStages, onResume }: {
@@ -25,7 +24,7 @@ export function ChangeTeam({ run, attempts, agents, onStages, onResume }: {
 }): JSX.Element | null {
   const C = S.flow.team.change;
   /** null — форма закрыта. `was` берём при открытии: за это время состав могли поменять в другом окне. */
-  const [form, setForm] = useState<{ was: Record<Stage, string | null>; pick: Record<Stage, string | null> } | null>(null);
+  const [form, setForm] = useState<{ was: Record<FlowChangeStage, string | null>; pick: Record<FlowChangeStage, string | null> } | null>(null);
   // Форму закрыли: фокус возвращается на кнопку, иначе он уходит в никуда и следующий Esc ничего не делает.
   const [closed, setClosed] = useState(false);
   const close = (): void => { setForm(null); setConfirming(false); setClosed(true); };
@@ -62,7 +61,7 @@ export function ChangeTeam({ run, attempts, agents, onStages, onResume }: {
 
   const open = (): void => {
     const of = (stage: FlowStage): string | null => run.stages.find(item => item.stage === stage)?.agent ?? null;
-    const was = { develop: of('develop'), test: of('test'), review: of('review') };
+    const was = Object.fromEntries(STAGES.map(stage => [stage, of(stage)])) as Record<FlowChangeStage, string | null>;
     setForm({ was, pick: was });
     setFailed(null);
   };
@@ -83,6 +82,8 @@ export function ChangeTeam({ run, attempts, agents, onStages, onResume }: {
     const part = (attempts.find(item => item.id === attemptId) as { part?: string } | undefined)?.part;
     return run.parts?.find(item => item.id === part)?.title ?? '';
   };
+  // После начатой разработки план и деление уже не понадобятся: движок их пропустит.
+  const offered = STAGES.filter(stage => (stage !== 'plan' && stage !== 'split') || !attempts.some(item => item.stage === 'develop'));
 
   return (
     <div className="flex w-full min-w-0 flex-col gap-2 rounded-2xl border border-border p-3" data-flow-change=""
@@ -90,7 +91,7 @@ export function ChangeTeam({ run, attempts, agents, onStages, onResume }: {
       {!confirming ? (
         <>
           <p className="m-0 text-xs text-muted-foreground">{C.hint}</p>
-          {STAGES.map(stage => (
+          {offered.map(stage => (
             <label key={stage} className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
               <span className="w-24 shrink-0 font-medium">{S.flow.proposal.stage[stage]}</span>
               <select className={`${control} flex-1`} value={form.pick[stage] ?? ''} disabled={locked(stage)} data-change-stage={stage}

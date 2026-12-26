@@ -1238,13 +1238,13 @@ export type { TaskBacklog } from './work/task-backlog-view.js';
 export { TaskStoreError, knownTaskProject, openTaskProject, readLastRun, readOpenRun, readRun, readTask, readTaskByNumber, readTaskList, readTaskProject } from './work/task-store.js';
 export type { TaskList, TaskProject, TaskRun, TaskStoreErrorCode } from './work/task-store.js';
 export {
-  FLOW_ATTEMPT_STAGES, FLOW_ATTEMPT_STATES, FLOW_AUTHORS, FLOW_CONTESTED_KINDS, FLOW_DECISION_KINDS, FLOW_PAUSE_REASONS, FLOW_PERMISSION_MODES, FLOW_ROUTES, FLOW_PROPOSAL_STATES, FLOW_RUN_STATES, FLOW_STAGES, FLOW_VERDICTS,
+  FLOW_ATTEMPT_STAGES, FLOW_ATTEMPT_STATES, FLOW_AUTHORS, FLOW_CONTESTED_KINDS, FLOW_DECISION_KINDS, FLOW_PAUSE_REASONS, FLOW_PERMISSION_MODES, FLOW_ROUTES, FLOW_PROPOSAL_STATES, FLOW_RUN_STATES, FLOW_CHANGE_STAGES, FLOW_STAGES, FLOW_VERDICTS,
   FLOW_WAIT_REASONS, FlowDataError, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDecisions,
   flowAnswers, flowRemarks, flowRoundAttempts, flowRunChain, readFlowChoice, readFlowDiscussion, readFlowFindings, readFlowKeptCopies, readFlowPartConflicts, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun,
 } from './work/flow-store.js';
 export type {
   FlowAttempt, FlowAttemptInput, FlowChoice, FlowFindings, FlowRemark, FlowAttemptStage, FlowAttemptState, FlowCheck, FlowContested, FlowDecisionKind, FlowEvidence, FlowPermissionMode, FlowRoute, FlowWait, FlowCriterion, FlowKeptCopy, FlowDecision, FlowProposal, FlowProposalContent,
-  FlowProposalState, FlowQuestion, FlowResult, FlowPart, FlowReviewOutput, FlowRun, FlowStage, FlowStagePlan, FlowVerdict, FlowWaitReason,
+  FlowProposalState, FlowQuestion, FlowResult, FlowPart, FlowReviewOutput, FlowRun, FlowChangeStage, FlowSplitOutput, FlowStage, FlowStagePlan, FlowVerdict, FlowWaitReason,
 } from './work/flow-store.js';
 export {
   FLOW_FAIL_LIMIT, FLOW_REWORK_LIMIT, FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowProposalTransition,
@@ -1278,7 +1278,8 @@ export { finishCycle, previewCycleFinish, readCycle, readCycleReport, readCycles
 export type {
   CycleChange, CycleFields, CycleFinish, CycleFinishResult, CycleOutcome, CyclePreview, CycleReport, CycleReportResult, CycleReportTask, CycleResult, CycleTotals, TaskCycle,
 } from './work/task-cycle-commands.js';
-export { createTaskView, readTaskViews, removeTaskView, setColumnLimit, setStallHours, updateTaskView } from './work/task-views.js';
+export { createTaskView, readTaskViews, removeTaskView, setColumnLimit, setTaskSettings, updateTaskView } from './work/task-views.js';
+export { DEFAULT_FLOW_SETTINGS, type TaskFlowSettings } from './work/task-views.js';
 export type { TaskColumnLimits, TaskView, TaskViewSettings, TaskViews, TaskViewsResult } from './work/task-views.js';
 export { attachedFiles, isTaskFilesLinked, taskFilesDir, taskFilesRoot, withAttachments } from './work/task-attachments.js';
 export { noExtras, readLabels, readTaskDetails, readTaskExtras } from './work/task-extras-store.js';

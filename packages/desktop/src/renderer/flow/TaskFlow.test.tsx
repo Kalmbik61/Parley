@@ -34,7 +34,7 @@ const show = (run: Partial<TaskFlowProps['run']> = {}, patch: Partial<TaskFlowPr
   attempts={[{ id: 'd', stage: 'develop', state: 'finished', agent: 'dev', model: 'm1', copyPath: null }, { id: 'a', stage: 'test', state: 'running', agent: 'dev', model: null, copyPath: '/copies/a' }]}
   criteria={[{ id: 'c1', text: 'Filters stay', removedAt: null }, { id: 'c2', text: 'Gone', removedAt: '2026-12-25' }]}
   checks={[{ criterionId: 'c1', verdict: 'pass', codeSha: 'sha1', criteriaVersion: 1, expected: null, actual: null }]}
-  questions={[{ id: 'q1', text: 'Keep the phone field?', options: ['Remove it'], state: 'open', answer: null }]}
+  questions={[{ id: 'q1', text: 'Keep the phone field?', options: ['Remove it'], approval: false, state: 'open', answer: null }]}
   agents={[{ id: 'dev', name: 'Developer', vendor: 'Vendor A', model: 'm0', reportsHelpers: false }]}
   {...patch} />);
 const action = (name: string): HTMLElement | null => document.querySelector(`[data-flow-action="${name}"]`);
@@ -50,6 +50,13 @@ describe('панель команды', () => {
     expect(document.querySelector('[data-verdict]')?.getAttribute('data-verdict')).toBe('not-checked');
   });
 
+  it('готовый план остаётся готовым, когда началась разработка', () => {
+    const attempt = (id: string, stage: 'plan' | 'develop', state: 'finished' | 'running') => ({ id, stage, state, agent: 'dev', model: null, copyPath: null });
+    show({ stages: ['plan', 'develop', 'test'].map(stage => ({ stage: stage as 'develop', agent: 'dev', spares: [], why: '', namedByHuman: false })) },
+      { attempts: [attempt('p', 'plan', 'finished'), attempt('d', 'develop', 'running')] });
+    expect([...document.querySelectorAll('[data-stage-state]')].map(item => item.getAttribute('data-stage-state'))).toEqual(['done', 'now', 'todo']);
+  });
+
   it.each(REASONS)('у причины %s свой текст и действие', reason => {
     const open = WAITS[reason];
     show({ state: open === null ? 'paused' : 'waiting', waitReason: reason, waits: open === null ? [] : [open] }, { actions: actions() });
@@ -57,6 +64,22 @@ describe('панель команды', () => {
     expect(card.textContent).toContain(F.reason[reason]);
     expect(card.querySelector('[data-flow-action]')).not.toBeNull();
     expect(new Set(Object.values(F.reason)).size).toBe(REASONS.length);
+  });
+
+  it('лимит у участника анализа: чем продолжить, зависит от того, есть ли запасной', () => {
+    const talker = (agent: string, spares: string[], namedByHuman = false) => ({ stage: 'discuss' as const, agent, spares, why: '', namedByHuman });
+    const choice = (stages: ReturnType<typeof talker>[], agent: string) => {
+      show({ route: 'analysis', state: 'waiting', waitReason: 'limit', waits: [wait('limit')], stages },
+        { attempts: [{ id: 'a', stage: 'discuss', part: 'reply:2', state: 'running', agent, model: null, copyPath: null }] });
+      const shown = document.querySelector('[data-limit-choice]')?.getAttribute('data-limit-choice');
+      cleanup();
+      return shown;
+    };
+    expect(choice([talker('one', []), talker('two', ['three'])], 'two')).toBe('spare');
+    expect(choice([talker('one', ['three']), talker('two', [])], 'two')).toBe('anew');
+    expect(choice([talker('one', []), talker('two', ['three'], true)], 'two')).toBe('anew');
+    show({ state: 'waiting', waitReason: 'limit', waits: [wait('limit')] });
+    expect(document.querySelector('[data-limit-choice]')).toBeNull();
   });
 
   it('код не менялся — сказано рядом с неудачами', () => {
@@ -123,6 +146,19 @@ describe('панель команды', () => {
     fail(new Error('no write'));
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(`${F.failed} no write`));
     expect(box.value).toBe('keep it');
+  });
+
+  it('просьба утвердить план: «Approve» уходит как есть, замечание — переделкой', async () => {
+    const onAnswer = vi.fn(async () => {});
+    show({ state: 'waiting', waitReason: 'question', waits: [wait('question')] }, {
+      actions: { onAnswer }, questions: [{ id: 'q1', text: 'The plan', options: ['Approve', 'Rework'], approval: true, state: 'open', answer: null }],
+    });
+    fireEvent.click(screen.getByRole('button', { name: F.approve }));
+    await waitFor(() => expect(onAnswer).toHaveBeenLastCalledWith('q1', 'Approve'));
+    await waitFor(() => expect(screen.getByRole('button', { name: F.approve }).getAttribute('aria-disabled')).not.toBe('true'));
+    fireEvent.change(screen.getByRole('textbox', { name: F.reworkPlan }), { target: { value: 'Use the theme' } });
+    fireEvent.click(screen.getByRole('button', { name: F.rework }));
+    await waitFor(() => expect(onAnswer).toHaveBeenLastCalledWith('q1', 'Rework: Use the theme'));
   });
 
   it('критерий меняют из причины; Return отменяется по Esc, и фокус возвращается', async () => {

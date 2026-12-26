@@ -54,11 +54,11 @@ export interface TaskFlowProps {
   run: Pick<FlowRun, 'state' | 'waitReason' | 'waits' | 'stages' | 'headSha' | 'branch' | 'branchSha'> & Partial<Pick<FlowRun, 'releasedAt' | 'route'>>;
   criteriaVersion: number;
   /** Попытки текущего круга по времени. */
-  attempts: readonly Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath'>[];
+  attempts: readonly (Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath'> & Partial<Pick<FlowAttempt, 'part'>>)[];
   criteria: readonly Pick<FlowCriterion, 'id' | 'text' | 'removedAt'>[];
   /** По времени. */
   checks: readonly Pick<FlowCheck, 'criterionId' | 'verdict' | 'codeSha' | 'criteriaVersion' | 'expected' | 'actual'>[];
-  questions: readonly Pick<FlowQuestion, 'id' | 'text' | 'options' | 'state' | 'answer'>[];
+  questions: readonly Pick<FlowQuestion, 'id' | 'text' | 'options' | 'approval' | 'state' | 'answer'>[];
   result?: string | null | undefined;
   /** Почему тесты или ревью возвращали работу, по времени. */
   returns?: TaskFlowView['returns'] | undefined;
@@ -153,7 +153,7 @@ export function stageProgress<T extends Pick<FlowAttempt, 'stage' | 'state'>>(at
   const work = attempts.filter(item => item.stage !== 'parse');
   // Проверки, начатые до последней разработки, устарели: этап пойдёт заново.
   const developed = work.findLastIndex(item => item.stage === 'develop');
-  const attemptOf = (stage: FlowStage): T | undefined => work.slice(stage === 'develop' ? 0 : developed + 1).findLast(item => item.stage === stage);
+  const attemptOf = (stage: FlowStage): T | undefined => work.slice(['plan', 'split', 'develop'].includes(stage) ? 0 : developed + 1).findLast(item => item.stage === stage);
   const stageState = (stage: FlowStage): keyof typeof S.flow.team.stageState => {
     switch (attemptOf(stage)?.state) {
       case 'finished': return 'done';
@@ -236,8 +236,14 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
         if (wait?.reason !== 'question' || onAnswer === undefined) return null;
         const question = questions.find(item => item.id === wait.questionId);
         return question?.state === 'open'
-          ? <div key={action} className="w-full" data-flow-action={action}>
-              <Send label={F.answer} button={F.send} options={question.options} pending={pending} draftKey={`${scope}:answer:${question.id}`} onSend={text => act(at, () => onAnswer(question.id, text))} />
+          ? <div key={action} className="flex w-full min-w-0 flex-col items-start gap-1.5" data-flow-action={action}>
+              {question.approval ? (
+                <>
+                  {/* Ответ «Approve» сверяет хост; всё остальное — замечания к плану. */}
+                  <FlowButton pending={pending} data-flow-approve="" onClick={() => { void act(at, () => onAnswer(question.id, 'Approve')); }}>{F.approve}</FlowButton>
+                  <div className="w-full"><Send label={F.reworkPlan} button={F.rework} pending={pending} draftKey={`${scope}:answer:${question.id}`} onSend={text => act(at, () => onAnswer(question.id, `Rework: ${text}`))} /></div>
+                </>
+              ) : <div className="w-full"><Send label={F.answer} button={F.send} options={question.options} pending={pending} draftKey={`${scope}:answer:${question.id}`} onSend={text => act(at, () => onAnswer(question.id, text))} /></div>}
             </div>
           : null;
       }
@@ -277,9 +283,18 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
         const question = questions.find(item => item.id === wait.questionId);
         return question && <p className="m-0 text-sm [overflow-wrap:anywhere]">{question.text}</p>;
       }
-      case 'limit': return wait.resetAt !== null && (
-        <p className={note}>{F.resets(new Date(wait.resetAt).toLocaleString(displayLocale(), { dateStyle: 'medium', timeStyle: 'short' }))} {F.resumes}</p>
-      );
+      case 'limit': {
+        // Участника анализа на ходу не меняют, поэтому выход называем словами. Реплика `reply:2` — второго участника, выводы — первого.
+        const attempt = attempts.find(item => item.id === wait.attemptId);
+        const talker = attempt && run.stages[attempt.stage === 'findings' ? 0 : Number(attempt.part?.split(':')[1]) - 1];
+        const spare = talker !== undefined && !talker.namedByHuman && [talker.agent, ...talker.spares].some(agent => agent !== attempt?.agent);
+        return (
+          <>
+            {wait.resetAt !== null && <p className={note}>{F.resets(new Date(wait.resetAt).toLocaleString(displayLocale(), { dateStyle: 'medium', timeStyle: 'short' }))} {F.resumes}</p>}
+            {analysis && <p className={note} data-limit-choice={spare ? 'spare' : 'anew'}>{spare ? F.limitSpare : F.limitAnew}</p>}
+          </>
+        );
+      }
       case 'not-submitted': return wait.lastReply !== null && <p className={note}>{F.savedReply} {wait.lastReply}</p>;
       case 'criterion': return (
         <>

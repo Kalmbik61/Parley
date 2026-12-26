@@ -33,6 +33,8 @@ export function fromSettings(settings: ViewSettings): { display: FlowDisplay; fi
 export interface ViewsControl {
   views: readonly SavedView[];
   limits: ColumnLimits;
+  /** Настройки Flow проекта; `undefined` — ещё не прочитаны или хост старый. */
+  flow?: Views['flow'] | undefined;
   create(name: string, settings: ViewSettings): Promise<string | null>;
   update(view: SavedView, patch: { name?: string; settings?: ViewSettings }): Promise<unknown>;
   remove(view: SavedView): Promise<unknown>;
@@ -68,6 +70,7 @@ export function useViews(bridge: FlowBridge, projectId: string | null, seq: numb
     return {
       views: read?.views ?? [],
       limits: read?.limits ?? NO_LIMITS,
+      flow: read?.flow,
       async create(name, settings) {
         const known = new Set((latest.current?.views ?? []).map(view => view.id));
         const result = await write(command => bridge.call('tasks.view.create', { ...command, name, settings }));
