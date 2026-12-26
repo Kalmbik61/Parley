@@ -21,7 +21,7 @@ import {
 } from './flow-store.js';
 import { sql } from './sql-statements.js';
 import {
-  TASK_SYSTEM, addRun, busy, checkedFields, currentRun, reassigned, requireHost, requireHuman, requireTask, runTaskCommand,
+  TASK_SYSTEM, acceptUndoUntil, addRun, busy, checkedFields, currentRun, reassigned, requireHost, requireHuman, requireTask, runTaskCommand, stateBefore,
   type TaskChange, type TaskCommand, type TaskCommandBody, type TaskCommandTx, type TaskResult,
 } from './task-commands.js';
 import type { Task, TaskColumn } from './task-model.js';
@@ -181,11 +181,11 @@ function addAttempt(db: DatabaseSync, tx: TaskCommandTx, task: Task, run: FlowRu
 }
 
 function decide(db: DatabaseSync, tx: TaskCommandTx, run: FlowRun | null, taskId: string, kind: FlowDecision['kind'],
-  extra: { attemptId?: string | null; codeSha?: string | null; criteriaVersion?: number; note?: string | null } = {}): string {
+  extra: { attemptId?: string | null; codeSha?: string | null; criteriaVersion?: number; note?: string | null; undoUntil?: string } = {}): string {
   const id = randomUUID();
   insert(db, 'task_decisions', {
     id, project_id: tx.project.id, task_id: taskId, run_id: run?.id ?? null, round: run?.round ?? null, attempt_id: extra.attemptId ?? null, kind,
-    code_sha: extra.codeSha ?? null, criteria_version: extra.criteriaVersion ?? null, note: extra.note ?? null, actor: tx.actor, at: tx.at,
+    code_sha: extra.codeSha ?? null, criteria_version: extra.criteriaVersion ?? null, note: extra.note ?? null, undo_until: extra.undoUntil ?? null, actor: tx.actor, at: tx.at,
   });
   return id;
 }
@@ -988,6 +988,7 @@ function requireSeen(db: DatabaseSync, tx: TaskCommandTx, run: FlowRun | null, s
   return task;
 }
 
+/** Отменяет её `undoTaskMove` по ключу этой команды. */
 export async function acceptFlow(db: DatabaseSync, command: TaskCommand, seen: FlowSeen): Promise<TaskResult> {
   requireHuman(command);
   const { taskId, runId, codeSha, criteriaVersion } = seen;
@@ -995,11 +996,12 @@ export async function acceptFlow(db: DatabaseSync, command: TaskCommand, seen: F
     const run = requireRun(db, tx, runId);
     const task = requireSeen(db, tx, run, seen);
     moveRun(db, tx, run, { type: 'accept' });
-    decide(db, tx, run, taskId, 'accept', { codeSha, criteriaVersion });
+    const [before, undoUntil] = [stateBefore(db, task), acceptUndoUntil(tx)];
+    decide(db, tx, run, taskId, 'accept', { codeSha, criteriaVersion, undoUntil });
     const next = reassigned(db, tx, { ...task, closed: { at: tx.at, kind: 'accepted' }, archivedAt: null }, 'done');
     const seq = tx.event({
       kind: 'closed', taskId, fromColumn: task.column, toColumn: 'done', runId, round: run.round,
-      data: { closeAs: 'accepted', decision: 'accept', acceptedBy: tx.actor, submission: { runId, owner: null }, released: null, reason: 'accepted' },
+      data: { before, closeAs: 'accepted', decision: 'accept', acceptedBy: tx.actor, submission: { runId, owner: null }, undoUntil, released: null, reason: 'accepted' },
     });
     return { projectId: tx.project.id, seq, task: next };
   });

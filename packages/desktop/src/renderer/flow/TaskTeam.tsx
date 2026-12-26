@@ -3,6 +3,7 @@
  * любое действие отвечает свежим — его и показываем. Что делать по каждой остановке, рисуют `Proposal` и `TaskFlow`.
  */
 import { useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import type { TaskFlowView } from '@parley/protocol';
 import type { FlowProposalContent } from '@parley/core';
 import type { ParleyBridge } from '../../shared/bridge.js';
@@ -15,7 +16,7 @@ import { MoveDialog } from './MoveDialog.js';
 import { Proposal } from './Proposal.js';
 import { stopText } from './stop-text.js';
 import { Send, TaskFlow, type FlowStop, type TaskFlowActions } from './TaskFlow.js';
-import type { MoveQuestion } from './task-actions.js';
+import { offerAcceptUndo, type MoveQuestion } from './task-actions.js';
 import type { FlowTask } from './task-model.js';
 
 type Answer = { note: string; alternative?: boolean } | null;
@@ -95,6 +96,12 @@ export function TaskTeam({ bridge, projectPath, task, seq }: {
     const shown = latest.current!;
     return { ...command(), runId: shown.run!.id, codeSha: shown.run!.headSha!, criteriaVersion: shown.criteriaVersion };
   };
+  const accept = async (shown: ReturnType<typeof result> & { branchSha?: string | null }): Promise<void> => {
+    await apply(bridge.call('tasks.flow.accept', shown));
+    offerAcceptUndo(() => {
+      void bridge.call('tasks.undoMove', { projectId, commandId: crypto.randomUUID(), moveCommandId: shown.commandId }).catch(() => toast(S.flow.panel.conflict));
+    });
+  };
   /** Ветку сдвинули после проверки: без слова человека ничего не принимаем и не продолжаем. */
   const moved = (failure: unknown): { branchSha: string | null } | null => {
     const { data } = decodeIpcError(failure);
@@ -131,12 +138,12 @@ export function TaskTeam({ bridge, projectPath, task, seq }: {
     onAccept: async ({ sha, criteriaVersion }) => {
       const shown = { ...result(), codeSha: sha, criteriaVersion };
       try {
-        await apply(bridge.call('tasks.flow.accept', shown));
+        await accept(shown);
       } catch (failure) {
         const branch = moved(failure);
         if (branch === null) throw failure;
         if (await ask({ title: S.flow.team.branchMoved, text: decodeIpcError(failure).message, note: false, confirm: S.flow.team.acceptChecked }) === null) return;
-        await apply(bridge.call('tasks.flow.accept', { ...shown, commandId: crypto.randomUUID(), branchSha: branch.branchSha }));
+        await accept({ ...shown, commandId: crypto.randomUUID(), branchSha: branch.branchSha });
       }
     },
     onReturn: async remark => {

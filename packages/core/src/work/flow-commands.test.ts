@@ -23,7 +23,7 @@ import { readAttention, snoozeAttention } from './task-attention.js';
 import { addSession, transitionSession } from './map.js';
 import { resetProjectContextCache } from './project-context.js';
 import { createWork, updateMap, writeLocked } from './store.js';
-import { createTask, moveTask, readTaskMoveStates, releaseTask, reservePlanTasks, removeTask, takeTask, type TaskCommand, type TaskOwner } from './task-commands.js';
+import { createTask, moveTask, readTaskMoveStates, releaseTask, reservePlanTasks, removeTask, takeTask, undoTaskMove, type TaskCommand, type TaskOwner } from './task-commands.js';
 import type { Task } from './task-model.js';
 import { endTaskSegments, startTaskSegments } from './task-events.js';
 import { openTaskProject, readOpenRun, readTask, readTaskList, readTaskProject } from './task-store.js';
@@ -708,6 +708,38 @@ describe('Return и Stop', () => {
     expect(next.stages.map((one) => one.stage)).toEqual(['develop', 'test', 'review']);
     expect(readFlowStep(db, next.id)).toEqual({ kind: 'stage', stage: 'develop' });
     expect(run(runId).releasedAt).not.toBeNull();
+    expect(readOpenRun(db, taskId)?.id).toBe(next.id);
+  });
+
+  it('отмена приёмки возвращает в Review тот же запуск, ничего не запуская: дальше можно принять или вернуть', async () => {
+    const { taskId, runId, seen } = await published();
+    const [task, before, summary, planned] = [now(taskId), run(runId), readTaskMoveStates(db, projectId).get(taskId), effects()];
+    const by = command();
+    await acceptFlow(db, by, seen);
+    closeWorkDb();
+    db = workDb();
+    const { task: back } = await undoTaskMove(db, command(), by.commandId, () => false);
+    expect(back).toEqual({ ...task, position: expect.any(Number), version: task.version + 2, updatedAt: expect.any(String) });
+    expect([run(runId), readTaskMoveStates(db, projectId).get(taskId), effects(), readFlowStep(db, runId)]).toEqual([before, summary, planned, null]);
+    const [accept, undo] = readFlowDecisions(db, taskId).slice(-2);
+    expect([accept, undo]).toMatchObject([{ kind: 'accept', undoUntil: expect.any(String) }, { kind: 'undo', undoesId: accept!.id, codeSha: 'sha-1', actor: 'human' }]);
+    expect(readAttention(db, projectId).items).toMatchObject([{ kind: 'result', taskId }]);
+    const second = command();
+    await acceptFlow(db, second, seen);
+    await undoTaskMove(db, command(), second.commandId, () => false);
+    expect(readFlowDecisions(db, taskId).slice(-2).map(({ id, kind, undoesId }) => [kind, kind === 'undo' ? undoesId : id])).toEqual(
+      ['accept', 'undo'].map((kind) => [kind, readFlowDecisions(db, taskId).findLast((one) => one.kind === 'accept')!.id]));
+    expect((await returnFlow(db, command(), { ...seen, version: now(taskId).version }, 'Dates too')).run).toMatchObject({ id: runId, round: 2, state: 'working' });
+  });
+
+  it('возврат после приёмки начал новый запуск — приёмку уже не отменить', async () => {
+    const { taskId, seen } = await published();
+    const by = command();
+    await acceptFlow(db, by, seen);
+    const { run: next } = await returnFlow(db, command(), { ...seen, version: now(taskId).version, column: 'done' }, 'Dates too');
+    const before = dump();
+    await expect(undoTaskMove(db, command(), by.commandId, () => true)).rejects.toMatchObject(conflict);
+    expect(dump()).toEqual(before);
     expect(readOpenRun(db, taskId)?.id).toBe(next.id);
   });
 

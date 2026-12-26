@@ -46,6 +46,11 @@ export interface TaskActions {
 
 const FINAL: ReadonlySet<string> = new Set(['stop-run', 'withdraw', 'accept', 'return-note']);
 
+/** «Отменить» после приёмки. Хост отменяет её 8 секунд, уведомление гаснет чуть раньше: последнее нажатие должно успеть. */
+export const offerAcceptUndo = (undo: () => void): void => {
+  toast(S.flow.movedTo(columnTitle('done')), { duration: 7_000, action: { label: S.flow.undo, onClick: undo } });
+};
+
 export const moveState = (task: FlowTask, rule: boolean): TaskMoveState => ({
   from: task.column,
   owner: task.execution.owner === null ? null : { exclusive: task.execution.owner.exclusive },
@@ -233,13 +238,17 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
       }
       // Карточку команды двигают её команды (§3): обычный перенос хост отклонит.
       const team = to === task.column ? null : teamCommand(task, to, decision.requires, note);
-      if (team !== null) return write(task.id, async (commandId, projectId) => {
-        if (scheduled !== undefined) await cancelStart(scheduled);
-        await team({ projectId, commandId, taskId: task.id });
-      }, true);
       let moveCommandId = '';
+      const undo = (): void => {
+        void write(task.id, (commandId, projectId) => bridge.call('tasks.undoMove', { projectId, commandId, moveCommandId }), true);
+      };
       const moved = await write(task.id, async (commandId, projectId) => {
         moveCommandId = commandId;
+        if (team !== null) {
+          if (scheduled !== undefined) await cancelStart(scheduled);
+          await team({ projectId, commandId, taskId: task.id });
+          return;
+        }
         const next = column.find(row => row.id === neighbours.nextTaskId);
         const previous = column.find(row => row.id === neighbours.previousTaskId);
         const position = previous !== undefined && next !== undefined ? (previous.position + next.position) / 2
@@ -255,13 +264,12 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
           ...(scheduled === undefined ? {} : { cancelStart: scheduled }),
         });
       }, true);
-      // Отмены нет у переноса, который уже остановил запуск, забрал задачу, принял или вернул работу.
-      if (moved && !decision.requires.some(item => FINAL.has(item))) {
+      // Отмены нет у переноса, который уже остановил запуск, забрал задачу или вернул работу, и у команд флоу.
+      if (moved && decision.requires.includes('accept')) offerAcceptUndo(undo);
+      else if (moved && team === null && !decision.requires.some(item => FINAL.has(item))) {
         toast(task.column === to ? S.flow.orderChanged : S.flow.movedTo(columnTitle(to)), {
           // Отменённый запуск отмена не возвращает.
-          ...(scheduled === undefined ? {} : { description: S.flow.startStaysCancelled }), action: { label: S.flow.undo, onClick: () => {
-          void write(task.id, (commandId, projectId) => bridge.call('tasks.undoMove', { projectId, commandId, moveCommandId }), true);
-        } } });
+          ...(scheduled === undefined ? {} : { description: S.flow.startStaysCancelled }), action: { label: S.flow.undo, onClick: undo } });
       }
       return moved;
     },

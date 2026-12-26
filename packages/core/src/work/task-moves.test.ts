@@ -19,7 +19,9 @@ import {
 } from './task-commands.js';
 import { deliverTaskLetters } from './task-letters.js';
 import type { Task, TaskColumn } from './task-model.js';
+import { readAttention } from './task-attention.js';
 import { readSubmittedAt } from './task-events.js';
+import { readTaskAcceptance } from './task-overview.js';
 import { openTaskProject, readLastRun, readOpenRun, readTask, readTaskList, type TaskRun } from './task-store.js';
 
 let root = '';
@@ -83,6 +85,7 @@ beforeEach(async () => {
   });
 });
 afterEach(async () => {
+  vi.useRealTimers();
   closeWorkDb();
   vi.unstubAllEnvs();
   await rm(root, { recursive: true, force: true });
@@ -223,7 +226,7 @@ describe('отмена переноса', () => {
     expect(dump()).toEqual(before);
   });
 
-  it('после остановки, отзыва, приёмки и возврата отмены нет', async () => {
+  it('после остановки, отзыва и возврата отмены нет', async () => {
     const undone = async (task: Task, to: TaskColumn, extra: Partial<TaskMove>, context: Partial<TaskMoveContext> = {}) => {
       const by = command();
       await move(task, to, extra, context, by);
@@ -232,10 +235,65 @@ describe('отмена переноса', () => {
       expect(dump()).toEqual(before);
     };
     await undone((await taken('s-01')).task, 'backlog', { requires: ['confirm', 'withdraw'] });
-    await undone((await taken('s-01', true)).task, 'done', { requires: ['accept'] });
     await undone((await taken('s-01', true)).task, 'in-progress', { requires: ['return-note'], note: 'Fix' });
     const { task, run } = await dedicated();
     await undone(task, 'done', { requires: ['confirm', 'stop-run'] }, { stopped: run.id });
+  });
+
+  /** Принимает сданную карточку; возвращает ключ приёмки. */
+  const accept = async (task: Task): Promise<string> => {
+    const by = command();
+    await move(task, 'done', { requires: ['accept'] }, {}, by);
+    return by.commandId;
+  };
+
+  it('отмена приёмки: та же сдача в Review у прежнего исполнителя, учёт его работы идёт дальше; принять можно снова', async () => {
+    const { task, run } = await taken('s-01', true);
+    const card = now(task);
+    const states = () => readTaskMoveStates(db, projectId).get(task.id);
+    const [submittedAt, summary] = [readSubmittedAt(db, projectId, task.id), states()];
+    const accepted = await accept(task);
+    const again = command();
+    const result = await undo(accepted, again);
+    expect(result.task).toEqual({ ...card, position: expect.any(Number), version: card.version + 2, updatedAt: expect.any(String) });
+    expect([readOpenRun(db, task.id), states(), readSubmittedAt(db, projectId, task.id)]).toEqual([{ ...run, state: expect.any(String) }, summary, submittedAt]);
+    expect(events(task).map(({ kind, data }) => [kind, data?.['decision'], data?.['taken']]).slice(-3)).toEqual([
+      ['closed', 'accept', undefined], ['column', undefined, undefined], ['assigned', undefined, run.owner]]);
+    expect(readAttention(db, projectId).items).toMatchObject([{ kind: 'result', taskId: task.id }]);
+    const before = dump();
+    expect(await undo(accepted, again)).toEqual(result);
+    await expect(undo(accepted)).rejects.toMatchObject(conflict);
+    expect(dump()).toEqual(before);
+    await accept(task);
+    expect(readTaskAcceptance(db, projectId, task.id).get(task.id)).toMatchObject({ returned: false, reopened: false });
+    expect(letters()).toEqual([]);
+  });
+
+  it('отмена приёмки без исполнителя возвращает карточку без него', async () => {
+    const { task } = await taken('s-01', true);
+    await lifecycle('s-01', 'closed');
+    await undo(await accept(task));
+    expect(now(task).column).toBe('review');
+    expect(readTaskMoveStates(db, projectId).get(task.id)).toEqual({ owner: null, submitted: true, unaccepted: true, analysis: false });
+  });
+
+  it('приёмку не отменить через 8 секунд, после закрытия сессии и после правки карточки', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const refused = async (id: string) => {
+      const before = dump();
+      await expect(undo(id)).rejects.toMatchObject(conflict);
+      expect(dump()).toEqual(before);
+    };
+    const [late, closed, edited] = [(await taken('s-01', true)).task, (await taken('s-02', true)).task, (await taken('s-01', true)).task];
+    const first = await accept(late);
+    vi.setSystemTime(Date.now() + 8_001);
+    await refused(first);
+    const second = await accept(closed);
+    await lifecycle('s-02', 'closed');
+    await refused(second);
+    const third = await accept(edited);
+    await updateTask(db, command(), { taskId: edited.id, version: now(edited).version }, { title: 'New' });
+    await refused(third);
   });
 
   it('сдача без исполнителя снова ждёт приёмки с прежним временем', async () => {
