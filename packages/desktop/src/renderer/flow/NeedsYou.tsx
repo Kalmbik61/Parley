@@ -29,6 +29,10 @@ export interface NeedsYouItem {
   dueDate?: string | undefined;
   /** Есть сессия, которую можно открыть. */
   session?: boolean | undefined;
+  /** Остановку продолжают прямо в строке; иначе выбор — в панели задачи. */
+  resumable?: boolean | undefined;
+  /** Задачу ведёт команда: отдать её другому агенту из строки нельзя. */
+  team?: boolean | undefined;
   /** Отложена до этого момента. */
   snoozedUntil?: string | undefined;
 }
@@ -129,7 +133,7 @@ function Row({ item, actions, now }: { item: NeedsYouItem; actions: NeedsYouActi
             </>
           )}
           {item.kind === 'proposal' && <>{action(N.start, () => { void send(() => actions.start(item)); }, true)}{action(N.check, () => actions.open(item))}</>}
-          {item.kind === 'stop' && <>{action(N.resume, () => { void send(() => actions.resume(item)); })}{action(N.reassign, () => actions.reassign(item))}</>}
+          {item.kind === 'stop' && <>{item.resumable ? action(N.resume, () => { void send(() => actions.resume(item)); }) : action(N.open, () => actions.open(item))}{!item.team && action(N.reassign, () => actions.reassign(item))}</>}
           {item.kind === 'result' && !returning && <>{action(S.flow.team.accept, () => { void send(() => actions.accept(item)); }, true)}{action(N.return, () => setReturning(true))}</>}
           {item.kind === 'result' && returning && (
             <form className="flex min-w-0 flex-[1_1_100%] flex-col gap-1.5" onSubmit={event => {

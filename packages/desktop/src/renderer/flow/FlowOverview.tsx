@@ -1,5 +1,6 @@
 /** Раздел Overview на настоящем хосте: ответы хоста становятся видами экрана, действия — его командами. */
 import { daysBetween, dayInZone, cyclePace } from '@parley/core/task-metrics';
+import type { FlowWaitReason } from '@parley/core';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-target.js';
 import { resolveTaken, type BoardProject } from '../board/board-model.js';
@@ -14,6 +15,7 @@ import { planningWrite, type Planning } from './planning.js';
 import type { TaskActions } from './task-actions.js';
 import type { FlowTask } from './task-model.js';
 import type { TaskCardActions } from './TaskCard.js';
+import { continuesInRow, stopText } from './stop-text.js';
 
 const command = (projectId: string): { projectId: string; commandId: string } => ({ projectId, commandId: crypto.randomUUID() });
 
@@ -43,10 +45,13 @@ export function FlowOverview({ bridge, project, projectId, tasks, data, planning
   const who = (ref: string): string => owner(ref)?.label ?? ref;
   const items: NeedsYouItem[] = data.needs.map(item => {
     const target = owner(item.owner);
+    // Остановка команды приходит кодом причины; записи диспетчера хост уже назвал словами.
+    const team = item.cause.startsWith('team:');
+    const text = item.kind === 'stop' && team && item.reason !== null ? [stopText(item.reason), item.text].filter(Boolean).join('\n') : item.text;
     return {
       cause: item.cause, kind: item.kind, taskId: item.taskId, number: item.number, title: item.title,
-      who: target?.label, at: item.at ?? undefined, text: item.text ?? undefined, options: item.options,
-      dueDate: item.dueDate ?? undefined, session: target !== null && !target.gone, snoozedUntil: item.snoozedUntil ?? undefined,
+      who: target?.label, at: item.at ?? undefined, text: text ?? undefined, options: item.options,
+      dueDate: item.dueDate ?? undefined, session: target !== null && !target.gone, team, resumable: team && !item.cause.startsWith('team:parse:') && item.reason !== null && continuesInRow(item.reason), snoozedUntil: item.snoozedUntil ?? undefined,
     };
   });
   const task = (item: NeedsYouItem): FlowTask | undefined => byId.get(item.taskId);
@@ -63,8 +68,10 @@ export function FlowOverview({ bridge, project, projectId, tasks, data, planning
     },
     answer: (item, answer) => done(() => bridge.call('tasks.flow.answer', { ...command(projectId), taskId: item.taskId, questionId: item.cause.slice('question:'.length), answer })),
     start: item => done(() => bridge.call('tasks.flow.start', { ...command(projectId), taskId: item.taskId, version: version(item), proposalVersion: Number(item.cause.split(':').at(-1)) })),
-    // Продолжение зависит от причины остановки: выбор и пояснение — в панели задачи.
-    resume: async item => { onOpen(item.taskId); return true; },
+    resume: item => {
+      const row = data.needs.find(one => one.cause === item.cause)!;
+      return done(() => bridge.call('tasks.flow.continue', { ...command(projectId), taskId: item.taskId, kind: 'continue', reason: row.reason as FlowWaitReason, attemptId: row.attemptId }));
+    },
     reassign: item => { const row = task(item); if (row !== undefined) onAssign(row); },
     accept: async item => { const row = task(item); return row !== undefined && actions.move(row, 'done', { confirmed: true }); },
     returnWith: async (item, note) => { const row = task(item); return row !== undefined && await cardActions.onReturn?.(row, note) !== false; },
