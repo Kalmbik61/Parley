@@ -69,6 +69,9 @@ const BUILTIN_SKILLS: readonly BuiltinSkill[] = [
 ];
 const skillDir = (skill: BuiltinSkill): readonly string[] => ['.agents', 'skills', skill.name];
 const aliasDir = (skill: BuiltinSkill): readonly string[] => ['.claude', 'skills', skill.name];
+/** Путь от корня копии ведёт в навык, который ставит Parley. */
+export const isBuiltinSkillPath = (name: string): boolean =>
+  BUILTIN_SKILLS.some((skill) => [skillDir(skill), aliasDir(skill)].some((dir) => `${name}/`.startsWith(`${dir.join('/')}/`)));
 const SKILL_FILE = 'SKILL.md';
 /** Finder кладёт его в любую папку, которую человек открывал: правкой навыка это не считается. */
 const FINDER_FILE = '.DS_Store';

@@ -458,6 +458,18 @@ export function readFlowChecks(db: DatabaseSync, taskId: string): FlowCheck[] {
   });
 }
 
+/** Чем сданные проверки и рецензии недовольны: сначала непройденные условия, затем замечания. */
+export function flowRemarks(db: DatabaseSync, taskId: string, attemptIds: readonly string[]): string[] {
+  const text = new Map(readFlowCriteria(db, taskId).map((one) => [one.id, one.text]));
+  const failed = readFlowChecks(db, taskId).filter((check) => attemptIds.includes(check.attemptId) && check.verdict === 'fail')
+    .map((check) => `${text.get(check.criterionId) ?? check.criterionId}: expected ${check.expected}, got ${check.actual}`);
+  const notes = attemptIds.flatMap((id) => {
+    const output = readFlowResult(db, id)?.output as FlowReviewOutput | null | undefined;
+    return output?.verdict === 'changes' ? output.notes : [];
+  });
+  return [...failed, ...notes];
+}
+
 export function readFlowQuestions(db: DatabaseSync, taskId: string): FlowQuestion[] {
   return (sql(db, 'SELECT * FROM task_questions WHERE task_id = ? ORDER BY created_at, rowid').all(taskId) as Row[]).map((found) => {
     const c = columns('task_questions', found, 'id');

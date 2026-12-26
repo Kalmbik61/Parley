@@ -87,8 +87,7 @@ export interface TaskFlowAgentView {
   /** Показывает ли вендор помощников агента. */
   reportsHelpers: boolean;
 }
-/** `remarks` — из-за чего работу вернули в эту разработку: замечания ревью и непройденные проверки. Нет — её не возвращали. */
-export type TaskFlowAttemptView = Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath' | 'workId' | 'sessionId'> & { remarks?: string[] };
+export type TaskFlowAttemptView = Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath' | 'workId' | 'sessionId'>;
 export interface TaskFlowView {
   projectId: string;
   seq: number;
@@ -101,6 +100,8 @@ export interface TaskFlowView {
   attempts: TaskFlowAttemptView[];
   criteria: Pick<FlowCriterion, 'id' | 'text' | 'author' | 'removedAt'>[];
   checks: Pick<FlowCheck, 'criterionId' | 'verdict' | 'codeSha' | 'criteriaVersion' | 'expected' | 'actual'>[];
+  /** Возвраты в разработку от тестов и ревью за все круги запуска, по времени: чья попытка и что не так. */
+  returns: { round: number; attemptId: string; stage: Extract<FlowStage, 'test' | 'review'>; remarks: string[] }[];
   /** Вопросы запуска и разбора. */
   questions: Pick<FlowQuestion, 'id' | 'attemptId' | 'text' | 'options' | 'state' | 'answer'>[];
   /** Что сделано — словами разработчика. */

@@ -217,17 +217,21 @@ describe('предложение и Start', () => {
 });
 
 describe('остановки', () => {
-  it('возвращённая в разработку работа несёт причину возврата', async () => {
+  it('причины возврата от тестов и рецензента видны по кругам, и пока новой разработки ещё нет', async () => {
     const open = await window();
     const { taskId, runId } = await started(open);
-    await submit(await stage(runId, 'develop'), {}, DONE);
     const { criteria } = await open.call('tasks.flow.get', { projectId, taskId });
-    await submit(await stage(runId, 'test'), { checks: criteria.map(({ id }) => ({ criterionId: id, verdict: 'pass', evidence: 'Seen' })) });
+    const checks = (verdict: 'pass' | 'fail') => criteria.map(({ id }) => ({ criterionId: id, verdict, expected: 'blue', actual: verdict === 'fail' ? 'red' : 'blue' }));
+    await submit(await stage(runId, 'develop'), {}, DONE);
+    const test = await stage(runId, 'test');
+    await submit(test, { checks: checks('fail') });
+    const first = { round: 1, attemptId: test, stage: 'test', remarks: [`${criteria[0]!.text}: expected blue, got red`] };
+    expect((await open.call('tasks.flow.get', { projectId, taskId })).returns).toEqual([first]);
+    await submit(await stage(runId, 'develop'), {}, DONE);
+    await submit(await stage(runId, 'test'), { checks: checks('pass') });
     const review = await stage(runId, 'review');
     await submit(review, { output: { verdict: 'changes', notes: ['Rename it'] } });
-    await beginFlowStage(workDb(), system(), { runId, stage: 'develop', headSha: DONE }, { ...launch(), input: { remarks: ['Rename it'] } });
-    const { attempts } = await open.call('tasks.flow.get', { projectId, taskId });
-    expect(attempts.map((attempt) => attempt.remarks)).toEqual([undefined, undefined, undefined, ['Rename it']]);
+    expect((await open.call('tasks.flow.get', { projectId, taskId })).returns).toEqual([first, { round: 1, attemptId: review, stage: 'review', remarks: ['Rename it'] }]);
   });
 
   it('состояние несёт этапы текущего круга с сессиями, вердикты, итог разработчика и агентов', async () => {
