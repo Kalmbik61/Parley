@@ -36,12 +36,14 @@ export interface AttentionItem {
   /** Причина ключом каталога хоста: переводит её хост, `text` тогда не нужен. */
   textKey: DispatchText | null;
   options: string[];
+  /** Попытка остановленной команды: её просит `tasks.flow.continue`. */
+  attemptId: string | null;
   dueDate: string | null;
   snoozedUntil: string | null;
 }
 export interface AttentionResult { projectId: string; seq: number; items: AttentionItem[] }
 
-type Cause = Pick<AttentionItem, 'cause' | 'kind'> & Partial<Pick<AttentionItem, 'at' | 'reason' | 'text' | 'textKey' | 'options' | 'owner'>>;
+type Cause = Pick<AttentionItem, 'cause' | 'kind'> & Partial<Pick<AttentionItem, 'at' | 'reason' | 'text' | 'textKey' | 'options' | 'owner' | 'attemptId'>>;
 
 /** Что сказать об ожидании своими словами движка; остальное окно называет по коду причины. */
 function waitText(wait: FlowWait | undefined): string | null {
@@ -78,7 +80,7 @@ function teamCauses(db: DatabaseSync, projectId: string): Map<string, Cause[]> {
     const reason = run.state === 'paused' ? run.waitReason : wait?.reason;
     if (!reason) continue;
     const since = sql(db, 'SELECT waiting_since FROM task_runs WHERE id = ?').get(run.id)?.['waiting_since'] as string | null;
-    add(run.taskId, { cause: `team:${run.id}:${reason}:${since ?? ''}`, kind: 'stop', at: since, reason, text: waitText(wait) });
+    add(run.taskId, { cause: `team:${run.id}:${reason}:${since ?? ''}`, kind: 'stop', at: since, reason, text: waitText(wait), attemptId: wait !== undefined && 'attemptId' in wait ? wait.attemptId : null });
   }
   // Предложение и разбор — только пока карточка не начата.
   const proposals = sql(db, `SELECT p.task_id FROM flow_proposals p JOIN tasks t ON t.id = p.task_id AND t.project_id = p.project_id
@@ -165,7 +167,7 @@ export function readAttention(db: DatabaseSync, projectId: string, now = new Dat
         if (!asleep && shown) return [];
         shown ||= !asleep;
         return [{
-          at: null, reason: null, text: null, textKey: null, options: [], owner: null, ...cause, taskId: task.id, number: task.number, title: task.title,
+          at: null, reason: null, text: null, textKey: null, options: [], owner: null, attemptId: null, ...cause, taskId: task.id, number: task.number, title: task.title,
           version: task.version, dueDate: task.dueDate, snoozedUntil: asleep ? until : null,
         }];
       });

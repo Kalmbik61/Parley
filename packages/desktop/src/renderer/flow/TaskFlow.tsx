@@ -12,6 +12,7 @@ import { decodeIpcError } from '../../shared/ipc-error.js';
 import { displayLocale } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
+import { stopText } from './stop-text.js';
 
 export interface TaskFlowAgent {
   id: string;
@@ -113,7 +114,6 @@ const Heading = ({ children }: { children: ReactNode }): JSX.Element => <h4 clas
 
 export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, questions, result, agents, actions = {} }: TaskFlowProps): JSX.Element {
   const F = S.flow.team;
-  const reasonText: Record<FlowWaitReason, string> = F.reason;
   // `back` — форму закрыли отменой: фокус возвращается на кнопку, которая её открыла.
   const [returning, setReturning] = useState<boolean | 'back'>(false);
   const [stopping, setStopping] = useState<boolean | 'back'>(false);
@@ -290,7 +290,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
         const at = `${reason}:${index}`;
         return (
           <div key={at} data-reason={reason} className={`flex min-w-0 flex-col gap-2 rounded-2xl border p-3 ${index === 0 ? 'border-primary bg-card' : 'border-border'}`}>
-            <p className="m-0 text-sm font-medium [overflow-wrap:anywhere]">{reasonText[reason]}</p>
+            <p className="m-0 text-sm font-medium [overflow-wrap:anywhere]">{stopText(reason)}</p>
             {detail(wait, at)}
             {/* Пока исход паузы не разобран, продолжать по прочим причинам нечего. */}
             {(run.state === 'waiting' || index === 0) && <div className="flex min-w-0 flex-wrap gap-1.5">{REASON_ACTIONS[reason].map(action => control(action, reason, wait, at))}</div>}

@@ -4,7 +4,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { taskMetrics } from '@parley/core/task-metrics';
 import { S } from '../../shared/strings.js';
 import { makeOverview } from '../../../test/fixtures/flow-tasks.js';
+import { NeedsYou } from './NeedsYou.js';
+import { NeedsYou } from './NeedsYou.js';
 import { metricTasks, Overview, type MetricKey } from './Overview.js';
+import { continuesInRow, stopText } from './stop-text.js';
+import { continuesInRow, stopText } from './stop-text.js';
 
 afterEach(cleanup);
 const props = () => ({ ...makeOverview(), needs: null, changed: null, onMetric: vi.fn(), onCycle: vi.fn(), onNewTask: vi.fn(), onNewGoal: vi.fn() });
@@ -52,5 +56,55 @@ describe('overview', () => {
     fireEvent.click(screen.getByText(S.flow.overview.newTask));
     expect(data.onNewTask).toHaveBeenCalled();
     expect(document.querySelector('[data-metric]')).toBeNull();
+  });
+});
+
+describe('остановка в «Ждёт вас»', () => {
+  const stop = { cause: 'team:r:limit:t', kind: 'stop' as const, taskId: 't', number: 'P-1', title: 'Stopped', team: true };
+  const actions = () => new Proxy({} as Record<string, ReturnType<typeof vi.fn>>, { get: (seen, name: string) => (seen[name] ??= vi.fn(async () => true)) });
+
+  it('«Продолжить» — только где это безопасно, иначе открыть панель; команду другому не отдают', () => {
+    const act = actions();
+    const view = render(<NeedsYou items={[{ ...stop, resumable: true }]} actions={act as never} />);
+    fireEvent.click(screen.getByText(S.flow.needs.resume));
+    expect(act['resume']).toHaveBeenCalled();
+    expect(screen.queryByText(S.flow.needs.reassign)).toBeNull();
+    // Пока запись идёт, строка занята: второй случай — отдельная отрисовка.
+    view.unmount();
+    render(<NeedsYou items={[stop]} actions={act as never} />);
+    expect(screen.queryByText(S.flow.needs.resume)).toBeNull();
+    fireEvent.click(screen.getByText(S.flow.needs.open));
+    expect(act['open']).toHaveBeenCalled();
+  });
+
+  it('причины названы теми же фразами, что в панели', () => {
+    expect(stopText('limit')).toBe(S.flow.team.reason.limit);
+    expect(stopText('new-code')).toBe('new-code');
+    expect([continuesInRow('limit'), continuesInRow('capture'), continuesInRow('interrupted')]).toEqual([true, false, false]);
+  });
+});
+
+describe('остановка в «Ждёт вас»', () => {
+  const stop = { cause: 'team:r:limit:t', kind: 'stop' as const, taskId: 't', number: 'P-1', title: 'Stopped', team: true };
+  const actions = () => new Proxy({} as Record<string, ReturnType<typeof vi.fn>>, { get: (seen, name: string) => (seen[name] ??= vi.fn(async () => true)) });
+
+  it('«Продолжить» — только где это безопасно, иначе открыть панель; команду другому не отдают', () => {
+    const act = actions();
+    const view = render(<NeedsYou items={[{ ...stop, resumable: true }]} actions={act as never} />);
+    fireEvent.click(screen.getByText(S.flow.needs.resume));
+    expect(act['resume']).toHaveBeenCalled();
+    expect(screen.queryByText(S.flow.needs.reassign)).toBeNull();
+    // Пока запись идёт, строка занята: второй случай — отдельная отрисовка.
+    view.unmount();
+    render(<NeedsYou items={[stop]} actions={act as never} />);
+    expect(screen.queryByText(S.flow.needs.resume)).toBeNull();
+    fireEvent.click(screen.getByText(S.flow.needs.open));
+    expect(act['open']).toHaveBeenCalled();
+  });
+
+  it('причины названы теми же фразами, что в панели', () => {
+    expect(stopText('limit')).toBe(S.flow.team.reason.limit);
+    expect(stopText('new-code')).toBe('new-code');
+    expect([continuesInRow('limit'), continuesInRow('capture'), continuesInRow('interrupted')]).toEqual([true, false, false]);
   });
 });

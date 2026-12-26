@@ -12,6 +12,7 @@ import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-targe
 import { Button } from '../ui/button.js';
 import { MoveDialog } from './MoveDialog.js';
 import { Proposal } from './Proposal.js';
+import { stopText } from './stop-text.js';
 import { Send, TaskFlow, type FlowStop, type TaskFlowActions } from './TaskFlow.js';
 import type { MoveQuestion } from './task-actions.js';
 import type { FlowTask } from './task-model.js';
@@ -162,7 +163,7 @@ export function TaskTeam({ bridge, projectPath, task, seq }: {
       {error !== null && <p role="alert" className="text-xs text-destructive [overflow-wrap:anywhere]">{error}</p>}
       {open && proposal !== null && (content === null || proposal.reason !== null) && (
         <div className="flex flex-col gap-1.5 rounded-lg border border-border p-3 text-sm" data-team-parsing={proposal.state}>
-          <span>{proposal.reason === null ? S.flow.team.parsing : (S.flow.team.reason as Record<string, string>)[proposal.reason] ?? proposal.reason}</span>
+          <span>{proposal.reason === null ? S.flow.team.parsing : stopText(proposal.reason)}</span>
           {asked !== undefined && (
             <div className="flex min-w-0 flex-col gap-1.5" data-flow-action="answer">
               <p className="m-0 [overflow-wrap:anywhere]">{asked.text}</p>

@@ -151,7 +151,7 @@ export function makeNeedsYou(now = new Date('2026-12-26T12:00:00.000Z')): NeedsY
   return [
     row(1, 'question', 'Keep the basket after sign-out', { text: 'Should a guest basket survive sign-out?', options: ['Keep it', 'Clear it'], session: true }),
     row(2, 'proposal', 'Faster search results', { text: 'Will change the project in a separate copy. 3 criteria, 2 stages. Nothing runs yet.' }),
-    row(3, 'stop', 'Export orders to a spreadsheet', { who: 'Claude', text: 'The vendor returned an error. The work done so far is kept.', session: true }),
+    row(3, 'stop', 'Export orders to a spreadsheet', { who: 'Claude', text: 'The vendor returned an error. The work done so far is kept.', session: true, resumable: true }),
     row(4, 'result', 'Show delivery dates in the basket', { text: 'Dates are shown for every item. 3 of 3 criteria pass.', session: true }),
     row(5, 'findings', 'Why the payment page is slow', { who: 'Codex', text: 'Most of the time goes into two requests that repeat on every keystroke.' }),
     row(6, 'due', 'Renew the certificate', { who: undefined, at: undefined, dueDate: '2026-12-22' }),
