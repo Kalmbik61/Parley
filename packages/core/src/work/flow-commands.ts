@@ -822,7 +822,7 @@ export async function waitFlow(db: DatabaseSync, command: TaskCommand, subject: 
   const { taskId, runId } = subject;
   return flowCommand(db, command, { op: 'flow-wait', taskId, runId, wait, open }, (tx) => {
     const run = runId === null ? null : requireRun(db, tx, runId);
-    const same = (one: FlowWait): boolean => one.reason === wait.reason && (!('attemptId' in wait) || ofAttempt(wait.attemptId)(one));
+    const same = (one: FlowWait): boolean => one.reason === wait.reason && (one.reason !== 'setup' || wait.reason !== 'setup' || one.saving === wait.saving) && (!('attemptId' in wait) || ofAttempt(wait.attemptId)(one));
     const attempt = 'attemptId' in wait ? requireAttempt(db, tx, wait.attemptId) : null;
     if (attempt && (attempt.taskId !== taskId || attempt.runId !== runId || attempt.endedAt !== null)) throw conflict();
     if (run === null) {

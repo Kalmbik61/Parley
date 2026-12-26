@@ -738,7 +738,7 @@ const en = {
       verdict: { pass: 'passed', fail: 'failed', 'not-checked': 'not checked' }, answered: 'Your answers', returns: 'Why it came back',
       stop: 'Stop the team', stopNote: 'The agents stop. Everything done so far stays with the task.', stopConfirm: 'Stop',
       failed: 'It did not work.', stoppingNote: 'Waiting for the agents’ processes to exit. The task stays held until that is confirmed.',
-      resumes: 'The work continues by itself after that.', changeCriterion: 'Change the criterion', criterionText: 'The criterion', saveCriterion: 'Save the criterion',
+      resumes: 'The work continues by itself after that.', limitSpare: 'You can wait, or stop the team and continue with the spare agent.', limitAnew: 'You can wait, or stop the team and start over with a new team.', changeCriterion: 'Change the criterion', criterionText: 'The criterion', saveCriterion: 'Save the criterion',
       stageName: { parse: 'Reading the request', plan: 'Plan', split: 'Parts', report: 'Report', discuss: 'Discussion', findings: 'Findings', develop: 'Build', test: 'Tests', review: 'Review' }, stage: (name: string): string => `Stage: ${name}`,
       setupFix: 'Sign the agent in or fix it first, then press Continue.', copy: 'The work copy is at', openCopy: 'Open the copy',
       copies: {
@@ -1964,7 +1964,7 @@ const ru = {
       verdict: { pass: 'пройден', fail: 'не пройден', 'not-checked': 'не проверен' }, answered: 'Ваши ответы', returns: 'Почему возвращали',
       stop: 'Остановить команду', stopNote: 'Агенты остановятся. Всё сделанное останется в задаче.', stopConfirm: 'Остановить',
       failed: 'Не получилось.', stoppingNote: 'Ждём, пока процессы агентов завершатся. Задача занята, пока это не подтверждено.',
-      resumes: 'После этого работа продолжится сама.', changeCriterion: 'Изменить критерий', criterionText: 'Критерий', saveCriterion: 'Сохранить критерий',
+      resumes: 'После этого работа продолжится сама.', limitSpare: 'Можно подождать или остановить команду и продолжить с запасным агентом.', limitAnew: 'Можно подождать или остановить команду и начать новый разбор.', changeCriterion: 'Изменить критерий', criterionText: 'Критерий', saveCriterion: 'Сохранить критерий',
       stageName: { parse: 'Разбор запроса', plan: 'План', split: 'Части', report: 'Отчёт', discuss: 'Обсуждение', findings: 'Выводы', develop: 'Разработка', test: 'Тесты', review: 'Ревью' }, stage: (name: string): string => `Этап: ${name}`,
       setupFix: 'Сначала войдите в агента или почините его, затем нажмите «Продолжить».', copy: 'Рабочая копия лежит здесь:', openCopy: 'Открыть копию',
       copies: {

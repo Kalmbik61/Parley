@@ -121,7 +121,8 @@ export type FlowWait =
   | { reason: 'criterion'; criterionId: string | null; failures: { attemptId: string; expected: string | null; actual: string | null }[]; unchanged?: boolean | undefined }
   /** Предел возвратов в разработку за круг. */
   | { reason: 'rework'; reworks: number }
-  | { reason: 'setup'; stage: FlowAttemptStage; agent: string; detail: string }
+  /** `saving` — не сохранилась или не слилась сданная работа этой попытки; без него — не готов агент. */
+  | { reason: 'setup'; stage: FlowAttemptStage; agent: string; detail: string; saving?: string | undefined }
   | { reason: 'capture'; attemptId: string; number: number; items: FlowContested[] }
   /** В терминале агента чужой неотправленный текст: поручение ждёт, пока его не отправят или не сотрут. */
   | { reason: 'draft'; attemptId: string };
@@ -358,7 +359,7 @@ const WAITS: { [R in FlowWait['reason']]: Read<WaitOf<R>> } = {
   'not-submitted': object<WaitOf<'not-submitted'>>({ reason: oneOf(['not-submitted']), attemptId: text, lastReply: nullOr(string) }),
   criterion: object<WaitOf<'criterion'>>({ reason: oneOf(['criterion']), criterionId: nullOr(text), failures: list(failure), unchanged: optional(boolean) }),
   rework: object<WaitOf<'rework'>>({ reason: oneOf(['rework']), reworks: integer }),
-  setup: object<WaitOf<'setup'>>({ reason: oneOf(['setup']), stage: oneOf(FLOW_ATTEMPT_STAGES), agent: text, detail: string }),
+  setup: object<WaitOf<'setup'>>({ reason: oneOf(['setup']), stage: oneOf(FLOW_ATTEMPT_STAGES), agent: text, detail: string, saving: optional(text) }),
   capture: object<WaitOf<'capture'>>({ reason: oneOf(['capture']), attemptId: text, number: integer, items: list(contested) }),
   draft: object<WaitOf<'draft'>>({ reason: oneOf(['draft']), attemptId: text }),
 };

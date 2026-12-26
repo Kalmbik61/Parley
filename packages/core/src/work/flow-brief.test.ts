@@ -40,6 +40,7 @@ describe('задание этапа', () => {
     const brief = buildFlowBrief({ ...input, part });
     for (const text of ['in 3 parts. You do part 1: Store.', 'It has to meet [c1].', 'Already in your folder: Screen.', 'Leave the rest to the others']) expect(brief).toContain(text);
     expect(brief).not.toContain('## Conflict');
+    expect(buildFlowBrief({ ...input, unfinished: 'sha-0', part: { ...part, merged: ['Menu'] } })).toMatch(/not in your folder: Menu\.[^]*git diff sha-0\.\.\.HEAD/);
     const last = buildFlowBrief({ ...input, part: { ...part, done: ['Screen', 'Menu'], conflict: { sha: 'sha-1', files: ['a.ts', 'b.ts'] } } });
     expect(last).not.toContain('Leave the rest');
     expect(last).toContain('in: a.ts, b.ts.\nSee it with `git diff HEAD...sha-1`');

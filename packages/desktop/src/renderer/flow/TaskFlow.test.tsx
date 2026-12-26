@@ -66,6 +66,22 @@ describe('панель команды', () => {
     expect(new Set(Object.values(F.reason)).size).toBe(REASONS.length);
   });
 
+  it('лимит у участника анализа: чем продолжить, зависит от того, есть ли запасной', () => {
+    const talker = (agent: string, spares: string[], namedByHuman = false) => ({ stage: 'discuss' as const, agent, spares, why: '', namedByHuman });
+    const choice = (stages: ReturnType<typeof talker>[], agent: string) => {
+      show({ route: 'analysis', state: 'waiting', waitReason: 'limit', waits: [wait('limit')], stages },
+        { attempts: [{ id: 'a', stage: 'discuss', part: 'reply:2', state: 'running', agent, model: null, copyPath: null }] });
+      const shown = document.querySelector('[data-limit-choice]')?.getAttribute('data-limit-choice');
+      cleanup();
+      return shown;
+    };
+    expect(choice([talker('one', []), talker('two', ['three'])], 'two')).toBe('spare');
+    expect(choice([talker('one', ['three']), talker('two', [])], 'two')).toBe('anew');
+    expect(choice([talker('one', []), talker('two', ['three'], true)], 'two')).toBe('anew');
+    show({ state: 'waiting', waitReason: 'limit', waits: [wait('limit')] });
+    expect(document.querySelector('[data-limit-choice]')).toBeNull();
+  });
+
   it('код не менялся — сказано рядом с неудачами', () => {
     const open = { ...wait('criterion'), unchanged: true } as FlowWait;
     show({ state: 'waiting', waitReason: 'criterion', waits: [open] }, { actions: actions() });

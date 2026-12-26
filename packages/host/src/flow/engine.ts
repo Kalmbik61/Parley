@@ -204,12 +204,24 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     }
   }
 
-  /** Можно ли закончить сданный этап. Части чужая остановка не мешает — только своя, Stop и сбой, о котором уже спросили человека. */
+  /** Можно ли закончить сданный этап. Части чужая остановка не мешает — только своя, Stop и сбой её же слияния, о котором уже спросили человека. */
   const mayFinish = (run: FlowRun, attempt: FlowAttempt): boolean => run.state === 'working'
-    || (flowRunsBeside(run, attempt) && run.state !== 'stopping' && !run.waits.some((one) => one.reason === 'setup' || ('attemptId' in one && one.attemptId === attempt.id)));
+    || (flowRunsBeside(run, attempt) && run.state !== 'stopping' && !run.waits.some((one) => ('attemptId' in one && one.attemptId === attempt.id) || (one.reason === 'setup' && one.saving === attempt.id)));
 
   /** С какого времени не удаётся сохранить работу попытки. */
   const unsaved = new Map<string, number>();
+
+  /** Голову сдвинула работа другой сданной попытки, а записать это не успели: сначала закончат её. */
+  async function moved(projectPath: string, run: FlowRun, except?: string): Promise<boolean> {
+    const head = await readFlowHead(projectPath, run.id);
+    if (head === null || head === run.headSha) return false;
+    for (const one of readFlowAttempts(db(), run.taskId)) {
+      const taken = one.runId === run.id && one.endedAt === null && one.id !== except ? snapshotOf(one) : null;
+      const sha = taken && await readSnapshotCommit(projectPath, taken);
+      if (sha && await isAncestor(projectPath, sha, head) && !await isAncestor(projectPath, sha, run.headSha!)) return true;
+    }
+    return false;
+  }
 
   async function complete(projectPath: string, attempt: FlowAttempt): Promise<void> {
     const run = attempt.runId === null ? null : readFlowRun(db(), attempt.runId);
@@ -217,6 +229,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     let done: { sha: string; key: string } | null = null;
     let copyBytes: number | null = null;
     if (attempt.stage === 'develop') {
+      if (await moved(projectPath, run!, attempt.id)) return;
       const saved = await capture(projectPath, attempt).then(async (taken) => {
         const part = run!.parts.find(({ id }) => id === attempt.part);
         if (!('sha' in taken) || part === undefined) return taken;
@@ -229,7 +242,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
         unsaved.set(attempt.id, since);
         if (Date.now() - since >= RESEND_MS) {
           unsaved.delete(attempt.id);
-          await wait(attempt, { reason: 'setup', stage: attempt.stage, agent: attempt.agent, detail: hostText('flowSaveFailed', { error: saidBy(error) }).english });
+          await wait(attempt, { reason: 'setup', stage: attempt.stage, agent: attempt.agent, detail: hostText('flowSaveFailed', { error: saidBy(error) }).english, saving: attempt.id });
         }
         throw error;
       });
@@ -247,7 +260,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       // Между снимком и сдвигом мог прийти Stop: тогда голову двигать незачем, работу сохранит остановка.
       if (!mayFinish(readFlowRun(db(), run!.id)!, attempt)) return;
       if ((await moveFlowHead(projectPath, run!.id, run!.headSha, saved.sha)).status === 'conflict') {
-        return void await wait(attempt, { reason: 'setup', stage: attempt.stage, agent: attempt.agent, detail: hostText('flowHeadMoved').english });
+        return void await wait(attempt, { reason: 'setup', stage: attempt.stage, agent: attempt.agent, detail: hostText('flowHeadMoved').english, saving: attempt.id });
       }
       done = saved;
     }
@@ -453,15 +466,19 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
   /** Что решили по анализу: это читает и разбор изменения, и каждый его этап. */
   const decidedOf = (findings: FlowFindings, { option, note }: FlowChoice) => ({ answer: findings.answer, option: option === null ? null : findings.options[option]!, note });
 
-  /** Кто говорит и что он слышал: мнения дают вслепую, ответы и выводы — по всему, что сказано. */
-  function talkOf(run: FlowRun, part: string, criteriaVersion: number): NonNullable<Parameters<typeof buildFlowBrief>[0]['talk']> {
-    const speaker = (of: string): string => {
-      const at = flowTalker(of);
-      const { agent } = run.stages[at]!;
-      return run.stages.filter((one) => one.agent === agent).length > 1 ? `${agent} (${at + 1})` : agent;
+  /**
+   * Кто говорит и что он слышал: мнения дают вслепую, ответы и выводы — по всему, что сказано. За участника мог говорить
+   * запасной, поэтому имя — у того, кто говорил, а `agent` — кто говорит сейчас. Номер нужен, когда один агент говорит за двоих.
+   */
+  function talkOf(run: FlowRun, part: string, agent: string, criteriaVersion: number): NonNullable<Parameters<typeof buildFlowBrief>[0]['talk']> {
+    const said = readFlowDiscussion(db(), run, criteriaVersion);
+    const voices = [...run.stages.map((one, at) => ({ agent: one.agent, at })), ...[...said, { agent, part }].map((one) => ({ agent: one.agent, at: flowTalker(one.part) }))];
+    const speaker = (one: { agent: string; part: string }): string => {
+      const at = flowTalker(one.part);
+      return voices.some((voice) => voice.agent === one.agent && voice.at !== at) ? `${one.agent} (${at + 1})` : one.agent;
     };
-    if (part.startsWith('position:')) return { speaker: speaker(part) };
-    return { speaker: speaker(part), said: readFlowDiscussion(db(), run, criteriaVersion).map((one) => ({ speaker: speaker(one.part), text: one.text })) };
+    const own = speaker({ agent, part });
+    return part.startsWith('position:') ? { speaker: own } : { speaker: own, said: said.map((one) => ({ speaker: speaker(one), text: one.text })) };
   }
 
   /** Можно ли начать ещё одну часть рядом с идущими: слить их сумеет только новый git, а копий должно хватить места. Не меряли — по очереди. */
@@ -483,7 +500,11 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       if (attempt.state === 'finished' || over.has(attempt.id) || attempt.id === clash) return head;
       const taken = snapshotOf(attempt);
       const sha = taken && await readSnapshotCommit(projectPath, taken);
-      if (sha) return await isAncestor(projectPath, sha, head) ? head : sha;
+      if (!sha) continue;
+      if (await isAncestor(projectPath, sha, head)) return head;
+      // Соседние части успели слиться: пусть лежат в папке вместе с этой работой. Не сходятся — папка от снимка.
+      const merged = await supportsMergeTree() ? await mergePart(projectPath, { head, sha, author: AUTHOR, date: new Date().toISOString(), message: 'Work before the stop' }) : null;
+      return merged !== null && 'sha' in merged ? merged.sha : sha;
     }
     return head;
   }
@@ -504,6 +525,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       waitFlow(db(), commandOf(run.projectId), { taskId: run.taskId, runId }, { reason: 'setup', stage, agent, detail });
     const plan = flowStagePlan(run, stage, part)!;
     const head = await readFlowHead(projectPath, runId);
+    if (await moved(projectPath, run)) return;
     if (head !== headSha && (head !== null || (await moveFlowHead(projectPath, runId, null, headSha)).status === 'conflict')) {
       return void await setup(plan.agent, hostText('flowHeadMoved').english);
     }
@@ -516,19 +538,23 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       const decided = run.route === 'change' ? readFlowChoice(db(), task.id) : null;
       const at = run.parts.findIndex(({ id }) => id === part);
       const baseSha = stage === 'develop' ? await baseOf(projectPath, run, part) : headSha;
-      const made = new Set(flowRoundAttempts(db(), run).filter(({ state }) => state === 'finished').map((one) => one.part));
+      const [here, elsewhere] = [new Set<string>(), new Set<string>()];
+      for (const one of part === undefined ? [] : flowRoundAttempts(db(), run).filter(({ state, stage: of }) => state === 'finished' && of === 'develop')) {
+        (await isAncestor(projectPath, readFlowResult(db(), one.id)!.codeSha!, baseSha) ? here : elsewhere).add(one.part);
+      }
+      const titles = (ids: ReadonlySet<string>): string[] => run.parts.filter(({ id }) => ids.has(id)).map(({ title }) => title);
       const failed = part === undefined ? undefined : readFlowPartConflicts(db(), run).get(part);
       const conflict = failed && { files: failed.files, sha: (await readSnapshotCommit(projectPath, snapshotOf(readFlowAttempt(db(), failed.attemptId)!)!))! };
       const launch = launchOf(randomUUID(), stage, choice.agent, {
         taskId: task.id, criteriaVersion: task.criteriaVersion, title: task.title, request: task.description,
         criteria: readFlowCriteria(db(), task.id).filter(({ removedAt }) => removedAt === null), judgesCriteria: !run.stages.some((one) => one.stage === 'test'),
-        ...(stage === 'develop' ? { remarks, ...(hint === undefined ? {} : { hint }), unfinished: baseSha !== headSha } : {}),
+        ...(stage === 'develop' ? { remarks, ...(hint === undefined ? {} : { hint }), ...(baseSha === headSha ? {} : { unfinished: headSha }) } : {}),
         ...(stage === 'split' || stage === 'develop' ? handedIn(run, 'plan') : {}),
         ...(stage === 'plan' && plan.approve ? { approvePlan: true } : {}),
         ...(stage === 'report' ? { handIns: flowChainResults(run, 'develop') } : {}),
-        ...(run.route === 'analysis' ? { talk: talkOf(run, part ?? '', task.criteriaVersion) } : {}),
+        ...(run.route === 'analysis' ? { talk: talkOf(run, part ?? '', choice.agent.stem, task.criteriaVersion) } : {}),
         ...(decided === null ? {} : { decided: decidedOf(decided.findings, decided.choice) }),
-        ...(at < 0 ? {} : { part: { ...run.parts[at]!, number: at + 1, total: run.parts.length, done: run.parts.filter(({ id }) => made.has(id)).map(({ title }) => title), ...(conflict ? { conflict } : {}) } }),
+        ...(at < 0 ? {} : { part: { ...run.parts[at]!, number: at + 1, total: run.parts.length, done: titles(here), merged: titles(elsewhere), ...(conflict ? { conflict } : {}) } }),
       });
       return void await beginFlowStage(db(), commandOf(run.projectId), { runId, stage, part, headSha, baseSha, written: { version: task.version, stages: run.stages } }, { ...launch, ...(first === undefined ? {} : { instead: english(first) }) });
     }

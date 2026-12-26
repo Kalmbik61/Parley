@@ -52,7 +52,7 @@ export interface TaskFlowProps {
   run: Pick<FlowRun, 'state' | 'waitReason' | 'waits' | 'stages' | 'headSha' | 'branch' | 'branchSha'> & Partial<Pick<FlowRun, 'releasedAt' | 'route'>>;
   criteriaVersion: number;
   /** Попытки текущего круга по времени. */
-  attempts: readonly Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath'>[];
+  attempts: readonly (Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath'> & Partial<Pick<FlowAttempt, 'part'>>)[];
   criteria: readonly Pick<FlowCriterion, 'id' | 'text' | 'removedAt'>[];
   /** По времени. */
   checks: readonly Pick<FlowCheck, 'criterionId' | 'verdict' | 'codeSha' | 'criteriaVersion' | 'expected' | 'actual'>[];
@@ -247,9 +247,18 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
         const question = questions.find(item => item.id === wait.questionId);
         return question && <p className="m-0 text-sm [overflow-wrap:anywhere]">{question.text}</p>;
       }
-      case 'limit': return wait.resetAt !== null && (
-        <p className={note}>{F.resets(new Date(wait.resetAt).toLocaleString(displayLocale(), { dateStyle: 'medium', timeStyle: 'short' }))} {F.resumes}</p>
-      );
+      case 'limit': {
+        // Участника анализа на ходу не меняют, поэтому выход называем словами. Реплика `reply:2` — второго участника, выводы — первого.
+        const attempt = attempts.find(item => item.id === wait.attemptId);
+        const talker = attempt && run.stages[attempt.stage === 'findings' ? 0 : Number(attempt.part?.split(':')[1]) - 1];
+        const spare = talker !== undefined && !talker.namedByHuman && [talker.agent, ...talker.spares].some(agent => agent !== attempt?.agent);
+        return (
+          <>
+            {wait.resetAt !== null && <p className={note}>{F.resets(new Date(wait.resetAt).toLocaleString(displayLocale(), { dateStyle: 'medium', timeStyle: 'short' }))} {F.resumes}</p>}
+            {analysis && <p className={note} data-limit-choice={spare ? 'spare' : 'anew'}>{spare ? F.limitSpare : F.limitAnew}</p>}
+          </>
+        );
+      }
       case 'not-submitted': return wait.lastReply !== null && <p className={note}>{F.savedReply} {wait.lastReply}</p>;
       case 'criterion': return (
         <>
