@@ -83,13 +83,14 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
             <li key={`${index}:${criterion.text}`} className="flex min-w-0 items-start gap-2 border-t border-border py-1.5 text-sm">
               <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{criterion.text}</span>
               <span className="shrink-0 text-xs text-muted-foreground">{P.from[criterion.author]}</span>
-              {editable && (
+              {editable && proposal.criteria.length > 1 && (
                 <button type="button" aria-label={P.remove(criterion.text)} data-remove-criterion className="shrink-0 rounded-full p-0.5 text-muted-foreground hover:bg-accent"
                   onClick={() => { focusAt.current = index; change({ criteria: proposal.criteria.filter((_, i) => i !== index) }); }}><X className="size-3.5" aria-hidden /></button>
               )}
             </li>
           ))}
         </ul>
+        {editable && proposal.criteria.length === 1 && <p className="m-0 text-xs text-muted-foreground" data-last-criterion="">{P.lastCriterion}</p>}
         {editable && (
           <form className="flex min-w-0 gap-1.5" onSubmit={event => { event.preventDefault(); addCriterion(); }}>
             <input value={added} data-add-criterion aria-label={P.addPlaceholder} placeholder={P.addPlaceholder} onChange={event => setAdded(event.target.value)}

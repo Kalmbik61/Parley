@@ -27,6 +27,8 @@ import { useParleyAgentsStore } from '../parley-agents/agents-store.js';
 import { ScheduleForm } from '../parley-agents/ScheduleForm.js';
 import { useHostStore } from '../store/host.js';
 import { useWorksStore, listedWorks } from '../store/works.js';
+import { tabId } from '../layout/ids.js';
+import { openTab } from '../layout/tree.js';
 import { useLayoutStore } from '../layout/store.js';
 import { workKey } from '../../shared/work-keys.js';
 import { localDay } from '../../shared/local-day.js';
@@ -55,6 +57,8 @@ import { decodeIpcError } from '../../shared/ipc-error.js';
 
 type RuleColumn = 'in-progress' | 'review';
 type FlowSection = 'overview' | 'board' | 'goals' | 'cycles';
+
+const openCards = new Map<string, string>();
 
 export function FlowProject({ bridge, project, header, fallback, visible, menu }: {
   bridge: ParleyBridge; project: BoardProject;
@@ -104,7 +108,12 @@ export function FlowProject({ bridge, project, header, fallback, visible, menu }
   const [ruleForm, setRuleForm] = useState<{ id: string | null; projectPath: string; column: RuleColumn } | null>(null);
 
   const [question, setQuestion] = useState<(MoveQuestion & { answer(value: { note: string } | null): void }) | null>(null);
-  const [openId, setOpenId] = useState<string | null>(null);
+  // Открытая карточка переживает перезапуск хоста: оболочка на это время снимается целиком.
+  const [openId, setOpenId] = useState<string | null>(() => openCards.get(project.projectPath) ?? null);
+  useEffect(() => {
+    if (openId === null) openCards.delete(project.projectPath);
+    else openCards.set(project.projectPath, openId);
+  }, [openId, project.projectPath]);
   const [adding, setAdding] = useState(false);
   const [assigning, setAssigning] = useState<string | null>(null);
   // Диалог назначения берёт карточку из снимка доски: номер один и тот же.
@@ -124,7 +133,7 @@ export function FlowProject({ bridge, project, header, fallback, visible, menu }
     // Первая строка уже стала названием: в описании она не повторяется.
     const [first = '', ...rest] = request.description.split('\n');
     const body = first.trim() === request.title ? rest.join('\n').trim() : request.description;
-    const description = criteria.length === 0 ? body : [body, `${S.flow.newTask.doneWhen}\n${criteria.map(line => `- ${line}`).join('\n')}`].filter(part => part !== '').join('\n\n');
+    const description = request.who !== 'agent' || criteria.length === 0 ? body : [body, `${S.flow.newTask.doneWhen}\n${criteria.map(line => `- ${line}`).join('\n')}`].filter(part => part !== '').join('\n\n');
     let agent;
     if (request.who === 'agent') {
       const [agents, providers] = await Promise.all([bridge.call('agents.list', {}), bridge.call('providers.list', {})]);
@@ -340,7 +349,12 @@ export function FlowProject({ bridge, project, header, fallback, visible, menu }
           panel={section === 'board' && panel} />
       </div>
       <NewTask open={adding} onClose={() => setAdding(false)} onReopen={() => setAdding(true)} bridge={bridge} projectPath={projectPath}
-        workspaces={works} preset={preset.current} teamUnavailable={teamReason} onCreate={create} />
+        workspaces={works} preset={preset.current} teamUnavailable={teamReason} onCreate={create}
+        onCreateAgent={works[0] === undefined ? undefined : () => {
+          setAdding(false);
+          useLayoutStore.getState().apply(works[0]!.id, layout => openTab(layout, { kind: 'agents', id: tabId.agents() }));
+          useLayoutStore.getState().setActiveWork(works[0]!.id);
+        }} />
       {assigned !== null && <DelegateDialog bridge={bridge} card={assigned} open onClose={() => setAssigning(null)} />}
       {question !== null && <MoveDialog question={question} onAnswer={question.answer} />}
       {ruleForm !== null && <ScheduleForm bridge={bridge} id={ruleForm.id} columnRule={ruleForm} onClose={() => setRuleForm(null)} />}

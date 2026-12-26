@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { askFlow, closeWorkDb, grantTrust, openTaskProject, readFlowAttempts, submitFlow, workDb, type FlowAttempt, type TaskCommand } from '@parley/core';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
-import { stopApp } from './stop-app.js';
+import { quitApp, stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
 import { makeTempHome, makeTempProject } from './tmp.js';
 
@@ -51,12 +51,17 @@ async function prepare(): Promise<string> {
   return id;
 }
 
-async function open(): Promise<Page> {
+async function launch(): Promise<Page> {
   app = await electron.launch({ args: [path.resolve(dirname, '../out/main/index.js')],
     env: { ...process.env, PARLEY_HOME: home, PARLEY_CLAUDE_BIN: stub, PARLEY_TERMINAL_RENDERER: 'dom', PARLEY_SKILL_NAVIGATOR: '0', STUB_HOOKS: '1', STUB_PROMPT_FROM_ARGV: '1', STUB_TURN_MS: '6000' } as Record<string, string> });
   const window = await app.firstWindow();
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: 1440, height: 900 }));
   await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
+  return window;
+}
+
+async function open(): Promise<Page> {
+  const window = await launch();
   await window.evaluate(projectPath => (globalThis as unknown as { parley: { call(m: string, p: unknown): Promise<unknown> } })
     .parley.call('works.create', { projectPath, title: 'e2e-team', goal: '' }), project);
   await window.evaluate(() => (globalThis as unknown as { parley: { call(m: string, p: unknown): Promise<unknown> } }).parley.call('agents.create', { name: 'Developer', instructions: 'Write the code.', tools: [], mode: 'session', provider: 'claude' }));
@@ -141,4 +146,12 @@ test('вопрос на разборе, пауза с Continue, приёмка �
   await expect(window.locator('section[data-flow-column][aria-label="Done"] article[data-task]:visible')).toHaveCount(1, { timeout: 60_000 });
   await expect(panel.locator('[data-proposal-start]')).toHaveCount(0);
   expect(errors).toEqual([]);
+
+  // К1: после команды в списке есть скрытая работа, а перезапуск всё равно открывает прежнюю с вкладкой Flow.
+  await app!.evaluate(({ session }) => session.defaultSession.flushStorageData());
+  await window.waitForTimeout(1_000);
+  await quitApp(app!);
+  app = null;
+  const restarted = await launch();
+  await expect(restarted.locator('[data-flow-section="board"]')).toBeVisible({ timeout: 30_000 });
 });

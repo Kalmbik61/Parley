@@ -381,10 +381,10 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
       {returns.length > 0 && (
         <div className="flex min-w-0 flex-col gap-1" data-flow-returns>
           <Heading>{F.returns}</Heading>
-          {returns.map(item => (
+          {returns.map((item, at) => (
             <div key={item.attemptId} className={note}>
-              {F.round(item.round)} · {F.stageName[item.stage]}
-              <ul className="m-0 list-disc pl-4">{item.remarks.map((remark, at) => <li key={at} className="whitespace-pre-wrap [overflow-wrap:anywhere]">{remark}</li>)}</ul>
+              {returns.length > 1 && `${F.returnN(at + 1)} · `}{F.round(item.round)} · {F.stageName[item.stage]}
+              <ul className="m-0 list-disc pl-4">{item.remarks.map((remark, line) => <li key={line} className="whitespace-pre-wrap [overflow-wrap:anywhere]">{remark}</li>)}</ul>
             </div>
           ))}
         </div>

@@ -637,6 +637,28 @@ async function renderShell(entries: WindowWorkEntry[]): Promise<void> {
   await waitFor(() => expect(useLayoutStore.getState().activeWorkKey).not.toBeNull());
 }
 
+describe('AppShell — старт со скрытой работой команды', () => {
+  const hidden = (): WindowWorkEntry => {
+    const entry = work('w-09', '2026-01-09', 'Команда', [session('s-09', 'этап')]);
+    return { ...entry, map: { ...entry.map, work: { ...entry.map.work, flowTask: { projectId: 'p-1', taskId: 't-1' } } } };
+  };
+
+  it('прежняя работа открывается, хотя в списке есть скрытая', async () => {
+    bridge.app.loadUi = async () => ({ ...DEFAULT_UI, activeWorkKey: keyOf('w-02') });
+    await renderShell([...fourWorks().slice(0, 2), hidden()]);
+    expect(useLayoutStore.getState().activeWorkKey).toBe(keyOf('w-02'));
+  });
+
+  it('Flow без выбранной работы открывается в первой из списка', async () => {
+    await renderShell(fourWorks().slice(0, 2));
+    act(() => useLayoutStore.getState().setActiveWork(null));
+    fireEvent.click(screen.getByRole('button', { name: 'Flow' }));
+    const key = useLayoutStore.getState().activeWorkKey;
+    expect(key).not.toBeNull();
+    await waitFor(() => expect(groups(useLayoutStore.getState().layouts[key!]!).flatMap((group) => group.tabs.map((tab) => tab.id))).toContain(tabId.flow()));
+  });
+});
+
 describe('AppShell — выбор сессии «Изменений» (кусок 8.2b)', () => {
   it('смена активной работы стирает выбор той, с которой ушли; после размонтирования подписки нет', async () => {
     useReviewStore.setState({ changesSession: {} });

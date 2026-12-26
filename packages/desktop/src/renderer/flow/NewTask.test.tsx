@@ -71,6 +71,15 @@ describe('форма', () => {
     expect(screen.getByText(N.tooManyFiles(16))).toBeTruthy();
   });
 
+  it('без агента с провайдером команда недоступна, причина названа и есть переход к созданию', async () => {
+    const onCreateAgent = vi.fn();
+    show({ onCreateAgent });
+    expect(await screen.findByText(N.teamNoAgents)).toBeTruthy();
+    expect(who('team').disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: N.createAgent }));
+    expect(onCreateAgent).toHaveBeenCalled();
+  });
+
   it('двойное нажатие создаёт одну задачу', async () => {
     let done = (): void => {};
     const onCreate = vi.fn(() => new Promise<void>(resolve => { done = resolve; }));
