@@ -45,6 +45,8 @@ export const decisionDraftKey = (roomDraftKey: string, proposalId: string): stri
 
 export interface DecisionCardProps {
   unavailableReason?: string;
+  /** `false` — отвечать здесь нечем никогда (комната снятого режима): кнопок нет вовсе, а не выключенные. */
+  answerable?: boolean;
   entry?: WindowWorkEntry;
   bridge?: ParleyBridge;
   children?: ReactNode;
@@ -64,7 +66,7 @@ export interface DecisionCardProps {
   draftKey?: string;
 }
 
-export function DecisionCard({ proposal, time, labelOf, onOpenExternal, canResolve, onResolve, onLayout, children, entry, bridge, unavailableReason, hostReady = true, draftKey }: DecisionCardProps): JSX.Element {
+export function DecisionCard({ proposal, time, labelOf, onOpenExternal, canResolve, onResolve, onLayout, children, entry, bridge, unavailableReason, hostReady = true, draftKey, answerable = true }: DecisionCardProps): JSX.Element {
   const [localReturning, setLocalReturning] = useState(false);
   const [localNote, setLocalNote] = useState('');
   const storeKey = draftKey === undefined ? null : decisionDraftKey(draftKey, proposal.id);
@@ -148,7 +150,7 @@ export function DecisionCard({ proposal, time, labelOf, onOpenExternal, canResol
       ) : null}
       {children}
       {isPlan && !canResolve ? <p>{unavailableReason ?? S.plans.oldHost}</p> : null}
-      {!canResolve && !isPlan ? null : returning ? (
+      {!answerable || (!canResolve && !isPlan) ? null : returning ? (
         <div className="flex flex-col gap-2">
           <div className="flex items-start gap-2">
             <Textarea

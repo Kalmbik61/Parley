@@ -2916,6 +2916,18 @@ it('комната снятого режима только читается: к
   expect(view.container.querySelector('[data-continue-lightweight]')).toBeNull();
 });
 
+it('план на приёмке в комнате снятого режима: «Закрыть план» ниже карточки, «Принять» и «Вернуть» нет (О1)', () => {
+  const entry = entryOf();
+  entry.map.plans = [{ ...autonomousRoomPlan(), status: 'completing' }]; entry.map.rooms[0]!.mode = 'autonomous';
+  entry.map.rooms[0]!.proposal = { id: 'p-01', rev: 1, from: 's-01', at: 'x', text: 'Done', kind: 'completion', planId: 'pl-01', planRev: 2 };
+  renderPanel(entry);
+  const proposal = document.querySelector('[data-completion-card]')!;
+  const retiredCard = document.querySelector('[data-retired-plan]')!;
+  expect(proposal.compareDocumentPosition(retiredCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByRole('button', { name: S.rooms.accept })).toBeNull();
+  expect(screen.queryByRole('button', { name: S.rooms.returnForRework })).toBeNull();
+});
+
 it('после закрытия плана комнату переводят в Lightweight; в прежней комнате плана карточка остаётся', async () => {
   useHostStore.setState({ connections: 1, status: { state: 'connected', hostVersion: 'test', methods: ['rooms.setMode', 'plans.cancel'] } });
   bridge.setHandler('rooms.setMode', () => ({ ok: true }));

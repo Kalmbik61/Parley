@@ -77,6 +77,7 @@ const en = {
     retry: 'Retry pending deliveries', workspaceEffects: 'Workspace delivery status',
     retiredNote: 'Autonomous mode is gone. This room is read-only.', retiredReason: 'Autonomous mode is gone', continueLightweight: 'Continue as Lightweight',
     retiredPlan: 'The plan is stopped: the engine is gone', closePlan: 'Close plan', confirmClose: 'Confirm closing', closeFirst: 'Close the plan first', createTask: 'Create a task',
+    moveTasksFirst: 'To create a task, first move the tasks into Parley on the Flow tab.',
     closeWarning: 'Its sessions will stop and temporary copies will be removed. Branches and reports stay.',
     marks: {
       new: 'New',
@@ -1458,6 +1459,7 @@ const ru = {
     retry: 'Повторить доставку', workspaceEffects: 'Статус доставки в работе',
     retiredNote: 'Режима Autonomous больше нет. Комната только для чтения.', retiredReason: 'Режима Autonomous больше нет', continueLightweight: 'Продолжить как Lightweight',
     retiredPlan: 'План остановлен: движка больше нет', closePlan: 'Закрыть план', confirmClose: 'Подтвердить закрытие', closeFirst: 'Сначала закройте план', createTask: 'Создать задачу',
+    moveTasksFirst: 'Чтобы создать задачу, сначала перенесите задачи в Parley на вкладке Flow.',
     closeWarning: 'Сессии плана остановятся, временные копии удалятся. Ветки и отчёты останутся.',
     marks: {
       new: "Новое",

@@ -677,7 +677,6 @@ export function RoomPanel({ entry, roomId, providers, activity, bridge, active, 
               onRemove={() => roomOutbox.remove(draftKey, item.id)}
             />
           ))}
-          {retiredPlan === null ? null : <RetiredPlanCard key={retiredPlan.id} plan={retiredPlan} entry={entry} bridge={bridge} />}
           {model.proposal === null ? null : (
             <CompletionOrDecision
               plan={model.plan}
@@ -693,9 +692,12 @@ export function RoomPanel({ entry, roomId, providers, activity, bridge, active, 
               hostReady={hostReady}
               {...(entry.map.work.status !== 'active' ? {unavailableReason:S.plans.workClosed} : retiredProposal ? {unavailableReason:S.plans.retiredNote} : {})}
               onResolve={handleResolve}
+              answerable={!retiredProposal}
               onLayout={keepAtBottom}
             />
           )}
+          {/* Ниже карточки решения: в комнате только для чтения это единственное действие, и оно у низа ленты. */}
+          {retiredPlan === null ? null : <RetiredPlanCard key={retiredPlan.id} plan={retiredPlan} entry={entry} bridge={bridge} onLayout={keepAtBottom} />}
         </div>
         {below > 0 ? (
           <button

@@ -54,6 +54,8 @@ export interface NewTaskRequest {
 }
 
 interface Draft {
+  /** Цель комнаты, положенная в текст кнопкой «Создать задачу»: следующая такая просьба встаёт вместо неё. */
+  asked?: string;
   text: string;
   /** Файл, каким он был в момент выбора: хост копирует только такой же. */
   attachments: readonly TaskAttachment[];
@@ -85,6 +87,12 @@ interface DraftState {
   patch(project: string, next: Partial<Draft>): void;
   clear(project: string): void;
   setWho(who: TaskWhoChoice): void;
+}
+
+/** Цель из комнаты в набранный текст: набранное человеком остаётся, цель прежней просьбы заменяется, а не склеивается. */
+export function withAsked(draft: { text: string; asked?: string } | undefined, asked: string): { text: string; asked: string } {
+  const typed = draft?.asked === undefined ? draft?.text ?? '' : draft.text.replace(draft.asked, '').trim();
+  return { text: typed.includes(asked) ? typed : typed.trim() === '' ? asked : `${typed}\n\n${asked}`, asked };
 }
 
 export const useNewTaskDrafts = create<DraftState>()(persist(set => ({
