@@ -85,8 +85,8 @@ export type FlowWait =
   | { reason: 'permission'; attemptId: string }
   | { reason: 'limit'; attemptId: string; resetAt: string | null }
   | { reason: 'not-submitted'; attemptId: string; lastReply: string | null }
-  /** `criterionId: null` — замечания ревью. */
-  | { reason: 'criterion'; criterionId: string | null; failures: { attemptId: string; expected: string | null; actual: string | null }[] }
+  /** `criterionId: null` — замечания ревью; `unchanged` — все неудачи на одном коде: разработчик сдавал его без изменений. */
+  | { reason: 'criterion'; criterionId: string | null; failures: { attemptId: string; expected: string | null; actual: string | null }[]; unchanged?: boolean | undefined }
   /** Предел возвратов в разработку за круг. */
   | { reason: 'rework'; reworks: number }
   | { reason: 'setup'; stage: FlowAttemptStage; agent: string; detail: string }
@@ -308,7 +308,7 @@ const WAITS: { [R in FlowWait['reason']]: Read<WaitOf<R>> } = {
   permission: object<WaitOf<'permission'>>({ reason: oneOf(['permission']), attemptId: text }),
   limit: object<WaitOf<'limit'>>({ reason: oneOf(['limit']), attemptId: text, resetAt: nullOr(string) }),
   'not-submitted': object<WaitOf<'not-submitted'>>({ reason: oneOf(['not-submitted']), attemptId: text, lastReply: nullOr(string) }),
-  criterion: object<WaitOf<'criterion'>>({ reason: oneOf(['criterion']), criterionId: nullOr(text), failures: list(failure) }),
+  criterion: object<WaitOf<'criterion'>>({ reason: oneOf(['criterion']), criterionId: nullOr(text), failures: list(failure), unchanged: optional(boolean) }),
   rework: object<WaitOf<'rework'>>({ reason: oneOf(['rework']), reworks: integer }),
   setup: object<WaitOf<'setup'>>({ reason: oneOf(['setup']), stage: oneOf(FLOW_ATTEMPT_STAGES), agent: text, detail: string }),
   capture: object<WaitOf<'capture'>>({ reason: oneOf(['capture']), attemptId: text, number: integer, items: list(contested) }),

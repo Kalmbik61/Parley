@@ -551,6 +551,7 @@ describe('неудачи и условия', () => {
     }
     const id = criteria(taskId)[1]!.id;
     expect(run(runId).waits).toMatchObject([{ reason: 'criterion', criterionId: id, failures: [{ expected: 'x', actual: 'y' }, {}, {}] }]);
+    expect(run(runId).waits[0]).not.toHaveProperty('unchanged');
     await expect(go(taskId, 'hint', 'criterion')).rejects.toMatchObject({ code: 'task-invalid' });
     await go(taskId, 'hint', 'criterion', null, 'Look at the cache');
     for (const sha of ['sha-4', 'sha-5']) {
@@ -559,6 +560,21 @@ describe('неудачи и условия', () => {
     }
     expect(readFlowStep(db, runId)).toEqual({ kind: 'stage', stage: 'develop' });
   }, 20_000);
+
+  it('сдача без изменений тоже считается, и человеку об этом сказано; повторная проверка той же сдачи — нет', async () => {
+    const { taskId, runId } = await started(['develop', 'test']);
+    await develop(runId, 'sha-1');
+    await test(runId, 'pass', 'fail');
+    const [works, fast] = criteria(taskId);
+    await changeFlowCriteria(db, command(), change(taskId), [{ id: works!.id, text: 'Works offline' }, { id: fast!.id, text: fast!.text }]);
+    await test(runId, 'pass', 'fail');
+    await develop(runId, 'sha-1');
+    await test(runId, 'pass', 'fail');
+    expect(readFlowStep(db, runId)).toEqual({ kind: 'stage', stage: 'develop' });
+    await develop(runId, 'sha-1');
+    await test(runId, 'pass', 'fail');
+    expect(run(runId).waits).toMatchObject([{ reason: 'criterion', criterionId: fast!.id, unchanged: true }]);
+  });
 
   it('шестой возврат в круге — своя причина; человек разрешает ещё шесть', async () => {
     const { taskId, runId } = await started(['develop', 'test']);

@@ -220,15 +220,17 @@ function readProgress(db: DatabaseSync, run: FlowRun): { outcomes: FlowOutcome[]
     .map((question) => question.attemptId));
   const outcomes: FlowOutcome[] = [];
   const history: { at: string; events: FlowFailEvent[] | 'hint' }[] = [];
+  let handIn = '';
   for (const attempt of readFlowAttempts(db, run.taskId)) {
     if (attempt.stage === 'parse' || attempt.state !== 'finished') continue;
     const result = readFlowResult(db, attempt.id)!;
     const codeSha = result.codeSha!;
+    if (attempt.stage === 'develop') handIn = attempt.id;
     const own = checks.filter((check) => check.attemptId === attempt.id);
     const review = attempt.stage === 'review' ? (result.output as FlowReviewOutput | null)?.verdict : undefined;
     history.push({ at: result.submittedAt, events: [
-      ...own.map(({ criterionId, verdict, criteriaVersion }): FlowFailEvent => ({ type: 'check', criterionId, verdict, criteriaVersion, codeSha })),
-      ...(review === undefined ? [] : [{ type: 'review', verdict: review, codeSha } as const]),
+      ...own.map(({ criterionId, verdict, criteriaVersion }): FlowFailEvent => ({ type: 'check', criterionId, verdict, criteriaVersion, handIn })),
+      ...(review === undefined ? [] : [{ type: 'review', verdict: review, handIn } as const]),
     ] });
     if (attempt.runId !== run.id || attempt.round !== run.round) continue;
     outcomes.push({
@@ -292,15 +294,18 @@ function settle(db: DatabaseSync, tx: TaskCommandTx, run: FlowRun): FlowRun {
   }
   const last = <T>(list: T[]): T[] => list.slice(-3);
   const reviews = readFlowAttempts(db, run.taskId).filter((one) => one.stage === 'review' && one.state === 'finished')
-    .map((one) => ({ attemptId: one.id, output: readFlowResult(db, one.id)!.output as FlowReviewOutput })).filter(({ output }) => output.verdict === 'changes');
+    .map((one) => ({ attemptId: one.id, result: readFlowResult(db, one.id)! }))
+    .map(({ attemptId, result }) => ({ attemptId, codeSha: result.codeSha, output: result.output as FlowReviewOutput })).filter(({ output }) => output.verdict === 'changes');
+  /** Все эти неудачи — на одном и том же коде: разработчик сдавал его без изменений. */
+  const same = (failures: { codeSha: string | null }[]): { unchanged?: true } => (new Set(failures.map(({ codeSha }) => codeSha)).size === 1 ? { unchanged: true } : {});
   let next = run;
   for (const id of step.criterionIds) {
     const failures = last(checks.filter((check) => check.criterionId === id && check.verdict === 'fail'));
-    next = openWait(db, tx, next, { reason: 'criterion', criterionId: id, failures: failures.map(({ attemptId, expected, actual }) => ({ attemptId, expected, actual })) });
+    next = openWait(db, tx, next, { reason: 'criterion', criterionId: id, failures: failures.map(({ attemptId, expected, actual }) => ({ attemptId, expected, actual })), ...same(failures) });
   }
   if (step.review) {
     next = openWait(db, tx, next, { reason: 'criterion', criterionId: null,
-      failures: last(reviews).map(({ attemptId, output }) => ({ attemptId, expected: null, actual: output.notes.join('\n') })) });
+      failures: last(reviews).map(({ attemptId, output }) => ({ attemptId, expected: null, actual: output.notes.join('\n') })), ...same(last(reviews)) });
   }
   return next;
 }
