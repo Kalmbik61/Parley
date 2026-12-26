@@ -840,6 +840,10 @@ export function setRoomMode(
       plan.cancelledAt = at;
       capturePlanSnapshot(draft, plan, "cancelled");
     }
+    if (previous === "autonomous") {
+      const [newest] = letters.query({ roomId, limit: 1, newestFirst: true });
+      if (newest !== undefined) room.retiredSeq = maxNumber([newest.id], "m-");
+    }
     room.mode = mode;
     room.proposal = null;
     if (previous === "verified" && mode === "checklist" && plan) {
