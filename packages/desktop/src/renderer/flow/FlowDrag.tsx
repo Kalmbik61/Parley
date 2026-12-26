@@ -26,6 +26,12 @@ export interface FlowDragControl {
   drop(task: FlowTask, to: FlowColumnDrop, before: string | null): void | Promise<void>;
 }
 
+/**
+ * Прокрутка при переносе карточки Flow: только у самого края (4 % ширины, а не 20 %) и медленнее обычной. Иначе доска
+ * уезжает из-под указателя, и карточка попадает в соседнюю колонку. По вертикали зона прежняя.
+ */
+export const FLOW_AUTO_SCROLL = { threshold: { x: 0.04, y: 0.2 }, acceleration: 4 };
+
 /** Обёртка карточки: сама карточка при перетаскивании не перерисовывается. */
 export function DraggableTask({ task, projectPath, children }: { task: FlowTask; projectPath: string; children: ReactNode }): JSX.Element {
   const { setNodeRef, listeners, isDragging } = useDraggable({

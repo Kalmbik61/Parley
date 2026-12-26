@@ -103,6 +103,7 @@ import {
 } from '../layout/dnd.js';
 import { resolveCardDrop, resolveSidebarDrop } from '../layout/dnd-sidebar.js';
 import { useDragStore } from '../layout/drag-store.js';
+import { FLOW_AUTO_SCROLL } from '../flow/FlowDrag.js';
 import { setDropPreview } from '../layout/DropIndicator.js';
 import { tabId } from '../layout/ids.js';
 import { tabMeta } from '../layout/tab-meta.js';
@@ -391,6 +392,7 @@ export function AppShell({ bridge, status, fontFamily, fontSize }: AppShellProps
   // Один объект на мост: он уходит пропом в `memo`-контейнеры работ (9.3b), новый литерал на рендер их перерисовывал бы.
   const sendDeps: SendWithToastDeps = useMemo(() => ({ bridge, session: sessionOf, openSession: openSessionTab }), [bridge]);
   const [dragging, setDragging] = useState<string | null>(null);
+  const dragItem = useDragStore(state => state.item);
 
   const handleDragStart = (event: DragStartEvent): void => {
     const item = dragItemOf(event.active.data.current);
@@ -873,6 +875,7 @@ export function AppShell({ bridge, status, fontFamily, fontSize }: AppShellProps
   return (
     <DndContext
       sensors={sensors}
+      autoScroll={dragItem?.kind === 'card' && dragItem.flow !== undefined ? FLOW_AUTO_SCROLL : true}
       collisionDetection={layoutCollision(activeWorkKey, (item) => item.kind === 'card' || (canSend && acceptsTerminal(item)))}
       onDragStart={handleDragStart}
       onDragMove={handleDragMove}
