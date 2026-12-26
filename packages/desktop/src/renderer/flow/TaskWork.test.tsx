@@ -1,5 +1,5 @@
 /** Полный вид задачи команды: схема, помощники из ленты сессии, круги и журнал. */
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { refKey, type TaskEventView, type TaskFlowView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
@@ -32,7 +32,7 @@ const helper = (id: string, status: 'running' | 'done', result?: string) => ({
 });
 
 describe('TaskWork', () => {
-  it('схема, помощники без итога, круг с замечанием и журнал', async () => {
+  it('схема с возвратами и помощниками под этапом, круг с замечанием и журнал на вкладке', async () => {
     const ref = { projectPath: '/p', workId: 'w-1', sessionId: 's-1' };
     const open = vi.fn();
     useFeedStore.setState({ open, close: vi.fn() });
@@ -47,8 +47,11 @@ describe('TaskWork', () => {
     await act(async () => { useFeedStore.setState({ feeds: { [refKey(ref)]: { items: [helper('one', 'done'), helper('two', 'running')] } as never } }); });
     expect(screen.getByText('look one')).toBeTruthy();
     expect(screen.getAllByText(S.flow.team.full.noResult)).toHaveLength(1);
-    expect(screen.getByText(S.flow.team.full.helperCount(2))).toBeTruthy();
-    expect(screen.getByText('Fix the total')).toBeTruthy();
+    expect(document.querySelector('[data-stage-helpers="develop"]')?.textContent).toContain(S.flow.team.full.helpersDone(2, 1));
+    // Возврат человека нарисован линией и назван строкой.
+    expect(document.querySelector('[data-back="you"]')?.getAttribute('data-back-count')).toBe('1');
+    expect(document.querySelector('[data-back-line="you"]')?.textContent).toContain('Fix the total');
+    expect(screen.getAllByText('Fix the total').length).toBeGreaterThan(0);
     // Прошлый круг свёрнут, в его строке — время и причина возврата.
     const first = document.querySelector('details[data-round="1"]')!;
     expect(first.hasAttribute('open')).toBe(false);
@@ -56,6 +59,7 @@ describe('TaskWork', () => {
     expect(first.querySelector('[data-round-returned]')?.textContent).toBe(S.flow.team.full.returned('Fix the total'));
     expect(screen.getByText(/No tests/)).toBeTruthy();
     // Служебная запись о процессе в журнал не идёт.
-    expect(document.querySelectorAll('[data-task-work] li[class*="overflow"]')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('tab', { name: new RegExp(S.flow.team.full.log) }));
+    expect(screen.getByRole('tab', { name: new RegExp(S.flow.team.full.log) }).textContent).toBe(`${S.flow.team.full.log} 2`);
   });
 });

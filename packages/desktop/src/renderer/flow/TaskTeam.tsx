@@ -138,6 +138,10 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
       const copy = await bridge.call('tasks.flow.copy', { projectId, taskId, attemptId });
       await bridge.app.openPath(copy.path);
     },
+    onAddCriterion: run?.releasedAt === null && ['working', 'waiting', 'paused'].includes(run.state) ? text => apply(bridge.call('tasks.flow.criteria', {
+      ...command(), version: taskRef.current.version,
+      criteria: [...latest.current!.criteria.filter(item => item.removedAt === null).map(({ id, text }) => ({ id, text })), { text }],
+    })) : undefined,
     onStop: () => apply(bridge.call('tasks.flow.stop', { ...command(), runId: latest.current!.run!.id, to: 'backlog' })),
     onAccept: async ({ sha, criteriaVersion }) => {
       const shown = { ...result(), codeSha: sha, criteriaVersion };
@@ -170,8 +174,16 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
     },
   };
 
+  const change_ = run === null ? null : (
+    <ChangeTeam key={run.id} run={run} attempts={view.attempts} agents={agents}
+      onStages={(stages, attemptId) => apply(bridge.call('tasks.flow.change', { ...command(), runId: run.id, attemptId, stages }))}
+      onResume={() => apply(bridge.call('tasks.flow.resume', { ...command(), version: taskRef.current.version, runId: run.id }))} />
+  );
+
   return (
     <div className="flex min-w-0 flex-col gap-2" data-task-team="">
+      {/* Остановленную команду прежде всего продолжают. */}
+      {run?.canResume === true && change_}
       {error !== null && <p role="alert" className="text-xs text-destructive [overflow-wrap:anywhere]">{error}</p>}
       {open && proposal !== null && (content === null || proposal.reason !== null) && (
         <div className="flex flex-col gap-1.5 rounded-lg border border-border p-3 text-sm" data-team-parsing={proposal.state}>
@@ -179,7 +191,7 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
           {asked !== undefined && (
             <div className="flex min-w-0 flex-col gap-1.5" data-flow-action="answer">
               <p className="m-0 [overflow-wrap:anywhere]">{asked.text}</p>
-              <Send key={asked.id} label={S.flow.team.answer} button={S.flow.team.send} options={asked.options} pending={sending} onSend={async text => {
+              <Send key={asked.id} draftKey={`${taskId}:answer:${asked.id}`} label={S.flow.team.answer} button={S.flow.team.send} options={asked.options} pending={sending} onSend={async text => {
                 let sent = false;
                 setSending(true);
                 await guarded(async () => { await apply(bridge.call('tasks.flow.answer', { ...command(), questionId: asked.id, answer: text })); sent = true; });
@@ -199,7 +211,7 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
         </div>
       )}
       {open && proposal !== null && content !== null && (
-        <Proposal proposal={content} agents={agents} onChange={change}
+        <Proposal proposal={content} agents={agents} onChange={change} again={run?.canResume === true}
           onStart={() => {
             // Второй щелчок по той же кнопке дал бы конфликт версий поверх уже идущего запуска.
             if (starting.current) return;
@@ -210,20 +222,16 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
           onDismiss={() => { void guarded(() => apply(bridge.call('tasks.flow.dismiss', { ...command(), version: latest.current!.proposal!.version }))); }} />
       )}
       {/* Отпущенный после Stop или отказа запуск ничего не держит и ни о чём не говорит. */}
-      {run !== null && !(run.releasedAt !== null && run.state === 'stopping') && (() => {
-        const flow = (
+      {run !== null && (wide || !(run.releasedAt !== null && run.state === 'stopping')) && (() => {
+        // Остановленный запуск решений не ждёт: в узкой панели его нет, в полном виде остаётся ход работы.
+        const flow = run.releasedAt !== null && run.state === 'stopping' ? null : (
           <TaskFlow run={run} criteriaVersion={view.criteriaVersion} attempts={view.attempts.filter(item => item.stage !== 'parse')} criteria={view.criteria}
             checks={view.checks} questions={view.questions} result={view.result} returns={view.returns} agents={agents} actions={run.releasedAt === null ? actions : {}}
-            full={wide} />
+            scope={taskId} full={wide} />
         );
-        return wide ? <TaskWork bridge={bridge} projectPath={projectPath} task={taskRef.current} seq={seq} view={view} run={run} agents={agents}>{flow}</TaskWork> : flow;
+        return wide ? <TaskWork bridge={bridge} projectPath={projectPath} task={taskRef.current} seq={seq} view={view} run={run} agents={agents} change={change_}>{flow}</TaskWork>
+          : <>{flow}{run.canResume !== true && change_}</>;
       })()}
-      {run !== null && (
-        <ChangeTeam key={run.id} run={run} attempts={view.attempts} criteria={view.criteria} agents={agents}
-          onStages={(stages, attemptId) => apply(bridge.call('tasks.flow.change', { ...command(), runId: run.id, attemptId, stages }))}
-          onCriterion={criteria => apply(bridge.call('tasks.flow.criteria', { ...command(), version: taskRef.current.version, criteria }))}
-          onResume={() => apply(bridge.call('tasks.flow.resume', { ...command(), version: taskRef.current.version, runId: run.id }))} />
-      )}
       <FlowCopies bridge={bridge} projectId={projectId} taskId={taskId} copies={view.copies ?? []}
         onRemoved={() => { void guarded(() => apply(bridge.call('tasks.flow.get', { projectId, taskId }))); }} />
       {question !== null && <MoveDialog question={question} onAnswer={question.answer} />}

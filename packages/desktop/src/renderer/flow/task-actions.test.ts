@@ -213,6 +213,14 @@ describe('карточка команды (7.10а): строки таблицы 
   const ready = makeTask(1, { execution: { owner: null, submitted: false, unaccepted: false, analysis: false, proposal: { state: 'ready', version: 3 } } });
   const seen = { runId: 'run-1', codeSha: 'abc', criteriaVersion: inReview.criteriaVersion };
 
+  it('после Stop перенос в In progress спрашивает, начинать ли без сделанного; отказ ничего не шлёт', async () => {
+    const stopped = { ...ready, execution: { ...ready.execution, stopped: true as const } };
+    const { actions, flowed, asked } = await setup(stopped, undefined, async () => null);
+    expect(await actions.move(stopped, 'in-progress', { confirmed: true })).toBe(false);
+    expect(asked).toHaveBeenCalledWith(expect.objectContaining({ text: S.flow.proposal.startOverAsk }));
+    expect(flowed).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['Backlog → In progress, ждёт Start', ready, 'in-progress', 'tasks.flow.start', { version: ready.version, proposalVersion: 3 }],
     ['из работы в Backlog', working, 'backlog', 'tasks.flow.stop', { runId: 'run-1', to: 'backlog' }],

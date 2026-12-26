@@ -27,11 +27,14 @@ export interface ProposalProps {
   onChange?: ((next: FlowProposalContent) => void) | undefined;
   onStart?: (() => void) | undefined;
   onDismiss?: (() => void) | undefined;
+  /** Есть остановленный запуск: Start начнёт без сделанного, поэтому он второстепенный и спрашивает. */
+  again?: boolean | undefined;
 }
 
-export function Proposal({ proposal, agents, conflict = false, onChange, onStart, onDismiss }: ProposalProps): JSX.Element {
+export function Proposal({ proposal, agents, conflict = false, onChange, onStart, onDismiss, again = false }: ProposalProps): JSX.Element {
   const P = S.flow.proposal;
   const [added, setAdded] = useState('');
+  const [asking, setAsking] = useState(false);
   const editable = onChange !== undefined;
   // Снятый этап помнит прежнего агента: возврат галочки не подменяет его первым из списка.
   const removed = useRef<Partial<Record<FlowStage, FlowStagePlan>>>({});
@@ -149,8 +152,12 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
       )}
 
       {onStart !== undefined && blocked !== null && <p className="m-0 text-xs text-destructive" data-start-reason>{blocked}</p>}
+      {asking && <p className="m-0 text-sm" data-start-over-note>{P.startOverNote}</p>}
       <div className="flex flex-wrap gap-2">
-        {onStart !== undefined && <Button type="button" size="sm" disabled={blocked !== null || conflict} data-proposal-start onClick={onStart}>{P.start}</Button>}
+        {onStart !== undefined && (again && !asking
+          ? <Button type="button" size="sm" variant="outline" disabled={blocked !== null || conflict} data-proposal-start onClick={() => setAsking(true)}>{P.startOver}</Button>
+          : <Button type="button" size="sm" variant={again ? 'destructive' : 'default'} disabled={blocked !== null || conflict} data-proposal-start onClick={onStart}>{again ? P.startOverConfirm : P.start}</Button>)}
+        {asking && <Button type="button" size="sm" variant="ghost" onClick={() => setAsking(false)}>{S.common.cancel}</Button>}
         {onDismiss !== undefined && <Button type="button" size="sm" variant="outline" onClick={onDismiss}>{P.dismiss}</Button>}
       </div>
     </section>

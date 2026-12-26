@@ -43,6 +43,8 @@ export interface TaskFlowActions {
   onAccept?: ((shown: { sha: string; criteriaVersion: number }) => Outcome) | undefined;
   onReturn?: ((remark: string) => Outcome) | undefined;
   onStop?: (() => Outcome) | undefined;
+  /** Новое условие прямо в списке. */
+  onAddCriterion?: ((text: string) => Outcome) | undefined;
 }
 
 /** Остановка, которую видел человек: причина и попытка, когда она есть. */
@@ -62,6 +64,8 @@ export interface TaskFlowProps {
   returns?: TaskFlowView['returns'] | undefined;
   agents: readonly TaskFlowAgent[];
   actions?: TaskFlowActions | undefined;
+  /** Чьи черновики: ID задачи. */
+  scope?: string | undefined;
   /** Полный вид сам рисует этапы схемой, а причины возврата — в кругах. */
   full?: boolean | undefined;
 }
@@ -87,15 +91,25 @@ const REASON_ACTIONS: Record<FlowWaitReason, readonly Action[]> = {
 const FlowButton = ({ pending, className = '', ...props }: ComponentProps<typeof Button> & { pending: boolean }): JSX.Element =>
   <Button type="button" size="sm" variant="outline" aria-disabled={pending || undefined} className={`aria-disabled:opacity-50 ${className}`} {...props} />;
 
-/** Поле с отправкой: ответ, подсказка, замечание, критерий. Набранное стирается только после удачной записи. */
-export function Send({ label, button, options = [], initial = '', pending, onSend, onCancel }: {
+/** Набранное живёт у задачи, а не у формы: раскрытие панели и Esc форму пересоздают. */
+const drafts = new Map<string, string>();
+export const hasDraft = (key: string): boolean => drafts.has(key);
+
+/** Поле с отправкой: ответ, подсказка, замечание, условие. Набранное стирается только после удачной записи или отмены. */
+export function Send({ label, button, options = [], initial = '', pending, onSend, onCancel, draftKey }: {
   label: string; button: string; options?: readonly string[]; initial?: string; pending: boolean;
-  onSend(text: string): Promise<boolean>; onCancel?: (() => void) | undefined;
+  onSend(text: string): Promise<boolean>; onCancel?: (() => void) | undefined; draftKey?: string | undefined;
 }): JSX.Element {
-  const [text, setText] = useState(initial);
-  const send = async (value: string, typed: boolean): Promise<void> => {
-    if (await onSend(value) && typed) setText('');
+  const [text, setValue] = useState(() => (draftKey === undefined ? undefined : drafts.get(draftKey)) ?? initial);
+  const setText = (value: string): void => {
+    setValue(value);
+    if (draftKey !== undefined) drafts.set(draftKey, value);
   };
+  const forget = (): void => { if (draftKey !== undefined) drafts.delete(draftKey); };
+  const send = async (value: string, typed: boolean): Promise<void> => {
+    if (await onSend(value) && typed) { setValue(''); forget(); }
+  };
+  const cancel = onCancel === undefined ? undefined : (): void => { forget(); onCancel(); };
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       {options.length > 0 && (
@@ -104,15 +118,31 @@ export function Send({ label, button, options = [], initial = '', pending, onSen
         </div>
       )}
       <form className="flex min-w-0 flex-col gap-1.5" onSubmit={event => { event.preventDefault(); if (text.trim() !== '') void send(text.trim(), true); }}
-        onKeyDown={event => { if (event.key === 'Escape' && onCancel !== undefined) { event.preventDefault(); event.stopPropagation(); onCancel(); } }}>
+        onKeyDown={event => { if (event.key === 'Escape' && cancel !== undefined) { event.preventDefault(); event.stopPropagation(); cancel(); } }}>
         <textarea rows={2} value={text} readOnly={pending} autoFocus={onCancel !== undefined} aria-label={label} placeholder={label} onChange={event => setText(event.target.value)}
           className="min-w-0 resize-y rounded-xl border border-input bg-transparent px-3 py-2 text-sm placeholder:text-muted-foreground" />
         <div className="flex flex-wrap gap-1.5">
           <FlowButton type="submit" pending={pending} disabled={text.trim() === ''}>{button}</FlowButton>
-          {onCancel !== undefined && <FlowButton pending={false} variant="ghost" onClick={onCancel}>{S.common.cancel}</FlowButton>}
+          {cancel !== undefined && <FlowButton pending={false} variant="ghost" onClick={cancel}>{S.common.cancel}</FlowButton>}
         </div>
       </form>
     </div>
+  );
+}
+
+/** Enter добавляет; набранное стирается только после удачной записи. */
+function AddCriterion({ draftKey, pending, onAdd }: { draftKey: string; pending: boolean; onAdd(text: string): Promise<boolean> }): JSX.Element {
+  const [text, setText] = useState(() => drafts.get(draftKey) ?? '');
+  const label = S.flow.team.change.criterion;
+  return (
+    <form className="flex min-w-0 gap-1.5" onSubmit={event => {
+      event.preventDefault();
+      if (text.trim() !== '') void onAdd(text.trim()).then(done => { if (done) { setText(''); drafts.delete(draftKey); } });
+    }}>
+      <input value={text} aria-label={label} placeholder={label} data-add-criterion="" onChange={event => { setText(event.target.value); drafts.set(draftKey, event.target.value); }}
+        className="h-8 min-w-0 flex-1 rounded-[10px] border border-input bg-transparent px-2 text-sm placeholder:text-muted-foreground" />
+      <FlowButton type="submit" pending={pending} disabled={text.trim() === ''}>{S.flow.proposal.add}</FlowButton>
+    </form>
   );
 }
 
@@ -136,10 +166,10 @@ export function stageProgress<T extends Pick<FlowAttempt, 'stage' | 'state'>>(at
   return { work, attemptOf, stageState };
 }
 
-export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, questions, result, returns = [], agents, actions = {}, full = false }: TaskFlowProps): JSX.Element {
+export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, questions, result, returns = [], agents, actions = {}, full = false, scope = '' }: TaskFlowProps): JSX.Element {
   const F = S.flow.team;
   // `back` — форму закрыли отменой: фокус возвращается на кнопку, которая её открыла.
-  const [returning, setReturning] = useState<boolean | 'back'>(false);
+  const [returning, setReturning] = useState<boolean | 'back'>(() => hasDraft(`${scope}:return`));
   const [stopping, setStopping] = useState<boolean | 'back'>(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -205,7 +235,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
         const question = questions.find(item => item.id === wait.questionId);
         return question?.state === 'open'
           ? <div key={action} className="w-full" data-flow-action={action}>
-              <Send label={F.answer} button={F.send} options={question.options} pending={pending} onSend={text => act(at, () => onAnswer(question.id, text))} />
+              <Send label={F.answer} button={F.send} options={question.options} pending={pending} draftKey={`${scope}:answer:${question.id}`} onSend={text => act(at, () => onAnswer(question.id, text))} />
             </div>
           : null;
       }
@@ -216,7 +246,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
         const current_ = criteria.find(item => item.id === id)?.text;
         return (
           <div key={action} className="flex w-full min-w-0 flex-col gap-2" data-flow-action={action}>
-            {onHint !== undefined && <Send label={F.hint} button={F.send} pending={pending} onSend={text => act(at, () => onHint(id, text))} />}
+            {onHint !== undefined && <Send label={F.hint} button={F.send} pending={pending} draftKey={`${scope}:hint:${id}`} onSend={text => act(at, () => onHint(id, text))} />}
             {onChangeCriterion !== undefined && id !== null && current_ !== undefined && (editing === id
               ? <Send label={F.criterionText} button={F.saveCriterion} initial={current_} pending={pending} onCancel={() => setEditing(null)}
                   onSend={async text => {
@@ -334,7 +364,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
             )}
           </div>
           {actions.onReturn !== undefined && returning === true && (
-            <Send label={F.remark} button={F.sendBack} pending={pending} onCancel={() => setReturning('back')}
+            <Send label={F.remark} button={F.sendBack} pending={pending} draftKey={`${scope}:return`} onCancel={() => setReturning('back')}
               onSend={async text => {
                 const sent = await act('result', () => actions.onReturn?.(text));
                 if (sent) setReturning(false);
@@ -366,7 +396,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
         {silent.length > 0 && <p className={note} data-flow-no-helpers>{F.noHelpers(silent.join(', '))}</p>}
       </div>}
 
-      {live.length > 0 && (
+      {(live.length > 0 || actions.onAddCriterion !== undefined) && (
         <div className="flex min-w-0 flex-col gap-1">
           <Heading>{S.flow.proposal.criteria}</Heading>
           <ul className="m-0 flex list-none flex-col p-0">
@@ -384,6 +414,10 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
               );
             })}
           </ul>
+          {actions.onAddCriterion !== undefined && (
+            <AddCriterion draftKey={`${scope}:criterion`} pending={pending} onAdd={text => act('criterion', () => actions.onAddCriterion?.(text))} />
+          )}
+          {failure('criterion')}
         </div>
       )}
 

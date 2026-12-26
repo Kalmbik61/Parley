@@ -139,16 +139,20 @@ test('вопрос на разборе, пауза с Continue, приёмка �
   // 7.7б: полный вид закрывает доску, в нём схема и журнал; Esc возвращает узкую панель, не закрывая её.
   await panel.locator('[data-panel-wide]').click();
   await expect(panel.locator('[data-task-work] [data-stage="develop"]')).toBeVisible();
-  await expect(panel.locator('[data-task-work]').getByText('You started the team')).toBeVisible();
   // Две колонки на широком окне, одна на узком; фильтры доски над раскрытой задачей не нужны.
   await expect(window.locator('[data-board-toolbar]:visible')).toHaveCount(0);
   await expect(panel.locator('[data-round-time]')).toBeVisible();
+  // Этапы в ряд со стрелкой передачи, «Change the team» — в шапке схемы, ход — на вкладке, истории справа нет.
+  await expect(panel.locator('[data-pipeline] [data-arrow]')).toHaveCount(1);
+  await expect(panel.locator('[data-pipeline] [data-flow-action="change"]')).toBeVisible();
+  await expect(panel.getByRole('region', { name: 'History' })).toHaveCount(0);
   const column = async (name: string) => (await panel.locator(`[data-panel-column="${name}"]`).boundingBox())!;
   expect((await column('props')).x).toBeGreaterThan((await column('work')).x + 300);
-  await window.screenshot({ path: '/private/tmp/claude-501/s/276447833490/scratchpad/flow-full.png' });
+  await panel.locator('[data-work-tab="log"]').click();
+  await expect(panel.locator('[data-task-work]').getByText('You started the team')).toBeVisible();
+  await panel.locator('[data-work-tab="rounds"]').click();
   await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: 800, height: 900 }));
   await expect.poll(async () => (await column('props')).x - (await column('work')).x).toBeLessThan(10);
-  await window.screenshot({ path: '/private/tmp/claude-501/s/276447833490/scratchpad/flow-full-800.png' });
   await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: 1440, height: 900 }));
   await panel.press('Escape');
   await expect(panel.locator('[data-task-work]')).toHaveCount(0);

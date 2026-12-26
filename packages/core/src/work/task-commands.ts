@@ -10,7 +10,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { validateBacklogInput } from './backlog.js';
 import { ALIVE_STATES } from './board-dispatch.js';
 import { revokeFlowProposal } from './flow-effects.js';
-import { readFlowAttempts, readFlowRun, type FLOW_RUN_STATES, type FlowStage, type FlowWaitReason } from './flow-store.js';
+import { readFlowAttempts, readFlowDecisions, readFlowRun, type FLOW_RUN_STATES, type FlowStage, type FlowWaitReason } from './flow-store.js';
 import { sql } from './sql-statements.js';
 import { isRoomArchived, isRoomClosed } from './rooms.js';
 import { SharedStateError, WorkNotFoundError, readTransaction, viewMap, writeLocked } from './store.js';
@@ -599,6 +599,8 @@ export interface TaskMoveSummary extends TaskWork {
   analysis: false;
   /** Команда агентов на карточке: открытый запуск, а у карточки в Done — ещё и принятый (Return требует его). */
   flow?: TaskFlowSummary | undefined;
+  /** Команду остановили, и карточка вернулась в Backlog: запуск закрыт, но его можно продолжить. */
+  stopped?: true | undefined;
   /** Команда до Start: Оркестратор читает запрос или предложение готово. */
   /** `asks` — разбор задал человеку вопрос и ждёт ответа. */
   proposal?: { state: 'parsing' | 'ready' | 'failed'; version: number; asks?: true | undefined; reason?: string | undefined } | undefined;
@@ -651,6 +653,11 @@ export function readTaskMoveStates(db: DatabaseSync, projectId: string): Map<str
       return known;
     };
     for (const [taskId, flow] of flowSummaries(db, projectId)) summary(taskId).flow = flow;
+    for (const row of sql(db, `SELECT r.id, r.task_id FROM task_runs r JOIN tasks t ON t.id = r.task_id WHERE r.project_id = ? AND r.kind = 'flow'
+      AND r.released_at IS NOT NULL AND t.board_column = 'backlog' AND r.generation = (SELECT MAX(generation) FROM task_runs WHERE task_id = r.task_id)`).all(projectId)) {
+      const taskId = String(row['task_id']);
+      if (readFlowDecisions(db, taskId).some(({ kind, runId }) => kind === 'stop' && runId === row['id'])) summary(taskId).stopped = true;
+    }
     for (const row of sql(db, "SELECT task_id, state, version, reason FROM flow_proposals WHERE project_id = ? AND state IN ('parsing', 'ready', 'failed')").all(projectId)) {
       const state = row['state'] as 'parsing' | 'ready' | 'failed';
       summary(String(row['task_id'])).proposal = {

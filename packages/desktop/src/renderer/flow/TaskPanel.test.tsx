@@ -259,6 +259,13 @@ describe('полный вид задачи команды (7.7б)', () => {
     expect(screen.queryByRole('button', { name: S.flow.team.full.open })).toBeNull();
   });
 
+  it('после Stop задачу всё равно можно раскрыть, а «← Board» возвращает', () => {
+    setup(makeTask(1, { execution: { owner: null, submitted: false, unaccepted: false, analysis: false, stopped: true } }), { backLabel: 'Board', team: wide => <p>{wide ? 'wide' : 'narrow'}</p> });
+    fireEvent.click(screen.getByRole('button', { name: S.flow.team.full.open }));
+    fireEvent.click(screen.getByRole('button', { name: '← Board' }));
+    expect(screen.getByText('narrow')).toBeTruthy();
+  });
+
   it('Esc сначала возвращает узкую панель, второй закрывает', () => {
     const { onClose } = setup(team(), { team: wide => <p>{wide ? 'wide' : 'narrow'}</p> });
     fireEvent.click(screen.getByRole('button', { name: S.flow.team.full.open }));

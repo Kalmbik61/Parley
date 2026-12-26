@@ -55,12 +55,14 @@ export interface TaskPanelProps {
   files?: Pick<ParleyBridge['app'], 'chooseFiles'> | undefined;
   /** Работа проекта, во вкладках которой открывается документ. */
   workKey?: string | undefined;
+  /** Откуда раскрыли: подпись ссылки назад в полном виде. */
+  backLabel?: string | undefined;
   /** Команда агентов: предложение и ход работы. `wide` — панель раскрыта на всю область. */
   team?: ReactNode | ((wide: boolean) => ReactNode);
   onClose(): void;
 }
 
-export function TaskPanel({ bridge, board, projectId, projectPath, task, actions = {}, transferTargets = [], tasks = [], files, workKey, team, onClose }: TaskPanelProps): JSX.Element {
+export function TaskPanel({ bridge, board, projectId, projectPath, task, actions = {}, transferTargets = [], tasks = [], files, workKey, team, backLabel, onClose }: TaskPanelProps): JSX.Element {
   const labels = useContext(LabelsContext);
   const details = useDetails(bridge, projectId, task.id, task.version);
   const [leaving, setLeaving] = useState<string | null>(null);
@@ -81,7 +83,7 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
   const canCloseSession = useHostSupports('sessions.close');
   const [wide, setWide] = useState(false);
   // Раскрывать есть что только у задачи, отданной команде.
-  const teamWork = task.execution.flow !== undefined;
+  const teamWork = task.execution.flow !== undefined || task.execution.stopped === true;
   const full = wide && teamWork;
   const column = 'flex min-w-0 flex-col gap-3';
 
@@ -150,6 +152,9 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
         close();
       }}>
       <header className="flex items-center gap-2">
+        {full && backLabel !== undefined && (
+          <button type="button" data-panel-back="" onClick={() => setWide(false)} className="rounded-full px-2 py-1 text-[12.5px] hover:bg-foreground/10">← {backLabel}</button>
+        )}
         <span className="text-[12.5px] text-muted-foreground">{task.number}</span>
         <span className="flex-1" />
         {teamWork && (
@@ -272,7 +277,8 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
           <TaskDocuments key={`documents:${task.id}`} bridge={bridge} documents={details.documents} files={files} workKey={workKey} edit={edit} />
         </>
       )}
-      <TaskHistory bridge={bridge} projectId={projectId} projectPath={projectPath} taskId={task.id} version={task.version} />
+      {/* В полном виде ход записан на вкладке «Журнал»: второй раз его не повторяем. */}
+      {!full && <TaskHistory bridge={bridge} projectId={projectId} projectPath={projectPath} taskId={task.id} version={task.version} />}
       </div>
       </div>
     </aside>

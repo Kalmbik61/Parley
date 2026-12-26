@@ -220,7 +220,9 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
       const neighbours = moveNeighbours(column, task.id, request.before ?? null);
       const needsNote = decision.requires.includes('return-note') && request.note === undefined;
       let note = request.note;
-      const { question } = moveOption(facts, to, names(task));
+      // Остановленную команду перенос начал бы заново, без сделанного: об этом спрашивают всегда.
+      const over = task.execution.stopped === true && decision.requires.includes('start-proposal');
+      const question = over ? { text: S.flow.proposal.startOverAsk, note: false } : moveOption(facts, to, names(task)).question;
       // Без согласия отсчёт не остаётся и не идёт дальше сам.
       if (scheduled !== undefined) {
         const answer = await options.ask({
@@ -229,7 +231,7 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
         });
         if (answer === null) return false;
         if (decision.requires.includes('return-note')) note ??= answer.note;
-      } else if (question !== null && (needsNote || (request.confirmed !== true && request.note === undefined))) {
+      } else if (question !== null && (needsNote || over || (request.confirmed !== true && request.note === undefined))) {
         // Возврат без исполнителя разрешён, но человек должен знать, что замечание никто не получит.
         const lost = decision.requires.includes('return-note') && task.execution.owner === null && task.execution.flow === undefined;
         const answer = await options.ask({ title: `${task.number} ${task.title}`, ...question, ...(lost ? { text: `${question.text} ${S.flow.noRecipient}` } : {}) });

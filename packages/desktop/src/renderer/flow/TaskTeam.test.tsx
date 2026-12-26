@@ -104,18 +104,44 @@ describe('TaskTeam', () => {
     ] }));
     fireEvent.click(await screen.findByRole('button', { name: S.flow.team.change.open }));
     fireEvent.change(document.querySelector('[data-change-stage="develop"]')!, { target: { value: 'other' } });
-    fireEvent.change(document.querySelector('[data-change-criterion]')!, { target: { value: 'fast' } });
     fireEvent.click(screen.getByRole('button', { name: S.flow.team.change.review }));
     expect(call).not.toHaveBeenCalledWith('tasks.flow.change', expect.anything());
     expect(screen.getByText(S.flow.team.change.drop)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: S.flow.team.change.apply }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.change', expect.objectContaining({ runId: 'run-1', attemptId: 'attempt-2', stages: [{ stage: 'develop', was: 'builtin:developer', agent: 'other' }] })));
+    // Новое условие — прямо в списке, Enter.
+    fireEvent.change(document.querySelector('[data-add-criterion]')!, { target: { value: 'fast' } });
+    fireEvent.submit(document.querySelector('[data-add-criterion]')!.closest('form')!);
     await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.criteria', expect.objectContaining({ criteria: [{ id: 'c-1', text: 'kept' }, { text: 'fast' }] })));
-    expect(call).toHaveBeenCalledWith('tasks.flow.change', expect.objectContaining({ runId: 'run-1', attemptId: 'attempt-2', stages: [{ stage: 'develop', was: 'builtin:developer', agent: 'other' }] }));
   });
 
   it('остановленный запуск продолжается только по canResume', async () => {
     const call = show(view({ run: { ...run!, state: 'stopping', releasedAt: '2026-12-26T10:00:00.000Z', canResume: true } }));
     fireEvent.click(await screen.findByRole('button', { name: S.flow.team.change.resume }));
     await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.resume', expect.objectContaining({ runId: 'run-1', version: task.version })));
+  });
+
+  it('набранное замечание переживает пересоздание панели, отмена его стирает', async () => {
+    show(view({ run }));
+    fireEvent.click(await screen.findByRole('button', { name: S.flow.team.return }));
+    fireEvent.change(screen.getByLabelText(S.flow.team.remark), { target: { value: 'half typed' } });
+    cleanup();
+    show(view({ run }));
+    expect((await screen.findByLabelText(S.flow.team.remark) as HTMLTextAreaElement).value).toBe('half typed');
+    fireEvent.click(screen.getByRole('button', { name: S.common.cancel }));
+    cleanup();
+    show(view({ run }));
+    await screen.findByRole('button', { name: S.flow.team.return });
+    expect(screen.queryByLabelText(S.flow.team.remark)).toBeNull();
+  });
+
+  it('после Stop главная кнопка одна: начать заново — только с подтверждением', async () => {
+    const stopped = { ...run!, state: 'stopping' as const, releasedAt: '2026-12-26T10:00:00.000Z', canResume: true };
+    const call = show(view({ run: stopped, proposal }));
+    fireEvent.click(await screen.findByRole('button', { name: S.flow.proposal.startOver }));
+    expect(screen.getByText(S.flow.proposal.startOverNote)).toBeTruthy();
+    expect(call).not.toHaveBeenCalledWith('tasks.flow.start', expect.anything());
+    fireEvent.click(screen.getByRole('button', { name: S.flow.proposal.startOverConfirm }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.start', expect.anything()));
   });
 });

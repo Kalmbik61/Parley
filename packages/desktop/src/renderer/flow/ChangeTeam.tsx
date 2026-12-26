@@ -1,6 +1,6 @@
 /**
- * «Change» идущей команды и «Continue» остановленной (этап 7.8б). Меняются этапы, которые ещё не идут: кто их ведёт, есть ли
- * они вовсе, и новое условие готовности. Человек видит разобранную правку и только потом подтверждает; `was` — агент, которого
+ * «Change» идущей команды и «Continue» остановленной (этап 7.8б). Меняются этапы, которые ещё не идут: кто их ведёт и есть ли
+ * они вовсе. Человек видит разобранную правку и только потом подтверждает; `was` — агент, которого
  * он видел, когда открыл форму. Правки словами нет: разбирать их пока нечем.
  */
 import { useState } from 'react';
@@ -17,15 +17,17 @@ type Hold = Exclude<NonNullable<Run['held']>, readonly unknown[]>;
 type Change = { stage: FlowStage; was: string | null; agent: string | null };
 const control = 'h-8 min-w-0 rounded-[10px] border border-input bg-background px-2 text-sm';
 
-export function ChangeTeam({ run, attempts, criteria, agents, onStages, onCriterion, onResume }: {
-  run: Run; attempts: TaskFlowView['attempts']; criteria: TaskFlowView['criteria']; agents: readonly TaskFlowAgent[];
+export function ChangeTeam({ run, attempts, agents, onStages, onResume }: {
+  run: Run; attempts: TaskFlowView['attempts']; agents: readonly TaskFlowAgent[];
   onStages(stages: Change[], attemptId: string | null): Promise<unknown>;
-  onCriterion(criteria: { id?: string; text: string }[]): Promise<unknown>;
   onResume(): Promise<unknown>;
 }): JSX.Element | null {
   const C = S.flow.team.change;
   /** null — форма закрыта. `was` берём при открытии: за это время состав могли поменять в другом окне. */
-  const [form, setForm] = useState<{ was: Record<FlowStage, string | null>; pick: Record<FlowStage, string | null>; criterion: string } | null>(null);
+  const [form, setForm] = useState<{ was: Record<FlowStage, string | null>; pick: Record<FlowStage, string | null> } | null>(null);
+  // Форму закрыли: фокус возвращается на кнопку, иначе он уходит в никуда и следующий Esc ничего не делает.
+  const [closed, setClosed] = useState(false);
+  const close = (): void => { setForm(null); setConfirming(false); setClosed(true); };
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
@@ -36,8 +38,7 @@ export function ChangeTeam({ run, attempts, criteria, agents, onStages, onCriter
     setFailed(null);
     try {
       await call();
-      setForm(null);
-      setConfirming(false);
+      close();
     } catch (error) {
       setFailed(decodeIpcError(error).message);
     } finally {
@@ -60,10 +61,10 @@ export function ChangeTeam({ run, attempts, criteria, agents, onStages, onCriter
   const open = (): void => {
     const of = (stage: FlowStage): string | null => run.stages.find(item => item.stage === stage)?.agent ?? null;
     const was = { develop: of('develop'), test: of('test'), review: of('review') };
-    setForm({ was, pick: was, criterion: '' });
+    setForm({ was, pick: was });
     setFailed(null);
   };
-  if (form === null) return <Button type="button" size="sm" variant="outline" className="self-start" data-flow-action="change" onClick={open}>{C.open}</Button>;
+  if (form === null) return <Button type="button" size="sm" variant="outline" className="self-start" autoFocus={closed} data-flow-action="change" onClick={open}>{C.open}</Button>;
 
   const nameOf = (id: string | null): string => (id === null ? C.none : agents.find(agent => agent.id === id)?.name ?? id);
   // Занятых частей бывает несколько: `held` — одна попытка или список, по пункту на каждую.
@@ -80,15 +81,10 @@ export function ChangeTeam({ run, attempts, criteria, agents, onStages, onCriter
     const part = (attempts.find(item => item.id === attemptId) as { part?: string } | undefined)?.part;
     return run.parts?.find(item => item.id === part)?.title ?? '';
   };
-  const criterion = form.criterion.trim();
-  const apply = async (attemptId: string | null): Promise<void> => {
-    if (changes.length > 0) await onStages(changes, attemptId);
-    if (criterion !== '') await onCriterion([...criteria.filter(item => item.removedAt === null).map(({ id, text }) => ({ id, text })), { text: criterion }]);
-  };
 
   return (
-    <div className="flex min-w-0 flex-col gap-2 rounded-2xl border border-border p-3" data-flow-change=""
-      onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setForm(null); setConfirming(false); } }}>
+    <div className="flex w-full min-w-0 flex-col gap-2 rounded-2xl border border-border p-3" data-flow-change=""
+      onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } }}>
       {!confirming ? (
         <>
           <p className="m-0 text-xs text-muted-foreground">{C.hint}</p>
@@ -104,18 +100,15 @@ export function ChangeTeam({ run, attempts, criteria, agents, onStages, onCriter
               {locked(stage) && <span className="w-full text-xs text-muted-foreground">{C.locked}</span>}
             </label>
           ))}
-          <input className={control} value={form.criterion} aria-label={C.criterion} placeholder={C.criterion} data-change-criterion=""
-            onChange={event => setForm({ ...form, criterion: event.target.value })} />
           <div className="flex flex-wrap gap-1.5">
-            <Button type="button" size="sm" disabled={changes.length === 0 && criterion === ''} data-flow-action="change-review" onClick={() => setConfirming(true)}>{C.review}</Button>
-            <Button type="button" size="sm" variant="ghost" onClick={() => setForm(null)}>{S.common.cancel}</Button>
+            <Button type="button" size="sm" disabled={changes.length === 0} data-flow-action="change-review" onClick={() => setConfirming(true)}>{C.review}</Button>
+            <Button type="button" size="sm" variant="ghost" onClick={close}>{S.common.cancel}</Button>
           </div>
         </>
       ) : (
         <>
           <ul className="m-0 list-disc pl-4 text-sm [overflow-wrap:anywhere]" data-change-summary="">
             {changes.map(change => <li key={change.stage}>{S.flow.proposal.stage[change.stage]}: {nameOf(change.was)} → {nameOf(change.agent)}</li>)}
-            {criterion !== '' && <li>{C.added}: {criterion}</li>}
           </ul>
           {drops.length > 0 && <p className="m-0 text-sm" data-change-drop="">{C.drop}</p>}
           {drops.length > 0 && (run.parts?.length ?? 0) > 0 && <p className="m-0 text-xs text-muted-foreground">{C.parts}</p>}
@@ -124,7 +117,7 @@ export function ChangeTeam({ run, attempts, criteria, agents, onStages, onCriter
               const part = attemptId === null || drops.length < 2 ? '' : partOf(attemptId);
               return (
                 <Button key={attemptId ?? ''} type="button" size="sm" disabled={pending} data-flow-action="change-apply" className="h-auto whitespace-normal"
-                  onClick={() => { void send(() => apply(attemptId)); }}>{part === '' ? C.apply : C.applyPart(part)}</Button>
+                  onClick={() => { void send(() => onStages(changes, attemptId)); }}>{part === '' ? C.apply : C.applyPart(part)}</Button>
               );
             })}
             <Button type="button" size="sm" variant="ghost" onClick={() => setConfirming(false)}>{C.back}</Button>

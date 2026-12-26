@@ -968,6 +968,9 @@ describe('продолжение остановленного (7.8а)', () => {
     await develop(runId, 'sha-3');
     await stop(runId);
     expect(canResumeFlow(db, run(runId))).toBe(true);
+    // Карточка в Backlog зовёт продолжить; открытой командой она не считается.
+    expect(readTaskMoveStates(db, projectId).get(taskId)).toMatchObject({ stopped: true });
+    expect(readTaskMoveStates(db, projectId).get(taskId)!.flow).toBeUndefined();
     const { run: next, task } = await resumeFlow(db, command(), change(taskId), runId);
     expect(task).toMatchObject({ column: 'in-progress', closed: null });
     expect(next).toMatchObject({ previousRunId: runId, round: 1, headSha: 'sha-3', state: 'working', stages: run(runId).stages });

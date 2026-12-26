@@ -3,17 +3,17 @@
  * приходит дочерним узлом. Помощников берём из ленты сессии этапа, круги и журнал — из истории задачи: чего нет в
  * источнике, того здесь не придумываем. Попытки и помощники — только текущего круга.
  */
-import { useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { refKey, type FeedItem, type SessionRef, type TaskEventView, type TaskFlowView } from '@parley/protocol';
+import type { FlowStage } from '@parley/core';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { displayLocale } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
 import { openAgentCard } from '../chat/open-agent.js';
 import { useFeedStore } from '../chat/store.js';
 import { Button } from '../ui/button.js';
-import { stopText } from './stop-text.js';
 import { stageProgress, type TaskFlowAgent } from './TaskFlow.js';
-import { eventText } from './TaskHistory.js';
+import { eventText, readable } from './TaskHistory.js';
 import type { FlowTask } from './task-model.js';
 
 type Helper = Extract<FeedItem, { kind: 'agent' }>;
@@ -66,96 +66,133 @@ function roundTime(attempts: TaskFlowView['runAttempts']): string {
   return `${from} – ${day(Math.max(...attempts.map(item => Date.parse(item.endedAt!))))}`;
 }
 
-/** Строка журнала; '' — запись служебная, человеку она ничего не говорит. */
-export function journalText(event: TaskEventView): string {
-  const words = S.flow.team.full.journal;
-  const flow = event.data?.['flow'];
-  if (typeof flow !== 'string') return eventText(event);
-  if (!(flow in words)) return '';
-  const { stage, reason } = event.data as { stage?: unknown; reason?: unknown };
-  const detail = typeof stage === 'string' && stage in S.flow.team.stageName ? S.flow.team.stageName[stage as keyof typeof S.flow.team.stageName]
-    : typeof reason === 'string' && reason in S.flow.team.reason ? stopText(reason as keyof typeof S.flow.team.reason) : '';
-  const text = words[flow as keyof typeof words];
-  return detail === '' ? text : `${text}: ${detail}`;
-}
-
 const Heading = ({ children }: { children: ReactNode }): JSX.Element => <h4 className="m-0 text-xs font-medium text-muted-foreground">{children}</h4>;
 const note = 'm-0 text-xs text-muted-foreground [overflow-wrap:anywhere]';
 
-export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, children }: {
+/** Ширина колонки этапа и стрелки передачи, px: по ним же тянутся линии возврата. */
+const NODE = 180;
+const ARROW = 28;
+
+function HelperCard({ helper, sessionRef }: { helper: Helper; sessionRef: SessionRef }): JSX.Element {
+  const W = S.flow.team.full;
+  return (
+    <article data-helper={helper.status} className="flex min-w-0 flex-col gap-1 rounded-xl border border-border p-2 text-xs">
+      <span className="font-medium [overflow-wrap:anywhere]">{helper.description ?? helper.agentType ?? W.helpers}</span>
+      <span className={note}>{[W.helperStatus[helper.status], helper.agentType, helper.model, helper.toolCount > 0 ? W.tools(helper.toolCount) : null].filter(Boolean).join(' · ')}</span>
+      {helper.prompt !== null && <details><summary>{W.brief}</summary><p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{helper.prompt}</p></details>}
+      {helper.result !== undefined
+        ? <p className="m-0 line-clamp-4 whitespace-pre-wrap [overflow-wrap:anywhere]">{helper.result}</p>
+        : helper.status !== 'running' && <p className={note}>{W.noResult}</p>}
+      {helper.agentId !== null && (
+        <Button type="button" size="xs" variant="ghost" className="self-start" onClick={() => openAgentCard(sessionRef, helper.agentId!)}>{W.show}</Button>
+      )}
+    </article>
+  );
+}
+
+export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, change, children }: {
   bridge: ParleyBridge; projectPath: string; task: FlowTask; seq: number; view: TaskFlowView; run: Run;
-  agents: readonly TaskFlowAgent[]; children: ReactNode;
+  agents: readonly TaskFlowAgent[];
+  /** «Change the team» — в шапке схемы. */
+  change?: ReactNode; children: ReactNode;
 }): JSX.Element {
   const W = S.flow.team.full;
   const { work, attemptOf, stageState } = stageProgress(view.attempts);
   const sessions = useHelpers(projectPath, work);
   const { events, failed } = useJournal(bridge, task.projectId, task.id, seq);
   const agentOf = (id: string): TaskFlowAgent | undefined => agents.find(item => item.id === id);
-  const helpersOf = (stage: string): number => sessions.filter(item => work.some(attempt => attempt.stage === stage
-    && attempt.sessionId === item.ref.sessionId)).reduce((sum, item) => sum + item.helpers.length, 0);
   const silent = [...new Set(run.stages.flatMap(({ stage, agent }) => {
     const found = agentOf(attemptOf(stage)?.agent ?? agent);
     return found !== undefined && !found.reportsHelpers ? [found.vendor] : [];
   }))];
-  const listed = sessions.flatMap(item => item.helpers.map(helper => ({ ...item, helper })));
   const rounds = Array.from({ length: run.round }, (_, at) => at + 1);
-  const rows = events.map(event => ({ event, text: journalText(event) })).filter(row => row.text !== '');
+  const rows = readable(events).map(event => ({ event, text: eventText(event) })).filter(row => row.text !== '');
+  const [tab, setTab] = useState<'rounds' | 'log'>('rounds');
+
+  // Возвраты в разработку: от тестов и ревью — из проверок, от человека — из записей о Return.
+  const builder = run.stages.findIndex(({ stage }) => stage === 'develop');
+  const nameOf = (stage: FlowStage): string => agentOf(attemptOf(stage)?.agent ?? run.stages.find(item => item.stage === stage)!.agent)?.name ?? S.flow.proposal.stage[stage];
+  const human = events.filter(event => event.data?.['decision'] === 'return');
+  const backs = [
+    ...run.stages.flatMap(({ stage }, at) => {
+      if (stage === 'develop') return [];
+      const own = view.returns.filter(item => item.stage === stage);
+      return [{ key: stage as string, at, from: nameOf(stage), count: own.length, why: own.at(-1)?.remarks[0] ?? '' }];
+    }),
+    { key: 'you', at: run.stages.length, from: W.youName, count: human.length, why: String(human.at(-1)?.data?.['note'] ?? '') },
+  ];
+  const columns = `${run.stages.map(() => `${NODE}px ${ARROW}px`).join(' ')} ${NODE}px`;
 
   return (
     <div className="flex min-w-0 flex-col gap-3" data-task-work="">
-      <section className="flex min-w-0 flex-col gap-1" aria-label={W.scheme}>
-        <Heading>{W.scheme}</Heading>
-        <ol className="m-0 flex list-none flex-wrap items-stretch gap-2 p-0">
-          {run.stages.map(({ stage, agent }) => {
-            const state = stageState(stage);
-            const attempt = attemptOf(stage);
-            const found = agentOf(attempt?.agent ?? agent);
-            const returns = view.returns.filter(item => item.stage === stage).length;
-            const helpers = helpersOf(stage);
-            return (
-              <li key={stage} data-stage={stage} data-stage-state={state} {...(state === 'now' ? { 'aria-current': 'step' as const } : {})}
-                className={`flex min-w-0 flex-1 basis-40 flex-col gap-0.5 rounded-2xl border p-3 text-sm ${state === 'now' || state === 'problem' ? 'border-primary bg-card' : 'border-border'}`}>
-                <span className="font-medium">{S.flow.proposal.stage[stage]}</span>
-                <span className="[overflow-wrap:anywhere]">{found?.name ?? agent}</span>
-                {found !== undefined && <span className={note}>{found.vendor} · {attempt?.model ?? found.model}</span>}
-                <span className={note}>{S.flow.team.stageState[state]}</span>
-                {returns > 0 && <span className={note}>{W.returns(returns)}</span>}
-                {helpers > 0 && <span className={note}>{W.helperCount(helpers)}</span>}
-              </li>
-            );
-          })}
-          <li className="flex min-w-0 flex-1 basis-40 items-center rounded-2xl border border-dashed border-border p-3 text-sm">{W.you}</li>
-        </ol>
+      <section className="flex min-w-0 flex-col gap-2 rounded-2xl border border-border p-3" aria-label={W.scheme} data-pipeline="">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Heading>{W.who}</Heading>
+          {change}
+        </div>
+        <div className="overflow-x-auto" data-pipeline-scroll="">
+          <div className="grid w-max items-start gap-y-1" style={{ gridTemplateColumns: columns }}>
+            {run.stages.map(({ stage, agent }, at) => {
+              const state = stageState(stage);
+              const attempt = attemptOf(stage);
+              const found = agentOf(attempt?.agent ?? agent);
+              const mine = sessions.filter(item => work.some(other => other.stage === stage && other.sessionId === item.ref.sessionId))
+                .flatMap(item => item.helpers.map(helper => ({ ref: item.ref, helper })));
+              return (
+                <Fragment key={stage}>
+                  <div data-stage={stage} data-stage-state={state} {...(state === 'now' ? { 'aria-current': 'step' as const } : {})} style={{ gridColumn: 2 * at + 1, gridRow: 1 }}
+                    className={`flex h-full min-w-0 flex-col gap-0.5 rounded-2xl border p-3 text-sm ${state === 'now' || state === 'problem' ? 'border-primary bg-card' : 'border-border'}`}>
+                    <span className="font-medium">{S.flow.proposal.stage[stage]}</span>
+                    <span className="[overflow-wrap:anywhere]">{found?.name ?? agent}</span>
+                    {found !== undefined && <span className={note}>{found.vendor} · {attempt?.model ?? found.model}</span>}
+                    <span className={note}>{S.flow.team.stageState[state]}</span>
+                  </div>
+                  <span style={{ gridColumn: 2 * at + 2, gridRow: 1 }} title={W.handsOver(S.flow.proposal.stage[stage])} aria-label={W.handsOver(S.flow.proposal.stage[stage])}
+                    role="img" data-arrow="" className="self-center text-center text-muted-foreground">→</span>
+                  {mine.length > 0 && (
+                    <details style={{ gridColumn: 2 * at + 1, gridRow: 3 }} open={mine.some(item => item.helper.status === 'running')} data-stage-helpers={stage} className="min-w-0 text-xs">
+                      <summary>{W.helpersDone(mine.length, mine.filter(item => item.helper.status === 'done').length)}</summary>
+                      <div className="flex flex-col gap-1.5 border-l-2 border-border pl-2 pt-1">
+                        {mine.map(item => <HelperCard key={`${refKey(item.ref)}:${item.helper.id}`} helper={item.helper} sessionRef={item.ref} />)}
+                      </div>
+                    </details>
+                  )}
+                </Fragment>
+              );
+            })}
+            <div style={{ gridColumn: 2 * run.stages.length + 1, gridRow: 1 }} className="flex h-full min-w-0 items-center rounded-2xl border border-dashed border-border p-3 text-sm">{W.you}</div>
+            {/* Линии возврата: от этапа под разработку, пунктиром, пока возвратов не было. */}
+            {builder >= 0 && (
+              <div className="relative" style={{ gridColumn: '1 / -1', gridRow: 2, height: 10 + backs.length * 16 }} aria-hidden="true">
+                {backs.map((back, line) => (
+                  <span key={back.key} data-back={back.key} data-back-count={back.count}
+                    className={`absolute top-0 rounded-b-lg border-x border-b ${back.count > 0 ? 'border-primary' : 'border-dashed border-border'}`}
+                    style={{ left: builder * (NODE + ARROW) + NODE / 2 + line * 6, width: (back.at - builder) * (NODE + ARROW) - line * 12, height: 12 + line * 16 }}>
+                    {back.count > 0 && <span className="absolute right-2 bottom-0 bg-background px-1 text-xs">↺{back.count}</span>}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+        {backs.filter(back => back.count > 0).map(back => (
+          <p key={back.key} className="m-0 text-xs [overflow-wrap:anywhere]" data-back-line={back.key}>↺ {W.backLine(back.from, nameOf('develop'), back.count, back.why)}</p>
+        ))}
+        {builder >= 0 && backs.every(back => back.count === 0) && <p className={note} data-no-returns>{W.noReturns}</p>}
+        {silent.length > 0 && <p className={note} data-flow-no-helpers>{S.flow.team.noHelpers(silent.join(', '))}</p>}
+        {sessions.some(item => item.helpers.length > 0) && <p className={note}>{W.directOnly}</p>}
       </section>
 
       {children}
 
-      <section className="flex min-w-0 flex-col gap-1.5" aria-label={W.helpers}>
-        <Heading>{W.helpers}</Heading>
-        {listed.length === 0 && silent.length === 0 && <p className={note}>{W.noHelpersYet}</p>}
-        {silent.length > 0 && <p className={note} data-flow-no-helpers>{S.flow.team.noHelpers(silent.join(', '))}</p>}
-        {listed.map(({ attempt, ref, helper }) => (
-          <article key={`${refKey(ref)}:${helper.id}`} data-helper={helper.status} className="flex min-w-0 flex-col gap-1 rounded-xl border border-border p-3 text-sm">
-            <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-              <span className="min-w-0 flex-1 font-medium [overflow-wrap:anywhere]">{helper.description ?? helper.agentType ?? W.helpers}</span>
-              <span className="text-xs text-muted-foreground">{W.helperStatus[helper.status]}</span>
-            </span>
-            <span className={note}>{[S.flow.proposal.stage[attempt.stage as keyof typeof S.flow.proposal.stage], helper.agentType, helper.model,
-              helper.toolCount > 0 ? W.tools(helper.toolCount) : null].filter(Boolean).join(' · ')}</span>
-            {helper.prompt !== null && <details className="text-xs"><summary>{W.brief}</summary><p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{helper.prompt}</p></details>}
-            {helper.result !== undefined
-              ? <p className="m-0 line-clamp-4 whitespace-pre-wrap text-xs [overflow-wrap:anywhere]">{helper.result}</p>
-              : helper.status !== 'running' && <p className={note}>{W.noResult}</p>}
-            {helper.agentId !== null && (
-              <Button type="button" size="xs" variant="ghost" className="self-start" onClick={() => openAgentCard(ref, helper.agentId!)}>{W.show}</Button>
-            )}
-          </article>
+      <div role="tablist" className="flex gap-1">
+        {(['rounds', 'log'] as const).map(item => (
+          <Button key={item} type="button" role="tab" size="xs" variant={tab === item ? 'secondary' : 'ghost'} aria-selected={tab === item} data-work-tab={item}
+            onClick={() => setTab(item)}>{item === 'rounds' ? W.rounds : `${W.log} ${rows.length}`}</Button>
         ))}
-        {listed.length > 0 && <p className={note}>{W.directOnly}</p>}
-      </section>
+      </div>
 
-      <section className="flex min-w-0 flex-col gap-1" aria-label={W.rounds}>
-        <Heading>{W.rounds}</Heading>
+      {tab === 'rounds' && <section className="flex min-w-0 flex-col gap-1" aria-label={W.rounds}>
         {rounds.map(round => {
           // Круги нумеруются по задаче, а не по запуску: Return из Done открывает новый запуск, номер растёт дальше.
           const mine = events.filter(event => event.round === round);
@@ -171,7 +208,7 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
           const gave = mine.filter(event => event.data?.['flow'] === 'stage-finished');
           return (
             <details key={round} open={round === run.round} data-round={round} className="rounded-xl border border-border px-3 py-2 text-sm">
-              <summary className="min-w-0 [overflow-wrap:anywhere]">
+              <summary className="min-w-0 truncate">
                 <span className="font-medium">{W.round(round)}</span>
                 {spent !== '' && <span className="ml-2 text-xs text-muted-foreground" data-round-time="">{spent}</span>}
                 {back !== undefined && <span className="ml-2 text-xs" data-round-returned="">{W.returned(back)}</span>}
@@ -190,10 +227,9 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
             </details>
           );
         })}
-      </section>
+      </section>}
 
-      <section className="flex min-w-0 flex-col gap-1" aria-label={W.log}>
-        <Heading>{W.log}</Heading>
+      {tab === 'log' && <section className="flex min-w-0 flex-col gap-1" aria-label={W.log}>
         {failed && <p role="status" className="m-0 text-xs text-destructive">{W.logFailed}</p>}
         <ul className="m-0 flex list-none flex-col gap-0.5 p-0 text-xs">
           {rows.map(({ event, text }) => (
@@ -202,7 +238,7 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
             </li>
           ))}
         </ul>
-      </section>
+      </section>}
     </div>
   );
 }

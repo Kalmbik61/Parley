@@ -8,13 +8,33 @@ import { useWorksStore } from '../store/works.js';
 import { relativeTimeAgo } from '../lib/relative-time.js';
 import { providerName } from '../board/dispatch-text.js';
 import { Button } from '../ui/button.js';
+import { stopText } from './stop-text.js';
 import { columnTitle } from './move-text.js';
 import type { FlowBridge } from './task-store.js';
+
+/** Строка хода команды; '' — запись служебная, человеку она ничего не говорит. */
+function flowText(flow: string, data: Record<string, unknown>): string {
+  const words = S.flow.team.full.journal;
+  if (!(flow in words)) return '';
+  const { stage, reason } = data;
+  const detail = typeof stage === 'string' && stage in S.flow.team.stageName ? S.flow.team.stageName[stage as keyof typeof S.flow.team.stageName]
+    : typeof reason === 'string' && reason in S.flow.team.reason ? stopText(reason as keyof typeof S.flow.team.reason) : '';
+  const text = words[flow as keyof typeof words];
+  return detail === '' ? text : `${text}: ${detail}`;
+}
+
+/** У задачи команды конец отрезка — это конец этапа, о нём уже есть своя запись. «Работа остановлена» читалась бы как сбой. */
+export function readable(events: readonly TaskEventView[]): readonly TaskEventView[] {
+  return events.some(event => typeof event.data?.['flow'] === 'string') ? events.filter(event => event.kind !== 'attempt-ended') : events;
+}
 
 /** `who` называет сессию или комнату по адресу `w-…/s-…`; нет такой — остаётся адрес. */
 export function eventText(event: TaskEventView, who: (ref: string) => string = ref => ref): string {
   const words = S.flow.history;
   const data = event.data ?? {};
+  // Ход команды называет себя сам: `flow` в записи точнее вида события.
+  const flow = data['flow'];
+  if (typeof flow === 'string') return flowText(flow, data);
   switch (event.kind) {
     case 'created': return words.created;
     case 'column': {
@@ -76,7 +96,7 @@ export function TaskHistory({ bridge, projectId, projectPath, taskId, version }:
       <h3 className="text-xs font-medium uppercase text-muted-foreground">{S.flow.panel.history}</h3>
       {failed && <p role="status" className="text-xs text-destructive">{S.flow.panel.historyFailed}</p>}
       <ul className="flex flex-col gap-0.5 text-sm">
-        {events.map(event => ({ event, text: eventText(event, who) })).filter(row => row.text !== '').map(({ event, text }) => (
+        {readable(events).map(event => ({ event, text: eventText(event, who) })).filter(row => row.text !== '').map(({ event, text }) => (
           <li key={event.seq} className="[overflow-wrap:anywhere]">
             {text} <span className="text-xs text-muted-foreground">{relativeTimeAgo(event.at, now)}</span>
           </li>
