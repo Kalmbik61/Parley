@@ -1,7 +1,7 @@
 /** Движок флоу (7.3г): настоящие база, git, карта и процессы-заглушки; обрыв хоста до и после каждой границы. */
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -508,6 +508,23 @@ describe('конец хода', () => {
     await until(() => pty.get(refOf(attempt)) !== undefined);
     await finish(attempt);
     expect((await stageOf(runId, 'review')).brief).toContain('## Answers from the person\nQuestion: Which blue?\nAnswer: Navy');
+  });
+
+  it('работу не удаётся сохранить: после трёх попыток человек видит причину, а Continue сохраняет её', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    await appendFile(path.join(project, '.git/info/attributes'), 'b.txt filter=broken\n');
+    git('config', 'filter.broken.clean', 'false');
+    git('config', 'filter.broken.required', 'true');
+    await finish(attempt);
+    await until(() => { engine.wake(project); return waitsOf(runId).length > 0; });
+    expect(runOf(runId).waits).toMatchObject([{ reason: 'setup', stage: 'develop', detail: expect.stringMatching(/could not save the work.*in its copy\. (error|fatal).*broken/s) }]);
+    expect(logged).toHaveLength(3);
+    git('config', 'filter.broken.required', 'false');
+    await continueFlow(db(), command(), { taskId: attempt.taskId, kind: 'continue', reason: 'setup', attemptId: null });
+    engine.wake(project);
+    await until(() => last(runId).state === 'finished');
+    expect(git('show', `${runOf(runId).headSha}:b.txt`)).toContain('blue');
   });
 
   it('ошибка вендора останавливает этап с её текстом, движок сам не повторяет', async () => {

@@ -180,12 +180,26 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     }
   }
 
+  /** Сколько раз подряд не удалось сохранить работу попытки. */
+  const unsaved = new Map<string, number>();
+
   async function complete(projectPath: string, attempt: FlowAttempt): Promise<void> {
     const run = attempt.runId === null ? null : readFlowRun(db(), attempt.runId);
     if (run !== null && run.state !== 'working') return;
     let done: { sha: string; key: string } | null = null;
     if (attempt.stage === 'develop') {
-      const saved = await capture(projectPath, attempt);
+      const saved = await capture(projectPath, attempt).catch(async (error: unknown) => {
+        // Мимолётный сбой пройдёт на следующем проходе; повторившийся сам не пройдёт, и человек должен его увидеть.
+        const failures = (unsaved.get(attempt.id) ?? 0) + 1;
+        unsaved.set(attempt.id, failures % 3);
+        if (failures === 3) {
+          // Команду git целиком человеку не показываем: причина — в строках после неё.
+          const said = (error as Error).message.split('\n').filter((line) => line.trim() !== '' && !line.startsWith('Command failed:')).slice(0, 3).join(' ').slice(0, 500);
+          await wait(attempt, { reason: 'setup', stage: attempt.stage, agent: attempt.agent, detail: hostText('flowSaveFailed', { error: said }).english });
+        }
+        throw error;
+      });
+      unsaved.delete(attempt.id);
       if (!('sha' in saved)) {
         await settle(attempt, saved.key, 'done');
         return void await wait(attempt, { reason: 'capture', attemptId: attempt.id, number: saved.number, items: saved.items });

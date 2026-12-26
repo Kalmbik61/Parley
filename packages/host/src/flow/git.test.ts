@@ -1,7 +1,7 @@
 /** Git флоу (7.3в): только настоящие временные репозитории. */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -103,6 +103,9 @@ describe('снимок', () => {
 
   it('файлы хуков человека снимок не берёт и уборка не считает работой, а закоммиченное исполнителем остаётся', async () => {
     write(copy.path, '.omc/project-memory.json', '{}');
+    write(copy.path, '.nx/workspace-data/cache.db', 'cache');
+    appendFileSync(path.join(project, '.git/info/exclude'), '\n.omx/\n');
+    write(copy.path, '.omx/state.json', '{}');
     expect(await taken()).toBe(copy.base);
     write(copy.path, 'a.txt', 'one\n');
     write(copy.path, '.claude/commands/check.md', 'check\n');

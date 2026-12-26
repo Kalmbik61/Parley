@@ -40,10 +40,10 @@ const FLAGS = [
 /** Каталог состояния Parley в результат не входит. Неотслеживаемое в нём — служебный шум, правки отслеживаемого снимок называет. */
 const STATE_EXCLUDES = STATE_DIRS.map((dir) => `:(exclude,glob)**/${dir}/**`);
 /**
- * Сюда пишут хуки плагинов человека, а не исполнитель: он убрал бы такой файл из коммита, а снимок вернул бы. Неотслеживаемое
+ * Сюда пишут хуки плагинов и MCP-серверы человека, а не исполнитель: он убрал бы такой файл из коммита, а снимок вернул бы. Неотслеживаемое
  * здесь — шум. `.claude`, `.codex` и `.agents` сюда не входят: в них задача может создать настоящий файл.
  */
-const HOOK_DIRS = [':(top).omc', ':(top).omx'];
+const HOOK_DIRS = [':(top).omc', ':(top).omx', ':(top).nx/workspace-data'];
 
 interface GitOptions { env?: NodeJS.ProcessEnv; input?: string }
 
@@ -353,7 +353,8 @@ async function buildTree(at: CopyAt, file: string, base: readonly IndexEntry[], 
     .filter((name) => name.endsWith('/')).map((name) => name.slice(0, -1));
   contested.push(...repositories.map((name): Contested => ({ kind: 'repository', path: name })));
 
-  const noise = fields(await run(['ls-files', '--others', '-z', '--', ...HOOK_DIRS]));
+  // Только не закрытое `.gitignore`: исключение, названное игнорируемым путём, `git add` считает ошибкой.
+  const noise = fields(await run(['ls-files', '--others', '--exclude-standard', '-z', '--', ...HOOK_DIRS]));
   const excluded = [...links.keys(), ...repositories, ...noise].map((name) => `:(exclude,top,literal)${name}`);
   await run(['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], ['.', ...STATE_EXCLUDES, ...excluded].join('\0'));
   const stateFiles = async (): Promise<string[]> => stagedEntries(await run(['ls-files', '--stage', '-z'])).map((entry) => entry.name).filter(isStateFile);
