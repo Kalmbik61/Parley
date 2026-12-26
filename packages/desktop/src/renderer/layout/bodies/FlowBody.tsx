@@ -2,7 +2,7 @@
  * Тело вкладки «Flow». Проект — выбранный в фильтре доски, а при «All projects» — проект активной работы. Проект в базе
  * получает новую доску, проект в файлах и хост без `tasks.*` — прежнюю.
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { MoreHorizontal } from 'lucide-react';
 import type { ParleyBridge } from '../../../shared/bridge.js';
 import { S } from '../../../shared/strings.js';
@@ -17,6 +17,27 @@ import { useHostSupports } from '../../lib/capabilities.js';
 import { useWorksStore } from '../../store/works.js';
 import { useLayoutStore } from '../store.js';
 
+/**
+ * Проект без единой карточки сразу работает с базой: переносить в нём нечего. С карточками или предложениями в файлах
+ * перевод начинает только человек.
+ */
+function useEmptyProjectInParley(bridge: ParleyBridge, projectPath: string | undefined, onMoved: () => void): void {
+  const moved = useRef(onMoved);
+  moved.current = onMoved;
+  useEffect(() => {
+    if (projectPath === undefined) return;
+    void (async () => {
+      const state = await bridge.call('tasks.transition.get', { projectPath });
+      if (state.mode !== 'files' || state.interrupted !== null || state.returned === true) return;
+      const check = await bridge.call('tasks.transition.check', { projectPath, to: 'db' });
+      if (check.state !== 'ready' || check.checkId === null || check.cards?.total !== 0 || (check.suggestions ?? 0) !== 0) return;
+      const result = await bridge.call('tasks.transition.run', { projectId: check.projectId, checkId: check.checkId });
+      if (result.state === 'done') moved.current();
+      // Отказ или прежний хост оставляют прежнюю доску.
+    })().catch(() => {});
+  }, [bridge, projectPath]);
+}
+
 export function FlowBody({ bridge, active }: { bridge: ParleyBridge; active: boolean }): JSX.Element {
   const supported = useHostSupports('tasks.list');
   const filter = useBoardStore(state => state.filter);
@@ -30,7 +51,9 @@ export function FlowBody({ bridge, active }: { bridge: ParleyBridge; active: boo
   const [transition, setTransition] = useState<{ projectPath: string; to: 'files' | 'db' } | null>(null);
   // Растёт после диалога перевода: стор задач читает проект заново.
   const [epoch, setEpoch] = useState(0);
-  const old = <BoardView bridge={bridge} onMoveToParley={transitions ? projectPath => setTransition({ projectPath, to: 'db' }) : undefined} />;
+  const old = <BoardView bridge={bridge} filesProject={project?.projectPath}
+    onMoveToParley={transitions ? projectPath => setTransition({ projectPath, to: 'db' }) : undefined} />;
+  useEmptyProjectInParley(bridge, transitions ? project?.projectPath : undefined, () => setEpoch(value => value + 1));
   const header = project === undefined ? null : (
     <>
       <h2 className="shrink-0 font-heading text-lg">{S.flow.title}</h2>

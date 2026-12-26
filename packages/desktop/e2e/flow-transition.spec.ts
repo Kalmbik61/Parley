@@ -45,6 +45,10 @@ test('проект на файлах переезжает в базу по пу�
   // Меню есть у доски одного проекта.
   await window.getByRole('combobox', { name: 'Project filter' }).selectOption({ label: path.basename(project) });
   await expect(window.locator('[data-board-card]')).toHaveCount(2, { timeout: 20_000 });
+  // Команда недоступна, пока карточки в файлах: форма называет причину и даёт перевести.
+  await window.getByRole('button', { name: 'New task' }).first().click();
+  await expect(window.locator('[data-team-needs-parley]').getByRole('button', { name: 'Move tasks into Parley' })).toBeVisible();
+  await window.keyboard.press('Escape');
   await window.getByRole('button', { name: 'Project settings' }).click();
   await window.locator('[data-transition-action="to-db"]').click();
   const dialog = window.getByRole('dialog');
@@ -68,4 +72,31 @@ test('проект на файлах переезжает в базу по пу�
   // Карточки снова в файле: хост читает их оттуда.
   expect(JSON.stringify(await call('backlog.get', { projectPath: project }))).toContain('Synthetic card two');
   expect(errors).toEqual([]);
+});
+
+test('проект без единой карточки сразу работает с базой', async () => {
+  app = await electron.launch({ args: [path.resolve(dirname, '../out/main/index.js')],
+    env: { ...process.env, PARLEY_HOME: home, PARLEY_TERMINAL_RENDERER: 'dom', PARLEY_SKIP_VERSION_PROBE: '' } as Record<string, string> });
+  const window = await app.firstWindow();
+  await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
+  await window.evaluate(projectPath => (globalThis as unknown as { parley: { call(m: string, p: unknown): Promise<unknown> } })
+    .parley.call('works.create', { projectPath, title: 'e2e-empty', goal: '' }), project);
+  await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ position: { x: 40, y: 16 }, timeout: 20_000 });
+  await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
+  await window.getByRole('combobox', { name: 'Project filter' }).selectOption({ label: path.basename(project) });
+  await window.locator('[data-flow-section="board"]').click({ timeout: 20_000 });
+  await expect(window.locator('[data-new-task]')).toBeVisible();
+
+  // Человек вернул пустой проект в файлы: сам он в базу больше не переходит.
+  await window.getByRole('button', { name: 'Project settings' }).click();
+  await window.locator('[data-transition-action="to-files"]').click();
+  const dialog = window.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Move back to files' }).click({ timeout: 20_000 });
+  await expect(dialog).toContainText('Done.', { timeout: 20_000 });
+  await window.keyboard.press('Escape');
+  await window.reload();
+  await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ position: { x: 40, y: 16 }, timeout: 20_000 });
+  await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
+  await window.waitForTimeout(3_000);
+  await expect(window.locator('[data-flow-section]')).toHaveCount(0);
 });

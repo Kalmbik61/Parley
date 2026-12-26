@@ -554,7 +554,7 @@ export type { RunnerBinary, RunnerBinarySource } from './work/find-binary.js';
 export { GUIDE } from './work/guide.js';
 export { SKILL_MD } from './work/skill.js';
 export { PARLEY_BROWSER_SKILL_MD, PARLEY_BROWSER_SKILL_NAME } from './work/parley-browser-skill.js';
-export { installAgentSkill } from './work/skill-install.js';
+export { installAgentSkill, isBuiltinSkillPath } from './work/skill-install.js';
 export type {
   SkillInstallOptions,
   SkillInstallResult,
@@ -1238,7 +1238,7 @@ export type { TaskList, TaskProject, TaskRun, TaskStoreErrorCode } from './work/
 export {
   FLOW_ATTEMPT_STAGES, FLOW_ATTEMPT_STATES, FLOW_AUTHORS, FLOW_CONTESTED_KINDS, FLOW_DECISION_KINDS, FLOW_PAUSE_REASONS, FLOW_PERMISSION_MODES, FLOW_ROUTES, FLOW_PROPOSAL_STATES, FLOW_RUN_STATES, FLOW_STAGES, FLOW_VERDICTS,
   FLOW_WAIT_REASONS, FlowDataError, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDecisions,
-  flowAnswers, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun,
+  flowAnswers, flowRemarks, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun,
 } from './work/flow-store.js';
 export type {
   FlowAttempt, FlowAttemptInput, FlowAttemptStage, FlowAttemptState, FlowCheck, FlowContested, FlowDecisionKind, FlowEvidence, FlowPermissionMode, FlowRoute, FlowWait, FlowCriterion, FlowDecision, FlowProposal, FlowProposalContent,
@@ -1298,7 +1298,7 @@ export type { TaskExportOptions, TaskExportPlan, TaskExportResult, TaskExportSte
 export { recoverTaskSwitch, switchTasksToDb } from './work/task-switch.js';
 export type { TaskSwitchResult, TaskSwitchStep } from './work/task-switch.js';
 export { readTaskExternalEdits, taskFilesSignal } from './work/task-external.js';
-export { readTransfer, runningTransfers } from './work/task-transfers.js';
+export { lastTransfer, readTransfer, runningTransfers } from './work/task-transfers.js';
 export type { TaskTransfer } from './work/task-transfers.js';
 export type { TaskTransferProblem, TaskTransferProblemCode } from './work/task-transfers.js';
 export { TASK_PRIORITIES, newTask } from './work/task-model.js';

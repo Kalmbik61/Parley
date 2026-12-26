@@ -1,7 +1,7 @@
 /** Методы `tasks.flow.*` (спецификация движка 2026-12-25, §3, §5.3, §6; задача 7.3е): команда агентов на карточке. */
 import path from 'node:path';
 import {
-  FlowCommandError, TASK_HUMAN, TaskStoreError, acceptFlow, answerFlow, changeFlowCriteria, continueFlow, dismissFlowProposal, editFlowProposal, isTaskCommandDone,
+  FlowCommandError, TASK_HUMAN, TaskStoreError, acceptFlow, answerFlow, changeFlowCriteria, continueFlow, dismissFlowProposal, editFlowProposal, flowRemarks, isTaskCommandDone,
   loadProviders, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readLastRun,
   readTask, readTransaction, reportsHelpers, requestFlow, returnFlow, startFlow, stopFlow, workDb,
 } from '@parley/core';
@@ -92,6 +92,10 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
         criteria: readFlowCriteria(db(), taskId).map(({ id, text, author, removedAt }) => ({ id, text, author, removedAt })),
         checks: readFlowChecks(db(), taskId).filter(({ attemptId }) => round.some(({ id }) => id === attemptId))
           .map(({ criterionId, verdict, codeSha, criteriaVersion, expected, actual }) => ({ criterionId, verdict, codeSha, criteriaVersion, expected, actual })),
+        returns: all.filter(({ runId, state }) => run !== null && runId === run.id && state === 'finished').flatMap(({ id, round: at, stage }) => {
+          const remarks = stage === 'test' || stage === 'review' ? flowRemarks(db(), taskId, [id]) : [];
+          return remarks.length === 0 ? [] : [{ round: at, attemptId: id, stage: stage as 'test' | 'review', remarks }];
+        }),
         questions: readFlowQuestions(db(), taskId).filter(({ runId, attemptId }) => (runId === null ? attemptId === parse?.id : runId === run?.id))
           .map(({ id, attemptId, text, options, state, answer }) => ({ id, attemptId, text, options, state, answer })),
         result: developed ? readFlowResult(db(), developed.id)?.text ?? null : null,

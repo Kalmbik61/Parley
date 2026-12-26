@@ -135,6 +135,8 @@ export const taskTransitionState = z.strictObject({
   /** Оборванный перевод, который хост не смог закончить сам: проект закрыт для записи и запусков, пока человек не разберёт `problems`. */
   interrupted: z.strictObject({ to: taskStoreMode, checkId: id, problems: z.array(taskTransitionProblem) }).nullable(),
   external: z.array(taskExternalChange), inbox,
+  /** Человек уже возвращал задачи в файлы: сам проект в базу больше не переходит. */
+  returned: z.boolean().optional(),
 });
 
 export const taskTransitionMethodSchemas = {

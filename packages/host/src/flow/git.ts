@@ -17,7 +17,7 @@ import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, r
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { BRANCH_PREFIX, STATE_DIRS, checkoutGitDir, type WorktreeInfo } from '@parley/core';
+import { BRANCH_PREFIX, STATE_DIRS, checkoutGitDir, isBuiltinSkillPath, type WorktreeInfo } from '@parley/core';
 import { MAX_FILE_BYTES } from '../backlog/task-attachments.js';
 
 export type FlowGitErrorCode = 'bad-input' | 'copy-replaced' | 'ref-taken';
@@ -37,13 +37,24 @@ const FLAGS = [
   '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'commit.gpgsign=false',
   '-c', 'submodule.recurse=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
 ];
-/** Каталог состояния Parley в результат не входит. Неотслеживаемое в нём — служебный шум, правки отслеживаемого снимок называет. */
-const STATE_EXCLUDES = STATE_DIRS.map((dir) => `:(exclude,glob)**/${dir}/**`);
 /**
- * Сюда пишут хуки плагинов и MCP-серверы человека, а не исполнитель: он убрал бы такой файл из коммита, а снимок вернул бы. Неотслеживаемое
- * здесь — шум. `.claude`, `.codex` и `.agents` сюда не входят: в них задача может создать настоящий файл.
+ * Сюда пишут хуки плагинов и MCP-серверы человека, и не только в корне, а там, где работает агент. `.claude`, `.codex` и `.agents` сюда
+ * не входят: в них задача может создать настоящий файл.
  */
-const HOOK_DIRS = [':(top).omc', ':(top).omx', ':(top).nx/workspace-data'];
+const HOOK_DIRS = ['.omc', '.omx', '.nx/workspace-data'];
+/**
+ * Служебные каталоги на любой глубине в результат не входят. Неотслеживаемое в них — шум; то, что исполнитель добавил в git или
+ * изменил в отслеживаемом, снимок называет.
+ */
+const SERVICE_DIRS = [...STATE_DIRS, ...HOOK_DIRS];
+const SERVICE_EXCLUDES = SERVICE_DIRS.map((dir) => `:(exclude,glob)**/${dir}/**`);
+/** Игнорируемое, которое появляется само: зависимости, сборка, кэши, журналы и то, что пишет себе Claude Code. */
+const ORDINARY_DIRS = new Set([
+  'node_modules', 'bower_components', 'vendor', '.venv', 'venv', 'dist', 'build', 'out', 'target', 'bin', 'obj', 'coverage', '.nyc_output', 'logs', 'tmp',
+  '.next', '.nuxt', '.svelte-kit', '.turbo', '.nx', '.cache', '.parcel-cache', '.vite', '.gradle', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox',
+]);
+const ORDINARY_FILE = /\.(?:log|pyc|tsbuildinfo)$|(?:^|\/)(?:\.DS_Store|\.eslintcache)$/;
+const CLAUDE_FILE = /^\.claude\/(?:settings\.local\.json|scheduled_tasks\.(?:lock|json)|agent-registry\.json|assistant-daemon-state\.json|first-run|routines|worktrees|checkpoints|mailbox|agent-memory-local)(?:\/|$)/;
 
 interface GitOptions { env?: NodeJS.ProcessEnv; input?: string }
 
@@ -58,7 +69,9 @@ function git(cwd: string, args: readonly string[], { env, input }: GitOptions = 
     child.stdin?.end(input);
   });
 }
-const isStateFile = (name: string): boolean => name.split('/').slice(0, -1).some((part) => STATE_DIRS.includes(part));
+const isInside = (dirs: readonly string[]) => (name: string): boolean => dirs.some((dir) => `/${name}`.includes(`/${dir}/`));
+const isServiceFile = isInside(SERVICE_DIRS);
+const isHookFile = isInside(HOOK_DIRS);
 const text = async (output: Promise<Buffer>): Promise<string> => (await output).toString('utf8').trim();
 const fields = (output: Buffer): string[] => output.toString('utf8').split('\0').filter((field) => field !== '');
 const isMissing = (error: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes(String((error as NodeJS.ErrnoException).code));
@@ -96,7 +109,7 @@ export async function readProjectHead(projectPath: string): Promise<{ head: stri
   if (await realpath(top) !== await realpath(projectPath)) return 'subfolder';
   const head = await readCommit(projectPath, 'HEAD');
   if (head === null) return 'no-commit';
-  return { head, uncommitted: fields(await git(projectPath, ['status', '--porcelain', '-z', '--no-renames', '--', '.', ...STATE_EXCLUDES])).length };
+  return { head, uncommitted: fields(await git(projectPath, ['status', '--porcelain', '-z', '--no-renames', '--', '.', ...SERVICE_EXCLUDES])).length };
 }
 const treeOf = (projectPath: string, commit: string): Promise<string> => text(git(projectPath, ['rev-parse', '--verify', '--end-of-options', `${commit}^{tree}`]));
 
@@ -234,8 +247,8 @@ export interface SnapshotInput {
 }
 
 /**
- * `sha` без изменений — сама база: проверки всё равно идут. `excluded` — отслеживаемые файлы Parley, которые исполнитель
- * изменил: в снимке они как в базе, правки лежат в ссылке `-tree`, а копию уборка оставляет до решения человека.
+ * `sha` без изменений — сама база: проверки всё равно идут. `excluded` — служебные файлы, которые исполнитель добавил
+ * в git или изменил: в снимке они как в базе, правки лежат в ссылке `-tree`, а копию уборка оставляет до решения человека.
  */
 export type SnapshotResult = { status: 'taken'; sha: string; changed: boolean; excluded: string[] } | { status: 'contested'; items: Contested[] };
 
@@ -315,9 +328,9 @@ async function submoduleClean(at: CopyAt, run: IndexGit, name: string, oid: stri
 }
 
 interface BuiltTree {
-  /** Дерево снимка: файлы Parley в нём как в базе. */
+  /** Дерево снимка: служебные файлы в нём как в базе. */
   tree: string;
-  /** То же дерево с правками отслеживаемых файлов Parley и его записи. */
+  /** То же дерево с добавленными и изменёнными служебными файлами и его записи. */
   full: string;
   entries: IndexEntry[];
   contested: Contested[];
@@ -349,21 +362,19 @@ async function buildTree(at: CopyAt, file: string, base: readonly IndexEntry[], 
     if (oid !== undefined && !baseLinks.has(name)) contested.push({ kind: 'repository', path: name });
     else if (oid === undefined || oid !== baseLinks.get(name) || !(await submoduleClean(at, run, name, oid, temp))) contested.push({ kind: 'submodule', path: name });
   }
-  const repositories = fields(await run(['ls-files', '--others', '--exclude-standard', '-z', '--', '.', ...STATE_EXCLUDES]))
+  const repositories = fields(await run(['ls-files', '--others', '--exclude-standard', '-z', '--', '.', ...SERVICE_EXCLUDES]))
     .filter((name) => name.endsWith('/')).map((name) => name.slice(0, -1));
   contested.push(...repositories.map((name): Contested => ({ kind: 'repository', path: name })));
 
-  // Только не закрытое `.gitignore`: исключение, названное игнорируемым путём, `git add` считает ошибкой.
-  const noise = fields(await run(['ls-files', '--others', '--exclude-standard', '-z', '--', ...HOOK_DIRS]));
-  const excluded = [...links.keys(), ...repositories, ...noise].map((name) => `:(exclude,top,literal)${name}`);
-  await run(['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], ['.', ...STATE_EXCLUDES, ...excluded].join('\0'));
-  const stateFiles = async (): Promise<string[]> => stagedEntries(await run(['ls-files', '--stage', '-z'])).map((entry) => entry.name).filter(isStateFile);
-  const tracked = await stateFiles();
+  const excluded = [...links.keys(), ...repositories].map((name) => `:(exclude,top,literal)${name}`);
+  await run(['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], ['.', ...SERVICE_EXCLUDES, ...excluded].join('\0'));
+  const serviceFiles = async (): Promise<string[]> => stagedEntries(await run(['ls-files', '--stage', '-z'])).map((entry) => entry.name).filter(isServiceFile);
+  const tracked = await serviceFiles();
   if (tracked.length > 0) await run(['update-index', '--remove', '-z', '--stdin'], tracked.join('\0'));
   const [full, entries] = [await text(run(['write-tree'])), stagedEntries(await run(['ls-files', '--stage', '-z']))];
   const reset = [
-    ...(await stateFiles()).map((name) => `0 ${'0'.repeat(full.length)}\t${name}`),
-    ...base.filter((entry) => isStateFile(entry.name)).map((entry) => `${entry.mode} ${entry.oid}\t${entry.name}`),
+    ...(await serviceFiles()).map((name) => `0 ${'0'.repeat(full.length)}\t${name}`),
+    ...base.filter((entry) => isServiceFile(entry.name)).map((entry) => `${entry.mode} ${entry.oid}\t${entry.name}`),
   ];
   if (reset.length > 0) await run(['update-index', '-z', '--index-info'], `${reset.join('\0')}\0`);
   return { tree: await text(run(['write-tree'])), full, entries, contested };
@@ -436,9 +447,9 @@ export async function takeSnapshot(input: SnapshotInput): Promise<SnapshotResult
 
     const { tree, full, entries, contested } = await buildTree(at, file, await treeEntries(projectPath, copy.base), temp);
     items.push(...contested);
-    // Содержимое, которого после снимка не осталось бы нигде, кроме ссылки на индекс.
+    // Содержимое, которого после снимка не осталось бы нигде, кроме ссылки на индекс. Свои файлы хуки стирают и сами.
     const [names, contents] = [new Set(entries.map((entry) => entry.name)), new Set([...entries, ...await treeEntries(projectPath, head)].map((entry) => entry.oid))];
-    items.push(...(index?.entries ?? []).filter((entry) => !names.has(entry.name) && !contents.has(entry.oid))
+    items.push(...(index?.entries ?? []).filter((entry) => !names.has(entry.name) && !isHookFile(entry.name) && !contents.has(entry.oid))
       .map((entry): Contested => ({ kind: 'index-only', path: entry.name })));
 
     const open = items.filter((item) => !isAccepted(item));
@@ -455,7 +466,7 @@ export async function takeSnapshot(input: SnapshotInput): Promise<SnapshotResult
   }
 }
 
-/** Правки отслеживаемых файлов Parley, которых нет в снимке `sha`. */
+/** Правки служебных файлов, которых нет в снимке `sha`. */
 async function excludedFiles(projectPath: string, ref: string, sha: string): Promise<string[]> {
   return fields(await git(projectPath, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', sha, `${ref}-tree`]));
 }
@@ -516,7 +527,7 @@ export async function trackedChanges(projectPath: string, copy: WorktreeInfo): P
     await run(['read-tree', copy.base]);
     // Код 1 — есть отличия: какие, скажет `diff-files`. В папке подмодуля git не запускаем: его настройки мог написать агент.
     await holds(run(['update-index', '-q', '--ignore-submodules', '--refresh']));
-    const changed = fields(await run(['diff-files', '--name-only', '-z', '--ignore-submodules=dirty', '--', '.', ...STATE_EXCLUDES]));
+    const changed = fields(await run(['diff-files', '--name-only', '-z', '--ignore-submodules=dirty', '--', '.', ...SERVICE_EXCLUDES]));
     if (changed.length === 0) return [];
     // Файлов вне частичного чекаута на диске и не было.
     const sparse = new Set(fields(await git(at.dir, [...at.pin, 'ls-files', '-t', '-z'])).filter((line) => line.startsWith('S ')).map((line) => line.slice(2)));
@@ -589,7 +600,7 @@ export type RemoveFlowCopyResult =
   /** Папки нет, а git её помнит: диск мог быть отключён. */
   | { removed: false; reason: 'missing' }
   | { removed: false; reason: 'changed'; changed: ('head' | 'index' | 'files')[] }
-  /** Снимок не взял правки этих файлов Parley: решает человек. */
+  /** Этого нет в снимке: служебные файлы, которые исполнитель добавил или изменил, и новые игнорируемые. Решает человек. */
   | { removed: false; reason: 'excluded'; files: string[] }
   /** Снимка нет, а исполнитель что-то изменил: в копии единственный экземпляр работы. */
   | { removed: false; reason: 'unsaved' }
@@ -608,7 +619,7 @@ async function listCopies(projectPath: string): Promise<{ path: string; branchRe
  * Убирает копию с её веткой. Копию разработки (`snapshot` — последний снимок) — только если HEAD, индекс и файлы те же, что
  * в снимке: незакоммиченное тогда уже сохранено. Её ветка и индекс встают на снимок, и папку git убирает без `--force`:
  * осталось что-то ещё — он откажет сам. `'none'` — снимка нет: уходит только копия, в которой ничего не меняли.
- * `discardExcluded` — человек решил, что исключённые из снимка правки файлов Parley не нужны. `null` — одноразовая
+ * `discardExcluded` — человек решил, что исключённое из снимка не нужно. `null` — одноразовая
  * проверочная копия: незакоммиченное в ней не нужно, но стоять она обязана на своей базе. Папку уже убрали — доубирает ветку.
  */
 export async function removeFlowCopy(
@@ -633,16 +644,13 @@ export async function removeFlowCopy(
     if (snapshot === 'none' && changed.length > 0) return { removed: false, reason: 'unsaved' };
     if (ref !== null && saved !== null) changed.push(...await changedSince(projectPath, copy, settled ? saved.full : `${ref}-index`, saved.full));
     if (changed.length > 0) return { removed: false, reason: 'changed', changed };
-    const excluded = ref === null ? [] : await excludedFiles(projectPath, ref, ref);
+    const excluded = snapshot === null ? [] : [...(ref === null ? [] : await excludedFiles(projectPath, ref, ref)), ...await ignoredFiles(projectPath, copy)];
     if (excluded.length > 0 && taken?.discardExcluded !== true) return { removed: false, reason: 'excluded', files: excluded };
     try {
       const at = await openCopy(projectPath, copy);
-      if (saved !== null) {
-        await git(at.dir, [...at.pin, 'reset', '--mixed', '--quiet', saved.full]);
-        // Служебный шум Parley: снимок его и не берёт.
-        await git(at.dir, [...at.pin, 'clean', '-fdxq', '--', ...STATE_DIRS.map((name) => `:(glob)**/${name}/**`)]);
-      }
-      await git(at.dir, [...at.pin, 'clean', '-fdxq', '--', ...HOOK_DIRS]);
+      if (saved !== null) await git(at.dir, [...at.pin, 'reset', '--mixed', '--quiet', saved.full]);
+      // Служебный шум: снимок его и не берёт.
+      await git(at.dir, [...at.pin, 'clean', '-fdxq', '--', ...(saved === null ? HOOK_DIRS : SERVICE_DIRS).map((name) => `:(glob)**/${name}/**`)]);
       await git(projectPath, ['worktree', 'remove', ...(snapshot === null ? ['--force'] : []), '--', copy.path]);
     } catch (error) {
       if (snapshot === 'none') return { removed: false, reason: 'unsaved' };
@@ -678,6 +686,20 @@ export async function removeUnclaimedCopy(projectPath: string, copy: WorktreeInf
   }
   if (!(await listCopies(projectPath)).some((one) => one.branchRef === branchRef)) await git(projectPath, ['update-ref', '-d', branchRef, copy.base]);
   return true;
+}
+
+/**
+ * Новое под `.gitignore`, кроме обычного: снимок такое не берёт, `git status` не показывает, а копия — единственное место, где оно
+ * есть. Папку, закрытую целиком, git называет одной строкой; `.claude` и `.agents` смотрим по файлам: туда Parley ставит свои навыки.
+ */
+async function ignoredFiles(projectPath: string, copy: WorktreeInfo): Promise<string[]> {
+  const at = await openCopy(projectPath, copy);
+  const status = fields(await git(at.dir, [...at.pin, 'status', '--porcelain', '-z', '--no-renames', '--ignored=matching', '--untracked-files=all', '--ignore-submodules=all']));
+  const agents = ['.claude', '.agents'];
+  const names = status.filter((line) => line.startsWith('!! ')).map((line) => line.slice(3)).filter((name) => !agents.includes(name.split('/')[0]!));
+  names.push(...fields(await git(at.dir, [...at.pin, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', ...agents])));
+  return names.filter((name) => !isServiceFile(`${name}/`) && !name.split('/').some((part) => ORDINARY_DIRS.has(part)) && !ORDINARY_FILE.test(name)
+    && !CLAUDE_FILE.test(name) && !isBuiltinSkillPath(name));
 }
 
 /** Что изменилось в индексе и файлах копии после снимка; `saved` — коммит `-tree`. */
