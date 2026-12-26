@@ -11,10 +11,11 @@ import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
 import type { TaskFlowAgent } from './TaskFlow.js';
 
-const STAGES: readonly FlowStage[] = ['develop', 'test', 'review'];
+type Stage = Change['stage'];
+const STAGES: readonly Stage[] = ['develop', 'test', 'review'];
 type Run = NonNullable<TaskFlowView['run']>;
-type Hold = Exclude<NonNullable<Run['held']>, readonly unknown[]>;
-type Change = { stage: FlowStage; was: string | null; agent: string | null };
+type Hold = Run['held'][number];
+type Change = { stage: 'develop' | 'test' | 'review'; was: string | null; agent: string | null };
 const control = 'h-8 min-w-0 rounded-[10px] border border-input bg-background px-2 text-sm';
 
 export function ChangeTeam({ run, attempts, agents, onStages, onResume }: {
@@ -24,7 +25,7 @@ export function ChangeTeam({ run, attempts, agents, onStages, onResume }: {
 }): JSX.Element | null {
   const C = S.flow.team.change;
   /** null — форма закрыта. `was` берём при открытии: за это время состав могли поменять в другом окне. */
-  const [form, setForm] = useState<{ was: Record<FlowStage, string | null>; pick: Record<FlowStage, string | null> } | null>(null);
+  const [form, setForm] = useState<{ was: Record<Stage, string | null>; pick: Record<Stage, string | null> } | null>(null);
   // Форму закрыли: фокус возвращается на кнопку, иначе он уходит в никуда и следующий Esc ничего не делает.
   const [closed, setClosed] = useState(false);
   const close = (): void => { setForm(null); setConfirming(false); setClosed(true); };
@@ -56,7 +57,8 @@ export function ChangeTeam({ run, attempts, agents, onStages, onResume }: {
       </div>
     );
   }
-  if (run.releasedAt !== null || !['working', 'waiting', 'paused'].includes(run.state)) return null;
+  // Участников анализа меняют до Start: идущему разговору новый собеседник не поможет.
+  if (run.route !== 'change' || run.releasedAt !== null || !['working', 'waiting', 'paused'].includes(run.state)) return null;
 
   const open = (): void => {
     const of = (stage: FlowStage): string | null => run.stages.find(item => item.stage === stage)?.agent ?? null;

@@ -286,6 +286,13 @@ describe('карточка команды (7.10а)', () => {
     expect(document.querySelector('[data-task-flow]')).toBeNull();
   });
 
+  it('выводы анализа на карточке читают и закрывают: Accept и Return нет', () => {
+    show(makeTask(1, { column: 'review', execution: { ...execution, analysis: true, submitted: true, flow: { ...flow, state: 'review', stage: null, waitReason: null } } }), [], { actions: { ...actions, onOpen: vi.fn() } });
+    expect(line()).toContain(S.flow.team.findings.ready);
+    const shown = [...document.querySelectorAll('[data-card-action]')].map(item => item.getAttribute('data-card-action'));
+    expect(shown).toEqual(['read', 'close']);
+  });
+
   it('в Review у карточки команды есть Accept и Return, хотя сессии-получателя нет', () => {
     show(makeTask(1, { column: 'review', execution: { ...execution, submitted: true, flow: { ...flow, state: 'review', waitReason: null, branchSha: 'abc' } } }));
     expect(button('accept')).not.toBeNull();

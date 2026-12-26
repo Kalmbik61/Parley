@@ -98,11 +98,14 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
 }): JSX.Element {
   const W = S.flow.team.full;
   const { work, attemptOf, stageState } = stageProgress(view.attempts);
+  /** Участников и реплики анализа показывает `Discussion`: схема повторила бы их. */
+  const analysis = run.route === 'analysis';
   const sessions = useHelpers(projectPath, work);
   const { events, failed } = useJournal(bridge, task.projectId, task.id, seq);
   const agentOf = (id: string): TaskFlowAgent | undefined => agents.find(item => item.id === id);
   const silent = [...new Set(run.stages.flatMap(({ stage, agent }) => {
-    const found = agentOf(attemptOf(stage)?.agent ?? agent);
+    // Участники анализа делят один этап: попытка не скажет, чья она.
+    const found = agentOf((analysis ? undefined : attemptOf(stage)?.agent) ?? agent);
     return found !== undefined && !found.reportsHelpers ? [found.vendor] : [];
   }))];
   const rounds = Array.from({ length: run.round }, (_, at) => at + 1);
@@ -111,7 +114,7 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
 
   // Возвраты в разработку: от тестов и ревью — из проверок, от человека — из записей о Return.
   const builder = run.stages.findIndex(({ stage }) => stage === 'develop');
-  const nameOf = (stage: FlowStage): string => agentOf(attemptOf(stage)?.agent ?? run.stages.find(item => item.stage === stage)!.agent)?.name ?? S.flow.proposal.stage[stage];
+  const nameOf = (stage: FlowStage): string => agentOf(attemptOf(stage)?.agent ?? run.stages.find(item => item.stage === stage)!.agent)?.name ?? S.flow.proposal.stage[stage as keyof typeof S.flow.proposal.stage];
   const human = events.filter(event => event.data?.['decision'] === 'return');
   const backs = [
     ...run.stages.flatMap(({ stage }, at) => {
@@ -125,7 +128,7 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
 
   return (
     <div className="flex min-w-0 flex-col gap-3" data-task-work="">
-      <section className="flex min-w-0 flex-col gap-2 rounded-2xl border border-border p-3" aria-label={W.scheme} data-pipeline="">
+      {!analysis && <section className="flex min-w-0 flex-col gap-2 rounded-2xl border border-border p-3" aria-label={W.scheme} data-pipeline="">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Heading>{W.who}</Heading>
           {change}
@@ -142,12 +145,12 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
                 <Fragment key={stage}>
                   <div data-stage={stage} data-stage-state={state} {...(state === 'now' ? { 'aria-current': 'step' as const } : {})} style={{ gridColumn: 2 * at + 1, gridRow: 1 }}
                     className={`flex h-full min-w-0 flex-col gap-0.5 rounded-2xl border p-3 text-sm ${state === 'now' || state === 'problem' ? 'border-primary bg-card' : 'border-border'}`}>
-                    <span className="font-medium">{S.flow.proposal.stage[stage]}</span>
+                    <span className="font-medium">{S.flow.proposal.stage[stage as keyof typeof S.flow.proposal.stage]}</span>
                     <span className="[overflow-wrap:anywhere]">{found?.name ?? agent}</span>
                     {found !== undefined && <span className={note}>{found.vendor} · {attempt?.model ?? found.model}</span>}
                     <span className={note}>{S.flow.team.stageState[state]}</span>
                   </div>
-                  <span style={{ gridColumn: 2 * at + 2, gridRow: 1 }} title={W.handsOver(S.flow.proposal.stage[stage])} aria-label={W.handsOver(S.flow.proposal.stage[stage])}
+                  <span style={{ gridColumn: 2 * at + 2, gridRow: 1 }} title={W.handsOver(S.flow.proposal.stage[stage as keyof typeof S.flow.proposal.stage])} aria-label={W.handsOver(S.flow.proposal.stage[stage as keyof typeof S.flow.proposal.stage])}
                     role="img" data-arrow="" className="self-center text-center text-muted-foreground">→</span>
                   {mine.length > 0 && (
                     <details style={{ gridColumn: 2 * at + 1, gridRow: 3 }} open={mine.some(item => item.helper.status === 'running')} data-stage-helpers={stage} className="min-w-0 text-xs">
@@ -181,7 +184,14 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
         {builder >= 0 && backs.every(back => back.count === 0) && <p className={note} data-no-returns>{W.noReturns}</p>}
         {silent.length > 0 && <p className={note} data-flow-no-helpers>{S.flow.team.noHelpers(silent.join(', '))}</p>}
         {sessions.some(item => item.helpers.length > 0) && <p className={note}>{W.directOnly}</p>}
-      </section>
+      </section>}
+      {/* У анализа схемы нет (участников показывает `Discussion`), а помощников больше показать негде. */}
+      {analysis && sessions.some(item => item.helpers.length > 0) && (
+        <section className="flex min-w-0 flex-col gap-1.5" aria-label={W.helpers} data-analysis-helpers="">
+          <Heading>{W.helpers}</Heading>
+          {sessions.flatMap(item => item.helpers.map(helper => <HelperCard key={`${refKey(item.ref)}:${helper.id}`} helper={helper} sessionRef={item.ref} />))}
+        </section>
+      )}
 
       {children}
 

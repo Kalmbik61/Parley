@@ -2,12 +2,12 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import {
-  FlowCommandError, TASK_HUMAN, TaskStoreError, acceptFlow, answerFlow, canResumeFlow, changeFlowCriteria, changeFlowStages, continueFlow, dismissFlowProposal, editFlowProposal, flowHold, flowRemarks, flowRoundAttempts, isTaskCommandDone,
-  loadProviders, readFlowAttempt, readFlowAttempts, flowRunChain, readFlowChecks, readFlowCriteria, readFlowKeptCopies, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readLastRun,
+  FlowCommandError, TASK_HUMAN, TaskStoreError, acceptFlow, answerFlow, canResumeFlow, changeFlowCriteria, changeFlowStages, closeFlowFindings, continueFlow, dismissFlowProposal, editFlowProposal, flowHolds, flowRemarks, flowRoundAttempts, flowRunChain, flowTalk, implementFlow, isTaskCommandDone,
+  loadProviders, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDiscussion, readFlowFindings, readFlowKeptCopies, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readLastRun,
   readTask, readTransaction, reportsHelpers, requestFlow, resumeFlow, returnFlow, startFlow, stopFlow, workDb,
 } from '@parley/core';
-import type { FlowAttempt, FlowAttemptState, Task, TaskCommand, TaskProject } from '@parley/core';
-import type { TaskFlowAgentView, TaskFlowAttemptView, TaskFlowErrorCode, TaskFlowMethodName, TaskFlowMethodParams, TaskFlowMethodResults, TaskFlowView } from '@parley/protocol';
+import type { FlowAttempt, FlowAttemptState, FlowRun, Task, TaskCommand, TaskProject } from '@parley/core';
+import type { TaskFlowAgentView, TaskFlowAttemptView, TaskFlowDiscussion, TaskFlowErrorCode, TaskFlowMethodName, TaskFlowMethodParams, TaskFlowMethodResults, TaskFlowView } from '@parley/protocol';
 import type { BoardDispatcher } from '../board/dispatcher.js';
 import { requestLocale } from '../context.js';
 import type { RequestInfo } from '../context.js';
@@ -20,7 +20,7 @@ import { guardTaskHandlers, storedProject, taskHostError } from './tasks.js';
 export type TaskFlowHandlers = {
   [M in TaskFlowMethodName]: (params: TaskFlowMethodParams<M>, request?: RequestInfo) => Promise<TaskFlowMethodResults[M]>
 };
-type Action = Extract<TaskFlowMethodName, `tasks.flow.${'request' | 'edit' | 'dismiss' | 'start' | 'answer' | 'continue' | 'criteria' | 'change' | 'resume' | 'stopProcess' | 'stop' | 'accept' | 'return'}`>;
+type Action = Extract<TaskFlowMethodName, `tasks.flow.${'request' | 'edit' | 'dismiss' | 'start' | 'closeFindings' | 'implement' | 'answer' | 'continue' | 'criteria' | 'change' | 'resume' | 'stopProcess' | 'stop' | 'accept' | 'return'}`>;
 
 const conflict = (): TaskStoreError => new TaskStoreError('task-conflict');
 const refusal = (code: TaskFlowErrorCode, text: HostText | string, data: Record<string, unknown> = {}): HostError => new HostError('conflict', text, { code, ...data });
@@ -47,6 +47,23 @@ async function agentViews(candidates: readonly FlowCandidate[], attempts: readon
     const entry = Object.hasOwn(registry, provider) ? registry[provider] : undefined;
     return { id, name, vendor: entry?.label ?? provider, model, permission: permissionMode, reportsHelpers: entry !== undefined && reportsHelpers(entry) };
   });
+}
+
+/** Последний анализ задачи: идущий — по нынешним условиям, прошлый — по тем, на которые он отвечал. */
+function discussionOf(task: Task, attempts: readonly FlowAttempt[], current: FlowRun | null): Omit<TaskFlowDiscussion, 'vendors'> & { providers: string[] } | null {
+  const talk = attempts.findLast(({ stage }) => stage === 'discuss' || stage === 'findings');
+  if (!talk) return null;
+  // Продолженный после Stop анализ ведёт прежний разговор дальше.
+  const run = current !== null && flowRunChain(workDb(), current).some(({ id }) => id === talk.runId) ? current : readFlowRun(workDb(), talk.runId!)!;
+  const said = flowRoundAttempts(workDb(), run);
+  const last = readFlowFindings(workDb(), task.id);
+  const closed = said.find(({ id }) => id === last?.attemptId);
+  const version = run.releasedAt === null ? task.criteriaVersion : closed?.criteriaVersion ?? talk.criteriaVersion;
+  const own = said.filter((one) => one.criteriaVersion === version && one.stage === 'discuss' && one.state === 'finished');
+  return {
+    runId: run.id, remarks: readFlowDiscussion(workDb(), run, version), total: flowTalk(run.stages.length).length,
+    providers: own.map(({ provider }) => provider), findings: closed?.criteriaVersion === version ? { ...last!.findings, attemptId: closed.id } : null,
+  };
 }
 
 export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEngine | undefined; dispatcher?: Pick<BoardDispatcher, 'cardChanged'> | undefined }): TaskFlowHandlers {
@@ -88,8 +105,8 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
           attempt: parse ? attemptView(parse) : null,
         },
         run: run && {
-          id: run.id, round: run.round, state: run.state, waitReason: run.waitReason, waits: run.waits, stages: run.stages, parts: run.parts, headSha: run.headSha,
-          branch: run.branch, branchSha: run.branchSha, releasedAt: run.releasedAt, held: flowHold(db(), run), canResume: canResumeFlow(db(), run),
+          id: run.id, route: run.route, round: run.round, state: run.state, waitReason: run.waitReason, waits: run.waits, stages: run.stages, parts: run.parts, headSha: run.headSha,
+          branch: run.branch, branchSha: run.branchSha, releasedAt: run.releasedAt, held: flowHolds(db(), run), canResume: canResumeFlow(db(), run),
         },
         round: round.map(attemptView),
         runAttempts: all.filter(({ runId }) => runId !== null && chain.has(runId))
@@ -108,11 +125,15 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
         }),
         questions: readFlowQuestions(db(), taskId).filter(({ runId, attemptId }) => (runId === null ? attemptId === parse?.id : runId === run?.id))
           .map(({ id, attemptId, text, options, state, answer }) => ({ id, attemptId, text, options, state, answer })),
+        talk: discussionOf(task, all, run),
         result: developed ? readFlowResult(db(), developed.id)?.text ?? null : null,
       };
     });
-    const { round, ...rest } = found;
-    return { ...rest, attempts: round, agents: await agentViews(await engine?.candidates(projectPath) ?? [], attempts) };
+    const { round, talk, ...rest } = found;
+    const registry = await loadProviders();
+    const vendors = [...new Set(talk?.providers.map((id) => (Object.hasOwn(registry, id) ? registry[id]!.label : id)))];
+    const discussion = talk && { runId: talk.runId, remarks: talk.remarks, total: talk.total, vendors, findings: talk.findings };
+    return { ...rest, discussion, attempts: round, agents: await agentViews(await engine?.candidates(projectPath) ?? [], attempts) };
   }
 
   /** Действие человека: автора и поколение ставит хост, затем движок узнаёт о записи, а доска — о карточке. */
@@ -165,8 +186,19 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
       // Задание и попытка у каждого вызова новые, поэтому повтор ключа не доходит до сверки ввода.
       if (isTaskCommandDone(db(), command)) return;
       const { criteria = [], wishes = '', created = false } = intake ?? askedOf(taskId) ?? {};
-      const { launch, baseSha } = await flow.planParse(projectPath, taskId, null, { criteria, wishes });
-      await requestFlow(db(), command, { taskId, version }, { ...launch, input: { ...launch.input, criteria, wishes, created } }, baseSha);
+      // Разбор по выводам анализа и заново начинают по ним же.
+      const chosen = intake === undefined ? askedOf(taskId)?.chosen : undefined;
+      const { launch, baseSha } = await flow.planParse(projectPath, taskId, null, { criteria, wishes, chosen });
+      await requestFlow(db(), command, { taskId, version }, { ...launch, input: { ...launch.input, criteria, wishes, created, ...(chosen ? { chosen } : {}) } }, baseSha);
+    }),
+    'tasks.flow.closeFindings': act<'tasks.flow.closeFindings'>(({ commandId, taskId, version, runId }, { by }) => closeFlowFindings(db(), by(commandId), { taskId, version, runId })),
+    'tasks.flow.implement': act<'tasks.flow.implement'>(async ({ commandId, taskId, version, runId, column, attemptId, option, note }, { flow, by, path: projectPath }) => {
+      const command = by(commandId);
+      if (isTaskCommandDone(db(), command)) return;
+      const chosen = { attemptId, option, ...(note === undefined ? {} : { note }) };
+      const wishes = askedOf(taskId)?.wishes ?? '';
+      const { launch, baseSha } = await flow.planParse(projectPath, taskId, null, { criteria: [], wishes, chosen });
+      await implementFlow(db(), command, { taskId, version, runId, column }, { ...launch, input: { ...launch.input, criteria: [], wishes, created: false, chosen } }, baseSha);
     }),
     'tasks.flow.edit': act<'tasks.flow.edit'>(({ commandId, taskId, version, content }, { by }) => editFlowProposal(db(), by(commandId), { taskId, version }, content)),
     'tasks.flow.dismiss': act<'tasks.flow.dismiss'>(({ commandId, taskId, version }, { by }) => dismissFlowProposal(db(), by(commandId), { taskId, version })),

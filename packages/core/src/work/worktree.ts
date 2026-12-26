@@ -441,7 +441,7 @@ const MERGE_TREE_MIN: [number, number] = [2, 38];
  */
 const mergeTreeSupport = new Map<string, Promise<boolean>>();
 
-function supportsMergeTree(): Promise<boolean> {
+export function supportsMergeTree(): Promise<boolean> {
   const key = process.env.PATH ?? '';
   let probe = mergeTreeSupport.get(key);
   if (probe === undefined) {

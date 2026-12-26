@@ -28,7 +28,7 @@ export function moveOption(state: TaskMoveState, to: TaskColumn, names: MoveName
     return { allowed: false, text: decision.reason === 'parsing' ? words.parsing : words.submitRequired, question: null, requires: [] };
   }
   if (state.from === to) return { allowed: true, text: words.reorder, question: null, requires: [] };
-  const { requires, closeAs } = decision;
+  const { requires, offers, closeAs } = decision;
   const who = names.room === true ? 'room' : 'session';
   const column = columnTitle(to);
   // Незакрытый анализ не принимают и не принимают обратно: о непринятом результате речь только у обычной задачи.
@@ -38,6 +38,7 @@ export function moveOption(state: TaskMoveState, to: TaskColumn, names: MoveName
   else if (closeAs === 'unaccepted') parts.push(words.closeUnaccepted);
   else if (closeAs === 'analysis') parts.push(words.closeAnalysis);
   else if (closeAs === 'manual') parts.push(words.closeManual);
+  if (offers.includes('implement')) parts.push(words.implement);
   if (requires.includes('return-note')) parts.push(words.returnNote);
   if (requires.includes('stop-run')) parts.push(words.stopRun);
   if (requires.includes('withdraw')) parts.push(words.withdraw[who]);
@@ -54,7 +55,7 @@ export function moveOption(state: TaskMoveState, to: TaskColumn, names: MoveName
   else if (requires.includes('return-note')) ask = words.ask.returnNote;
   else if (requires.includes('confirm')) {
     const closing = closeAs === 'unaccepted' ? words.ask.unaccepted : null;
-    const main = requires.includes('stop-run') ? (done ? words.ask.stopAndClose : words.ask.stopAndMove(column))
+    const main = state.analysis && state.submitted ? words.ask.leaveFindings(column) : requires.includes('stop-run') ? (done ? words.ask.stopAndClose : words.ask.stopAndMove(column))
       : requires.includes('withdraw') ? (done ? words.ask.withdrawAndClose[who] : words.ask.withdrawAndMove[who](column))
         : words.ask.leaveReview(column);
     const rest = done ? closing : unaccepted && (requires.includes('stop-run') || requires.includes('withdraw')) ? words.ask.stays : null;

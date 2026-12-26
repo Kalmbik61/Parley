@@ -681,6 +681,13 @@ const en = {
     title: 'Flow',
     team: {
       parsing: 'The team is reading the task.', parseFailed: 'The team did not read the task. Open it to try again.', defaultModel: 'default model', noSession: 'This stage has no session to open.',
+      findings: {
+        title: 'Findings', ready: 'findings to read', advised: 'advised by the team', disagreements: 'Where they disagree', unknown: 'What they could not find out',
+        oneVendor: (vendor: string): string => `All agents worked on one provider: ${vendor}. Their opinions may match for that reason.`,
+        implement: 'Implement…', confirm: 'Implement', implementText: 'The team gets the findings and proposes a change in this same task.', note: 'What to add (optional)',
+        participants: 'Who takes part', speaks: 'speaking now', writes: 'writing the findings', left: (count: number): string => (count === 0 ? 'Everyone has spoken. The findings are next.' : `Remarks left: ${count}, then the findings.`),
+        discussion: (count: number): string => `Discussion: ${count}`, position: 'own opinion', reply: 'reply to the others',
+      },
       branchMoved: 'The branch moved', acceptChecked: 'Accept the checked code', fromChecked: 'Continue from the checked code', fromBranch: 'Continue from the branch',
       full: {
         open: 'Open in full', back: 'Back to the narrow panel', scheme: 'Pipeline', you: 'You accept or return',
@@ -733,7 +740,7 @@ const en = {
       stop: 'Stop the team', stopNote: 'The agents stop. Everything done so far stays with the task.', stopConfirm: 'Stop',
       failed: 'It did not work.', stoppingNote: 'Waiting for the agents’ processes to exit. The task stays held until that is confirmed.',
       resumes: 'The work continues by itself after that.', changeCriterion: 'Change the criterion', criterionText: 'The criterion', saveCriterion: 'Save the criterion',
-      stageName: { parse: 'Reading the request', develop: 'Build', test: 'Tests', review: 'Review' }, stage: (name: string): string => `Stage: ${name}`,
+      stageName: { parse: 'Reading the request', discuss: 'Discussion', findings: 'Findings', develop: 'Build', test: 'Tests', review: 'Review' }, stage: (name: string): string => `Stage: ${name}`,
       setupFix: 'Sign the agent in or fix it first, then press Continue.', copy: 'The work copy is at', openCopy: 'Open the copy',
       copies: {
         left: (count: number): string => (count === 1 ? 'The copy is still there: 1 file is not in the result.' : `The copy is still there: ${count} files are not in the result.`),
@@ -773,7 +780,9 @@ const en = {
     proposal: {
       title: 'How the team understood it', idle: 'nothing runs yet', conflict: 'This proposal was changed in another window. Check it before you start.',
       route: 'What to do', change: 'Change the project', analysis: 'Only find out',
-      routeNote: 'The work is done in a separate copy. Nothing is published: you open the PR yourself. “Only find out” is not available yet.',
+      routeNote: 'The work is done in a separate copy. Nothing is published: you open the PR yourself.',
+      analysisNote: 'Agents discuss the question and hand in findings. The project does not change.', cover: 'The answer must cover',
+      talker: (number: number): string => `Agent ${number}`, addTalker: 'Add an agent', outcome: 'Findings', youRead: 'You read them and close the task, or ask to implement an option',
       criteria: 'It is done when', from: { human: 'from you', team: 'from the team' }, remove: (text: string): string => `Remove: ${text}`,
       addPlaceholder: 'Add a criterion', add: 'Add', who: 'Who does what', stage: { develop: 'Build', test: 'Tests', review: 'Review' },
       include: (stage: string): string => `Include ${stage}`, agentOf: (stage: string): string => `Agent for ${stage}`, pickAgent: 'Pick an agent',
@@ -964,7 +973,7 @@ const en = {
       withdraw: { session: 'Take the task back from the session; the session keeps working', room: 'Take the task back from the room; the room keeps working' },
       startProposal: 'Start the proposed work',
       startRule: (agent?: string): string => agent === undefined ? 'Start the agent of the column rule' : `Start ${agent} by the column rule`,
-      closeUnaccepted: 'Close without accepting the result', closeAnalysis: 'Close as read', closeManual: 'Mark as done',
+      closeUnaccepted: 'Close without accepting the result', closeAnalysis: 'Close as read', implement: 'Choose an option and give it to the team', closeManual: 'Mark as done',
       leaveReview: 'The result stays unaccepted', reopen: 'Agents will not start',
       ask: {
         accept: 'Accept the result and close the task?',
@@ -980,6 +989,7 @@ const en = {
           room: (column: string): string => `Take the task back from the room and move it to ${column}? The room keeps working.`,
         },
         leaveReview: (column: string): string => `Move the task to ${column}? The result stays unaccepted.`,
+        leaveFindings: (column: string): string => `Move the task to ${column}? The findings stay with the task.`,
         unaccepted: 'The result will not be accepted.',
         stays: 'The result stays unaccepted.',
       },
@@ -1897,6 +1907,13 @@ const ru = {
     title: 'Flow',
     team: {
       parsing: 'Команда разбирает задачу.', parseFailed: 'Команда не разобрала задачу. Откройте её, чтобы повторить.', defaultModel: 'модель по умолчанию', noSession: 'У этого этапа нет сессии.',
+      findings: {
+        title: 'Выводы', ready: 'выводы ждут вас', advised: 'команда советует', disagreements: 'В чём не сошлись', unknown: 'Чего выяснить не удалось',
+        oneVendor: (vendor: string): string => `Все агенты работали у одного провайдера: ${vendor}. Мнения могли совпасть из-за этого.`,
+        implement: 'Сделать…', confirm: 'Сделать', implementText: 'Команда получит выводы и предложит изменение в этой же задаче.', note: 'Что добавить (можно не заполнять)',
+        participants: 'Кто участвует', speaks: 'говорит сейчас', writes: 'пишет выводы', left: (count: number): string => (count === 0 ? 'Все высказались. Дальше выводы.' : `Осталось реплик: ${count}, потом выводы.`),
+        discussion: (count: number): string => `Обсуждение: ${count}`, position: 'своё мнение', reply: 'ответ остальным',
+      },
       branchMoved: 'Ветка сдвинулась', acceptChecked: 'Принять проверенный код', fromChecked: 'Продолжить от проверенного кода', fromBranch: 'Продолжить от ветки',
       full: {
         open: 'Раскрыть полностью', back: 'Вернуть узкую панель', scheme: 'Схема этапов', you: 'Вы принимаете или возвращаете',
@@ -1949,7 +1966,7 @@ const ru = {
       stop: 'Остановить команду', stopNote: 'Агенты остановятся. Всё сделанное останется в задаче.', stopConfirm: 'Остановить',
       failed: 'Не получилось.', stoppingNote: 'Ждём, пока процессы агентов завершатся. Задача занята, пока это не подтверждено.',
       resumes: 'После этого работа продолжится сама.', changeCriterion: 'Изменить условие', criterionText: 'Условие', saveCriterion: 'Сохранить условие',
-      stageName: { parse: 'Разбор запроса', develop: 'Разработка', test: 'Тесты', review: 'Ревью' }, stage: (name: string): string => `Этап: ${name}`,
+      stageName: { parse: 'Разбор запроса', discuss: 'Обсуждение', findings: 'Выводы', develop: 'Разработка', test: 'Тесты', review: 'Ревью' }, stage: (name: string): string => `Этап: ${name}`,
       setupFix: 'Сначала войдите в агента или почините его, затем нажмите «Продолжить».', copy: 'Рабочая копия лежит здесь:', openCopy: 'Открыть копию',
       copies: {
         left: (count: number): string => `Копия осталась. Файлов, не вошедших в результат: ${count}.`,
@@ -1991,7 +2008,9 @@ const ru = {
     proposal: {
       title: 'Как команда поняла задачу', idle: 'пока ничего не запущено', conflict: 'Это предложение изменили в другом окне. Проверьте его перед запуском.',
       route: 'Что сделать', change: 'Изменить проект', analysis: 'Только разобраться',
-      routeNote: 'Работа идёт в отдельной копии. Ничего не публикуется: PR вы открываете сами. «Только разобраться» пока недоступно.',
+      routeNote: 'Работа идёт в отдельной копии. Ничего не публикуется: PR вы открываете сами.',
+      analysisNote: 'Агенты обсуждают вопрос и сдают выводы. Проект не меняется.', cover: 'Ответ должен раскрыть',
+      talker: (number: number): string => `Агент ${number}`, addTalker: 'Добавить агента', outcome: 'Выводы', youRead: 'Вы читаете их и закрываете задачу или просите сделать один из вариантов',
       criteria: 'Готово, когда', from: { human: 'от вас', team: 'от команды' }, remove: (text: string): string => `Убрать: ${text}`,
       addPlaceholder: 'Добавить условие', add: 'Добавить', who: 'Кто что делает', stage: { develop: 'Разработка', test: 'Тесты', review: 'Ревью' },
       include: (stage: string): string => `Включить этап «${stage}»`, agentOf: (stage: string): string => `Агент этапа «${stage}»`, pickAgent: 'Выберите агента',
@@ -2182,7 +2201,7 @@ const ru = {
       withdraw: { session: 'Забрать задачу у сессии; сессия продолжит работать', room: 'Забрать задачу у комнаты; комната продолжит работать' },
       startProposal: 'Запустить предложенную работу',
       startRule: (agent?: string): string => agent === undefined ? 'Запустить агента правила колонки' : `По правилу колонки запустится ${agent}`,
-      closeUnaccepted: 'Закрыть без приёмки результата', closeAnalysis: 'Закрыть как прочитанный', closeManual: 'Отметить выполненной',
+      closeUnaccepted: 'Закрыть без приёмки результата', closeAnalysis: 'Закрыть как прочитанный', implement: 'Выбрать вариант и отдать его команде', closeManual: 'Отметить выполненной',
       leaveReview: 'Результат останется непринятым', reopen: 'Агенты не запустятся',
       ask: {
         accept: 'Принять результат и закрыть задачу?',
@@ -2198,6 +2217,7 @@ const ru = {
           room: (column: string): string => `Забрать задачу у комнаты и перенести в «${column}»? Комната продолжит работать.`,
         },
         leaveReview: (column: string): string => `Перенести задачу в «${column}»? Результат останется непринятым.`,
+        leaveFindings: (column: string): string => `Перенести задачу в «${column}»? Выводы останутся в задаче.`,
         unaccepted: 'Результат не будет принят.',
         stays: 'Результат останется непринятым.',
       },

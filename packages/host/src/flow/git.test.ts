@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createWorktree, plannedWorktree, type WorktreeInfo } from '@parley/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { claimCopy, copyLeftovers, discardFlowCopy, inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, removeFlowCopy, removeUnclaimedCopy, saveArtifacts, takeSnapshot, trackedChanges, type SnapshotInput } from './git.js';
+import { claimCopy, copyLeftovers, discardFlowCopy, inspectCopy, issueBranch, mergePart, moveFlowHead, readCommit, readFlowHead, removeFlowCopy, removeUnclaimedCopy, saveArtifacts, takeSnapshot, trackedChanges, type SnapshotInput } from './git.js';
 
 // Каждый тест запускает десятки процессов git.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -491,6 +491,38 @@ describe('внутренняя голова и выданная ветка', () 
     git(project, 'branch', 'flow-b-007-2/sub', 'main');
     expect(await issueBranch(project, 'b-007', sha)).toBe('flow-b-007-3');
     expect(git(project, 'rev-parse', 'flow')).toBe(copy.base);
+  });
+});
+
+describe('слияние части', () => {
+  const at = { author: { name: 'Parley', email: 'agent@parley.local' }, date: '2026-12-25T10:00:00.000Z', message: 'Merge part' };
+
+  it('разные файлы сходятся одним коммитом, повтор даёт его же; своя голова и уже слитое — без коммита', async () => {
+    const other = await newCopy('s-02');
+    write(copy.path, 'one.txt', '1\n');
+    write(other.path, 'two.txt', '2\n');
+    const head = await taken();
+    const sha = await taken({ copy: other, attemptId: 'dev-2' });
+    const before = [git(project, 'status', '--porcelain'), git(project, 'rev-parse', 'HEAD')];
+    const merged = await mergePart(project, { head, sha, ...at });
+    expect(await mergePart(project, { head, sha, ...at })).toEqual(merged);
+    if (!('sha' in merged)) throw new Error('conflict');
+    expect(files(merged.sha)).toEqual(expect.arrayContaining(['one.txt', 'two.txt']));
+    expect(git(project, 'log', '-1', '--format=%P|%an|%s', merged.sha)).toBe(`${head} ${sha}|Parley|Merge part`);
+    expect([git(project, 'status', '--porcelain'), git(project, 'rev-parse', 'HEAD')]).toEqual(before);
+    expect(await mergePart(project, { head: merged.sha, sha, ...at })).toEqual(merged);
+    expect(await mergePart(project, { head: before[1]!, sha, ...at })).toEqual({ sha });
+  });
+
+  it('одно место в файле и правка стёртого — названы все файлы, коммита нет', async () => {
+    const other = await newCopy('s-02');
+    write(copy.path, 'a.txt', 'one\n');
+    rmSync(path.join(copy.path, 'old name.txt'));
+    write(other.path, 'a.txt', 'two\n');
+    write(other.path, 'old name.txt', 'changed\n');
+    write(other.path, 'fine.txt', 'fine\n');
+    const [head, sha] = [await taken(), await taken({ copy: other, attemptId: 'dev-2' })];
+    expect(await mergePart(project, { head, sha, ...at })).toEqual({ conflicts: ['a.txt', 'old name.txt'] });
   });
 });
 

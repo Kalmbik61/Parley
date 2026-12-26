@@ -7,7 +7,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { sql } from './sql-statements.js';
 import { readRun, type TaskRun } from './task-store.js';
 
-export const FLOW_STAGES = ['develop', 'test', 'review'] as const;
+/** `discuss` и `findings` — маршрут «Анализ»: реплики участников и выводы, которые сдаёт первый из них. */
+export const FLOW_STAGES = ['discuss', 'findings', 'develop', 'test', 'review'] as const;
 export type FlowStage = (typeof FLOW_STAGES)[number];
 /** `parse` — разбор запроса до Start: этап попытки, но не этап команды. */
 export const FLOW_ATTEMPT_STAGES = ['parse', ...FLOW_STAGES] as const;
@@ -35,9 +36,9 @@ export const FLOW_ROUTES = ['change', 'analysis', 'analysis-change'] as const;
 export type FlowRoute = (typeof FLOW_ROUTES)[number];
 /**
  * `hint` — ответ человека на остановку по критерию, `allow-rework` — на предел возвратов в круге; `undo` отменяет решение
- * `undoesId`.
+ * `undoesId`. `read` закрывает прочитанный анализ, `implement` отдаёт его выводы команде на изменение.
  */
-export const FLOW_DECISION_KINDS = ['start', 'accept', 'return', 'stop', 'continue', 'ask-again', 'start-over', 'hint', 'allow-rework', 'undo'] as const;
+export const FLOW_DECISION_KINDS = ['start', 'accept', 'return', 'stop', 'continue', 'ask-again', 'start-over', 'hint', 'allow-rework', 'undo', 'read', 'implement'] as const;
 export type FlowDecisionKind = (typeof FLOW_DECISION_KINDS)[number];
 /** Что в копии помешало снимку (§5.3). */
 export const FLOW_CONTESTED_KINDS = ['branch', 'history', 'changed', 'index', 'index-only', 'submodule', 'repository'] as const;
@@ -80,6 +81,19 @@ export interface FlowReviewOutput {
   notes: string[];
 }
 
+/** Выводы анализа. */
+export interface FlowFindings {
+  answer: string;
+  /** Первым стоит тот, который команда советует; пусто — выбирать не из чего. */
+  options: { title: string; text: string }[];
+  /** В чём участники так и не сошлись. */
+  disagreements: string[];
+  /** Чего выяснить не удалось. */
+  unknown: string[];
+}
+/** Что из выводов человек решил сделать; `option: null` — вариантов не было. */
+export interface FlowChoice { attemptId: string; option: number | null; note?: string | undefined }
+
 export interface FlowContested {
   kind: (typeof FLOW_CONTESTED_KINDS)[number];
   path: string | null;
@@ -114,6 +128,8 @@ export interface FlowAttemptInput {
   wishes?: string;
   /** Карточку создали этим запросом: Start даст ей название из предложения. */
   created?: boolean;
+  /** «Implement»: разбор готовит изменение по выводам анализа. */
+  chosen?: FlowChoice;
 }
 
 export type FlowEvidence = { text: string } | { artifact: string };
@@ -197,8 +213,8 @@ export interface FlowResult {
   text: string | null;
   /** `file` — имя в папке артефактов. */
   artifacts: { path: string; sha256: string; file: string }[];
-  /** Ответ разбора или ревью; у прочих этапов null. */
-  output: FlowProposalContent | FlowReviewOutput | null;
+  /** Ответ разбора, ревью или выводы анализа; у прочих этапов null. */
+  output: FlowProposalContent | FlowReviewOutput | FlowFindings | null;
   codeSha: string | null;
   source: string;
   submittedAt: string;
@@ -303,10 +319,14 @@ const proposalContent = object<FlowProposalContent>({
   stages: list(stagePlan),
 });
 const reviewOutput = object<FlowReviewOutput>({ verdict: oneOf(['approved', 'changes']), notes: list(text) });
+const findingsOutput = object<FlowFindings>({
+  answer: text, options: list(object<FlowFindings['options'][number]>({ title: text, text })), disagreements: list(text), unknown: list(text),
+});
 const artifacts = list(object<FlowResult['artifacts'][number]>({ path: text, sha256: text, file: text }));
 const attemptInput = object<FlowAttemptInput>({
   proposalVersion: optional(integer), resultId: optional(text), remarks: optional(list(string)), hint: optional(string),
   criteria: optional(list(string)), wishes: optional(string), created: optional(boolean),
+  chosen: optional(object<FlowChoice>({ attemptId: text, option: nullOr(integer), note: optional(string) })),
 });
 const textEvidence = object<{ text: string }>({ text });
 const artifactEvidence = object<{ artifact: string }>({ artifact: text });
@@ -444,6 +464,16 @@ export function flowRoundAttempts(db: DatabaseSync, run: FlowRun): FlowAttempt[]
   return readFlowAttempts(db, run.taskId).filter(({ runId, round }) => runId !== null && chain.has(runId) && round === run.round);
 }
 
+/** Части, чья работа не слилась с соседними: какая попытка была последней и в каких файлах. Есть ли у части с тех пор готовая работа, здесь не видно. */
+export function readFlowPartConflicts(db: DatabaseSync, run: FlowRun): Map<string, { attemptId: string; files: string[] }> {
+  const known = new Set(flowRoundAttempts(db, run).map(({ id }) => id));
+  return new Map((sql(db, "SELECT attempt_id, data_json FROM task_events WHERE project_id = ? AND task_id = ? AND json_extract(data_json, '$.flow') = 'merge-conflict' ORDER BY seq").all(run.projectId, run.taskId) as Row[])
+    .filter((row) => known.has(String(row['attempt_id']))).map((row) => {
+      const { part, files } = JSON.parse(String(row['data_json'])) as { part: string; files: string[] };
+      return [part, { attemptId: String(row['attempt_id']), files }];
+    }));
+}
+
 export function readFlowResult(db: DatabaseSync, attemptId: string): FlowResult | null {
   const found = sql(db, `SELECT r.*, a.stage FROM task_results r JOIN task_attempts a ON a.id = r.attempt_id
     WHERE r.attempt_id = ?`).get(attemptId) as Row | undefined;
@@ -452,6 +482,7 @@ export function readFlowResult(db: DatabaseSync, attemptId: string): FlowResult 
   const stage = c.oneOf('stage', FLOW_ATTEMPT_STAGES);
   const output = stage === 'parse' ? c.jsonOrNull<FlowProposalContent>('output_json', proposalContent)
     : stage === 'review' ? c.jsonOrNull<FlowReviewOutput>('output_json', reviewOutput)
+    : stage === 'findings' ? c.jsonOrNull<FlowFindings>('output_json', findingsOutput)
       : found['output_json'] === null ? null : c.fail('output_json')(`stage ${stage} has no output`);
   return {
     attemptId: c.text('attempt_id'), projectId: c.text('project_id'), taskId: c.text('task_id'), text: c.textOrNull('text'),
@@ -539,6 +570,28 @@ export function readFlowQuestions(db: DatabaseSync, taskId: string): FlowQuestio
 /** Ответы человека по задаче или одной попытке: их получает каждое следующее поручение, поэтому обрыв ответ не теряет. */
 export const flowAnswers = (db: DatabaseSync, taskId: string, attemptId?: string): { question: string; answer: string }[] =>
   readFlowQuestions(db, taskId).flatMap((one) => (one.answer === null || (attemptId !== undefined && one.attemptId !== attemptId) ? [] : [{ question: one.text, answer: one.answer }]));
+
+/** Реплики анализа по порядку: мнения и ответы на них. */
+export interface FlowRemark { attemptId: string; part: string; agent: string; text: string; at: string }
+export function readFlowDiscussion(db: DatabaseSync, run: FlowRun, criteriaVersion?: number): FlowRemark[] {
+  return flowRoundAttempts(db, run).flatMap((attempt) => {
+    if (attempt.stage !== 'discuss' || attempt.state !== 'finished') return [];
+    if (criteriaVersion !== undefined && attempt.criteriaVersion !== criteriaVersion) return [];
+    const result = readFlowResult(db, attempt.id)!;
+    return [{ attemptId: attempt.id, part: attempt.part, agent: attempt.agent, text: result.text ?? '', at: result.submittedAt }];
+  });
+}
+/** Последние выводы анализа по задаче; анализ уже могли сменить изменением. */
+export function readFlowFindings(db: DatabaseSync, taskId: string): { runId: string; attemptId: string; findings: FlowFindings } | null {
+  const attempt = readFlowAttempts(db, taskId).findLast(({ stage, state }) => stage === 'findings' && state === 'finished');
+  return attempt === undefined ? null : { runId: attempt.runId!, attemptId: attempt.id, findings: readFlowResult(db, attempt.id)!.output as FlowFindings };
+}
+/** По каким выводам готовят или уже делают изменение: их назвал последний разбор. */
+export function readFlowChoice(db: DatabaseSync, taskId: string): { findings: FlowFindings; choice: FlowChoice } | null {
+  const choice = readFlowAttempts(db, taskId).findLast(({ stage }) => stage === 'parse')?.input?.chosen;
+  const findings = choice && readFlowResult(db, choice.attemptId)?.output;
+  return choice && findings ? { findings: findings as FlowFindings, choice } : null;
+}
 
 export function readFlowDecisions(db: DatabaseSync, taskId: string): FlowDecision[] {
   return (sql(db, 'SELECT * FROM task_decisions WHERE task_id = ? ORDER BY at, rowid').all(taskId) as Row[]).map((found) => {

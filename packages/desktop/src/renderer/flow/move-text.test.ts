@@ -35,7 +35,7 @@ const EXPECTED: Record<string, string[]> = {
   run: ['to', '-', stop, stop, '-', stop, stop, 'to', stop, stop, 'to', '-'],
   submitted: ['to', '-', stop, stop, '-', stop, stop, '!', '?', stop, '!', '-'],
   closed: ['to', '-', M.closeManual, 'to', '-', M.closeManual, stop, '!', M.closeManual, 'to', '!', '-'],
-  analysis: ['to', '-', M.closeAnalysis, 'to', '-', M.closeAnalysis, stop, 'to', M.closeAnalysis, 'to', 'to', '-'],
+  analysis: ['to', '-', M.closeAnalysis, 'to', '-', M.closeAnalysis, stop, M.implement, M.closeAnalysis, 'to', M.implement, '-'],
 };
 
 describe('moveOption', () => {
@@ -68,6 +68,8 @@ describe('moveOption', () => {
     expect(moveOption({ ...free, rule: true, from: 'backlog' }, 'in-progress', { agent: 'Developer' }).text).toBe(M.startRule('Developer'));
     expect(moveOption({ ...free, from: 'done' }, 'backlog').text).toBe(M.reopen);
     expect(moveOption({ ...KINDS['analysis']!, from: 'review' }, 'backlog').text).not.toContain(M.leaveReview);
+    const team = moveOption({ ...KINDS['analysis']!, from: 'review', owner: { exclusive: true } }, 'backlog');
+    expect(team.question).toEqual({ text: M.ask.leaveFindings(S.board.columns.backlog), note: false });
     for (const from of FLOW_COLUMNS) for (const to of FLOW_COLUMNS) for (const facts of Object.values(KINDS)) {
       const question = ask(from, to, facts);
       if (question !== undefined) expect(question).not.toMatch(/[;]|\?\?/);

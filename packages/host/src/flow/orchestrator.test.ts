@@ -76,6 +76,13 @@ describe('что принять', () => {
     ]);
   });
 
+  it('анализу тесты и ревью не нужны, а агенты проверяются те же; решённое человеком изменение анализом не станет', async () => {
+    const analysis = { route: 'analysis' as const, criteria: [], stages: [stage('discuss'), stage('discuss', { agent: 'tester' })] };
+    expect(await problems(analysis)).toEqual([]);
+    expect(await problems({ ...analysis, stages: [stage('discuss'), stage('discuss', { agent: 'ghost' })] })).toEqual([expect.stringContaining('output.stages[1].agent "ghost"')]);
+    expect(await orchestrator.problems('/project', proposal(analysis), [], true)).toEqual([expect.stringContaining('output.route must be "change"')]);
+  });
+
   it('агент и запасной не из списка, без провайдера, не готовый или с негодной моделью отклонены', async () => {
     library.push(agent('Named', 'one'));
     busy = { large: { reason: 'setup', text: 'The model name is wrong.' } };

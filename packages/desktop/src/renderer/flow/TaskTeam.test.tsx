@@ -12,7 +12,7 @@ afterEach(cleanup);
 
 const task = makeTask(1);
 const view = (patch: Partial<TaskFlowView>): TaskFlowView => ({
-  projectId: task.projectId, seq: 1, criteriaVersion: 1, proposal: null, run: null, attempts: [], criteria: [], checks: [], questions: [], result: null, returns: [], runAttempts: [], copies: [],
+  projectId: task.projectId, seq: 1, criteriaVersion: 1, proposal: null, run: null, discussion: null, attempts: [], criteria: [], checks: [], questions: [], result: null, returns: [], runAttempts: [], copies: [],
   agents: [{ id: 'builtin:developer', name: 'Developer', vendor: 'Claude', model: null, permission: 'auto', reportsHelpers: true }], ...patch,
 });
 const proposal: TaskFlowView['proposal'] = {
@@ -20,15 +20,106 @@ const proposal: TaskFlowView['proposal'] = {
   content: { title: 'T', route: 'change', criteria: [{ text: 'kept', author: 'human' }], stages: [{ stage: 'develop', agent: 'builtin:developer', spares: [], why: '', namedByHuman: false }] },
 };
 const run: TaskFlowView['run'] = {
-  id: 'run-1', round: 1, state: 'review', waitReason: null, waits: [], stages: [{ stage: 'develop', agent: 'builtin:developer', spares: [] }] as never,
-  headSha: 'a'.repeat(40), branch: 'parley/b-001', branchSha: 'a'.repeat(40), releasedAt: null, parts: [], held: null, canResume: false,
+  id: 'run-1', route: 'change', round: 1, state: 'review', waitReason: null, waits: [], stages: [{ stage: 'develop', agent: 'builtin:developer', spares: [] }] as never,
+  headSha: 'a'.repeat(40), branch: 'parley/b-001', branchSha: 'a'.repeat(40), releasedAt: null, parts: [], held: [], canResume: false,
 };
 
-function show(first: TaskFlowView, answer: (method: string, params: Record<string, unknown>) => Promise<unknown> = async () => first) {
+function show(first: TaskFlowView, answer: (method: string, params: Record<string, unknown>) => Promise<unknown> = async () => first, card = task) {
   const call = vi.fn((method: string, params: Record<string, unknown>) => (method === 'tasks.flow.get' ? Promise.resolve(first) : answer(method, params)));
-  render(<TaskTeam bridge={{ call } as never} projectPath="/p" task={task} seq={1} />);
+  render(<TaskTeam bridge={{ call } as never} projectPath="/p" task={card} seq={1} />);
   return call;
 }
+
+describe('анализ (7.9б)', () => {
+  const D = S.flow.team.findings;
+  const talkers = [1, 2].map(() => ({ stage: 'discuss' as const, agent: 'builtin:developer', spares: [], why: '', namedByHuman: false }));
+  const analysis: NonNullable<TaskFlowView['run']> = { ...run!, route: 'analysis', state: 'working', stages: talkers, branch: null, branchSha: null };
+  const said = (part: string, text: string) => ({ attemptId: part, part, agent: 'builtin:developer', text, at: '2026-01-01T00:00:00.000Z' });
+  const findings = { attemptId: 'attempt-5', answer: 'Take one', options: [{ title: 'One', text: 'x' }, { title: 'Two', text: 'y' }], disagreements: ['Price'], unknown: ['Load'] };
+  const discussion: NonNullable<TaskFlowView['discussion']> = { runId: 'run-1', remarks: [said('position:1', 'First words')], total: 3, vendors: ['Claude'], findings: null };
+  const done = { ...discussion, remarks: [said('position:1', 'First words'), said('position:2', 'Second words'), said('reply:2', 'I agree')], findings };
+  const inReview = makeTask(1, { column: 'review' });
+
+  it('пока идёт обсуждение, видно, кто говорит, что сказано и сколько реплик осталось', async () => {
+    show(view({ run: analysis, discussion, attempts: [{ id: 'attempt-2', stage: 'discuss', part: 'position:2', state: 'running', agent: 'builtin:developer', model: null, copyPath: null, workId: null, sessionId: null }] }));
+    expect(await screen.findByText(D.speaks)).toBeTruthy();
+    expect([...document.querySelectorAll('[aria-current="step"]')]).toHaveLength(1);
+    expect(screen.getByText(D.left(2))).toBeTruthy();
+    expect(screen.getByText('First words')).toBeTruthy();
+    expect(screen.getByText(`Developer (1) · ${D.position}`)).toBeTruthy();
+    expect(document.querySelector('[data-stage]')).toBeNull();
+    expect(screen.queryByRole('button', { name: D.implement })).toBeNull();
+  });
+
+  it('выводы: принимать нечего, один вендор назван; «Implement» отдаёт выбранный вариант', async () => {
+    const shown = view({ run: { ...analysis, state: 'review' }, discussion: done });
+    const call = show(shown, undefined, inReview);
+    expect(await screen.findByText('Take one')).toBeTruthy();
+    for (const text of ['Price', 'Load', D.oneVendor('Claude')]) expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: S.flow.team.accept })).toBeNull();
+    expect(screen.queryByRole('button', { name: S.flow.team.return })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: D.implement }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Two/ }));
+    fireEvent.change(screen.getByRole('textbox', { name: D.note }), { target: { value: 'Today' } });
+    fireEvent.click(document.querySelector('[data-move="confirm"]')!);
+    await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.implement', expect.objectContaining({ version: inReview.version, runId: 'run-1', column: 'review', attemptId: 'attempt-5', option: 1, note: 'Today' })));
+    fireEvent.click(screen.getByRole('button', { name: S.flow.needs.close }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.closeFindings', expect.objectContaining({ version: inReview.version, runId: 'run-1' })));
+  });
+
+  it('из закрытого анализа «Implement» доступен, а у идущего изменения выводы только читают', async () => {
+    show(view({ run: { ...analysis, state: 'review', releasedAt: '2026-01-02T00:00:00.000Z' }, discussion: done }), undefined, makeTask(1, { column: 'done' }));
+    expect(await screen.findByRole('button', { name: D.implement })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: S.flow.needs.close })).toBeNull();
+    cleanup();
+    show(view({ run: { ...run!, id: 'run-2', state: 'working' }, discussion: done }), undefined, makeTask(1, { column: 'in-progress' }));
+    expect(await screen.findByText('Take one')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: D.implement })).toBeNull();
+  });
+
+  it('состав идущего анализа не меняют, а остановленный продолжают', async () => {
+    show(view({ run: analysis, discussion }));
+    expect(await screen.findByText('First words')).toBeTruthy();
+    expect(document.querySelector('[data-flow-action="change"]')).toBeNull();
+    cleanup();
+    const call = show(view({ run: { ...analysis, state: 'stopping', releasedAt: '2026-01-02T00:00:00.000Z', canResume: true }, discussion }));
+    fireEvent.click(await screen.findByRole('button', { name: S.flow.team.change.resume }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.resume', expect.objectContaining({ runId: 'run-1' })));
+  });
+
+  it('полный вид: участники названы один раз, круги и журнал остаются и у прочитанного', async () => {
+    for (const patch of [{}, { state: 'review' as const, releasedAt: '2026-01-02T00:00:00.000Z' }]) {
+      const shown = view({ run: { ...analysis, ...patch }, discussion: done });
+      const call = vi.fn((method: string) => Promise.resolve(method === 'tasks.history' ? { events: [], nextAfter: null } : shown));
+      render(<TaskTeam bridge={{ call } as never} projectPath="/p" task={inReview} seq={1} wide />);
+      expect(await screen.findByText(S.flow.team.full.rounds)).toBeTruthy();
+      expect(document.querySelectorAll('[data-stage]')).toHaveLength(0);
+      expect(screen.queryByText(S.flow.team.full.scheme)).toBeNull();
+      expect(screen.getByText('First words')).toBeTruthy();
+      cleanup();
+    }
+  });
+
+  it('«Изменить проект» без критериев ждёт в окне: хосту уходит только правка с критерием', async () => {
+    const only: TaskFlowView['proposal'] = { ...proposal, content: { title: 'T', route: 'analysis', criteria: [], stages: talkers } };
+    const call = show(view({ proposal: only }));
+    fireEvent.click(await screen.findByRole('button', { name: S.flow.proposal.change }));
+    expect(await screen.findByText(S.flow.proposal.needsCriteria)).toBeTruthy();
+    fireEvent.change(screen.getByRole('textbox', { name: S.flow.proposal.addPlaceholder }), { target: { value: 'Works' } });
+    fireEvent.click(screen.getByRole('button', { name: S.flow.proposal.add }));
+    await waitFor(() => expect(call.mock.calls.filter(([method]) => method === 'tasks.flow.edit')).toHaveLength(1));
+    expect(call.mock.lastCall![1]).toMatchObject({ content: { route: 'change', criteria: [{ text: 'Works', author: 'human' }], stages: [{ stage: 'develop' }, { stage: 'test' }, { stage: 'review' }] } });
+  });
+
+  it('вопрос нового разбора виден и поверх закрытого анализа', async () => {
+    show(view({
+      run: { ...analysis, state: 'review', releasedAt: '2026-01-02T00:00:00.000Z' }, discussion: done,
+      proposal: { ...proposal, state: 'parsing', content: null, reason: 'question', action: 'answer', attempt: { id: 'attempt-9' } as never },
+      questions: [{ id: 'q-1', attemptId: 'attempt-9', text: 'Which file?', options: [], state: 'open', answer: null }],
+    }));
+    expect(await screen.findByText('Which file?')).toBeTruthy();
+  });
+});
 
 describe('TaskTeam', () => {
   it('без предложения и запуска раздела нет', async () => {

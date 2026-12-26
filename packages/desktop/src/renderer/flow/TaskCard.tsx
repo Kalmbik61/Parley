@@ -133,7 +133,8 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
 
   // У команды нет сессии-получателя: замечание становится критерием запуска.
   const teamRun = task.execution.flow?.runId;
-  const returnKey = state !== 'review' || actions.onReturn === undefined ? null
+  const analysis = task.execution.analysis && task.execution.flow !== undefined;
+  const returnKey = state !== 'review' || analysis || actions.onReturn === undefined ? null
     : teamRun !== undefined ? JSON.stringify([task.id, teamRun, card.item.review])
       : !gone && !ownCard && !capturing ? JSON.stringify([task.id, card.item.review, task.taken, target.focus]) : null;
   const [returning, setReturning] = useState(() => returnDrafts.get(task.id) ?? null);
@@ -277,7 +278,13 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
             : `${review.author.label}: ${review.author.summary?.trim() || S.board.reviewResult.artifacts}`}
         </p>
       )}
-      {state === 'review' && !capturing && draft === null && (actions.onAccept !== undefined || returnKey !== null || byHand) && (
+      {state === 'review' && analysis && (
+        <div className="flex flex-wrap gap-1.5">
+          {actions.onOpen !== undefined && <Button type="button" size="sm" data-card-action="read" onClick={() => actions.onOpen?.(task)}>{S.flow.needs.read}</Button>}
+          {actions.onAccept !== undefined && <Button type="button" size="sm" variant="outline" data-card-action="close" onClick={() => actions.onAccept?.(task)}>{S.flow.needs.close}</Button>}
+        </div>
+      )}
+      {state === 'review' && !analysis && !capturing && draft === null && (actions.onAccept !== undefined || returnKey !== null || byHand) && (
         <div className="flex flex-wrap gap-1.5">
           {actions.onAccept !== undefined && (
             <Button type="button" size="sm" data-card-action="accept" onClick={() => actions.onAccept?.(task)}>{S.board.accept}</Button>

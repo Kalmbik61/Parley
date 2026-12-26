@@ -7,7 +7,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import {
-  answerFlow, askFlow, changeFlowCriteria, changeFlowStages, closeWorkDb, continueFlow, createTask, grantTrust, isAlive, openTaskProject, processStartedAt, readFlowAttempts, readFlowCriteria, readFlowKeptCopies, readFlowProcess,
+  answerFlow, askFlow, changeFlowCriteria, changeFlowStages, closeWorkDb, continueFlow, createTask, implementFlow, grantTrust, isAlive, openTaskProject, processStartedAt, readFlowAttempts, readFlowCriteria, readFlowFindings, readFlowKeptCopies, readFlowProcess,
   readFlowProposal, readFlowQuestions, readFlowRun, readFlowSteps, readMap, readTask, recordFlowAttempt, requestFlow, resumeFlow, returnFlow, saveConfig, splitFlow, startFlow, stopFlow, submitFlow, workDb,
   type FlowAttempt, type FlowRun, type FlowStage, type FlowStagePlan, type ParleyAgent, type SessionActivity, type TaskCommand,
 } from '@parley/core';
@@ -38,9 +38,9 @@ const mortal = vi.hoisted(() => (names: string[], module: Record<string, unknown
   }])),
 }));
 vi.mock('@parley/core', async (original) => mortal([
-  'createPendingSession', 'recordFlowAttempt', 'beginFlowProcess', 'recordFlowProcess', 'settleFlowStep', 'beginFlowStage', 'beginFlowCapture', 'finishFlowStage', 'publishFlow', 'finishFlowStop',
+  'createPendingSession', 'recordFlowAttempt', 'beginFlowProcess', 'recordFlowProcess', 'settleFlowStep', 'beginFlowStage', 'beginFlowCapture', 'finishFlowStage', 'publishFlow', 'finishFlowStop', 'redoFlowPart',
 ], await original()));
-vi.mock('./git.js', async (original) => mortal(['claimCopy', 'takeSnapshot', 'moveFlowHead', 'issueBranch', 'removeFlowCopy', 'discardFlowCopy'], await original()));
+vi.mock('./git.js', async (original) => mortal(['claimCopy', 'takeSnapshot', 'mergePart', 'moveFlowHead', 'issueBranch', 'removeFlowCopy', 'discardFlowCopy'], await original()));
 
 /** Система, где не узнать, кто работает в папке. */
 const blind = vi.hoisted(() => ({ on: false }));
@@ -65,6 +65,7 @@ let logged: unknown[] = [];
 let problems: Record<string, FlowAgentProblem> = {};
 /** Что случилось, пока движок проверял готовность этого агента. */
 let meanwhile: { agent: string; act: () => Promise<unknown> } | null = null;
+let free = 0;
 let slow: (() => Promise<unknown>) | null = null;
 let typing: ((ref: SessionRef) => Promise<{ inserted: boolean; submitted: boolean; reason: null }>) | null = null;
 
@@ -109,7 +110,7 @@ async function boot(): Promise<void> {
     },
     readAgent: async (stem) => (stem === 'gone' ? null : { status: 'valid', agent: { ...agent(stem), model: stem } }),
     listAgents: async () => ({ agents: [agent('dev')] }), lastReply: async () => 'I think it is done',
-    log: { warn: (line, data) => { logged.push([line, data]); } }, tickMs: 60_000,
+    log: { warn: (line, data) => { logged.push([line, data]); } }, tickMs: 60_000, freeBytes: async () => free,
   });
   engine.start();
   await engine.settled(project);
@@ -132,14 +133,14 @@ const refOf = ({ workId, sessionId }: FlowAttempt): SessionRef => ({ projectPath
 const waitsOf = (id: string): string[] => runOf(id).waits.map(({ reason }) => reason);
 
 /** Карточка, которую команда уже разобрала, и её Start. */
-async function start(stages = ALL): Promise<string> {
+async function start(stages = ALL, route: 'change' | 'analysis' = 'change'): Promise<string> {
   const { task } = await createTask(db(), command(), { title: 'Blue button' });
   const { launch, baseSha } = await engine.planParse(project, task.id, 'planner', { criteria: ['It is blue'], wishes: 'Be quick' });
   await requestFlow(db(), command(), { taskId: task.id, version: task.version }, launch, baseSha);
   const parse = await running(() => readFlowAttempts(db(), task.id)[0]!);
   await submitFlow(db(), command(`${parse.workId}/${parse.sessionId}`), {
     taskId: task.id, attemptId: parse.id, criteriaVersion: parse.criteriaVersion, summary: 'Plan', artifacts: [],
-    output: { title: 'Blue button', route: 'change', criteria: [{ text: 'It is blue', author: 'human' }], stages },
+    output: { title: 'Blue button', route, criteria: [{ text: 'It is blue', author: 'human' }], stages },
   });
   await turn(parse);
   await until(() => readFlowAttempts(db(), task.id)[0]!.state === 'finished');
@@ -191,6 +192,7 @@ beforeEach(async () => {
   project = path.join(root, 'project');
   blind.on = false;
   meanwhile = null;
+  free = 1e12;
   [sent, launched, logged, problems, slow, typing] = [[], [], [], {}, null, null];
   for (const [name, value] of Object.entries({ HOME: root, PARLEY_HOME: path.join(root, 'home'), PARLEY_CLAUDE_BIN: STUB, PARLEY_SKILL_NAVIGATOR: '0', CLAUDE_CONFIG_DIR: undefined })) vi.stubEnv(name, value);
   execFileSync('git', ['init', '-q', '-b', 'main', project]);
@@ -262,6 +264,83 @@ describe('путь задачи', () => {
     await until(() => runOf(named).state === 'waiting');
     expect(runOf(named).waits).toEqual([{ reason: 'setup', stage: 'develop', agent: 'develop', detail: 'Sign in first' }]);
     expect(await engine.startCheck(project, [plan('develop', { namedByHuman: true }), plan('test')])).toMatchObject({ uncommitted: 0, problems: [{ stage: 'develop', text: 'Sign in first' }] });
+  });
+});
+
+describe('анализ', () => {
+  const FINDINGS = { answer: 'Blue is taken', options: [{ title: 'Use navy', text: 'Close to blue' }, { title: 'Keep it', text: 'No work' }], disagreements: [], unknown: [] };
+  /** Очередной участник говорит и заканчивает ход; черновики в его копии никуда не попадут. */
+  async function speak(runId: string, part: string): Promise<FlowAttempt> {
+    const attempt = await running(() => attemptsOf(runId).find((one) => (one.part || one.stage) === part)!);
+    await writeFile(path.join(attempt.copyPath!, 'a.txt'), `rewritten by ${part}\n`);
+    await writeFile(path.join(attempt.copyPath!, 'draft.txt'), 'draft');
+    await submitFlow(db(), command(`${attempt.workId}/${attempt.sessionId}`), {
+      taskId: attempt.taskId, attemptId: attempt.id, criteriaVersion: attempt.criteriaVersion, summary: `Words of ${part}`, artifacts: [], ...(part === 'findings' ? { output: FINDINGS } : {}),
+    });
+    await turn(attempt);
+    return attempt;
+  }
+
+  it('мнения вслепую, потом ответы и выводы; хост перезапускали, а проект не изменился', async () => {
+    const before = git('for-each-ref');
+    const runId = await start([plan('discuss', { agent: 'one' }), plan('discuss', { agent: 'one' })], 'analysis');
+    const first = await speak(runId, 'position:1');
+    const second = await speak(runId, 'position:2');
+    expect(first.brief).toContain('You are one (1).');
+    expect(second.brief).toContain('You are one (2).');
+    expect(second.brief).not.toContain('Words of');
+    await until(() => last(runId).part === 'reply:2' && last(runId).state === 'running');
+    await reboot();
+    if (runOf(runId).state === 'paused') {
+      await continueFlow(db(), command(), { taskId: first.taskId, kind: 'continue', reason: 'interrupted', attemptId: last(runId).id });
+      engine.wake(project);
+    }
+    const reply = await speak(runId, 'reply:2');
+    expect(reply.brief).toContain('### one (1)\nWords of position:1');
+    const findings = await speak(runId, 'findings');
+    expect(findings.brief).toContain('Words of reply:2');
+    await until(() => runOf(runId).state === 'review' && attemptsOf(runId).every(({ copyPath }) => !existsSync(copyPath!)));
+
+    expect(attemptsOf(runId).map(({ part, state }) => [part, state])).toEqual([['position:1', 'finished'], ['position:2', 'finished'], ['reply:2', 'finished'], ['', 'finished']]);
+    expect(new Set(attemptsOf(runId).map(({ sessionId }) => sessionId)).size).toBe(4);
+    expect(runOf(runId)).toMatchObject({ branch: null, branchSha: null });
+    expect(readTask(db(), projectId, first.taskId)!.column).toBe('review');
+    expect(readFileSync(path.join(project, 'a.txt'), 'utf8')).toBe('a\n');
+    expect(git('status', '--porcelain')).toBe('');
+    // Внутренний указатель запуска остаётся, ветки — нет.
+    expect(git('for-each-ref', 'refs/heads')).toBe(before);
+  });
+
+  it('«Implement»: разбор и разработчик читают выводы, выбранный вариант и прежние ответы человека', async () => {
+    const runId = await start([plan('discuss', { agent: 'one' }), plan('discuss', { agent: 'two' })], 'analysis');
+    const asked = await running(() => attemptsOf(runId)[0]!);
+    await askFlow(db(), command(`${asked.workId}/${asked.sessionId}`), { taskId: asked.taskId, attemptId: asked.id, text: 'Which shade?' });
+    await turn(asked);
+    await answerFlow(db(), command(), asked.taskId, readFlowQuestions(db(), asked.taskId)[0]!.id, 'A dark one');
+    engine.wake(project);
+    for (const part of ['position:1', 'position:2', 'reply:2', 'findings']) await speak(runId, part);
+    await until(() => runOf(runId).state === 'review');
+    const { attemptId } = readFlowFindings(db(), asked.taskId)!;
+    const chosen = { attemptId, option: 0, note: 'Only the button' };
+    const { launch, baseSha } = await engine.planParse(project, asked.taskId, null, { criteria: [], wishes: '', chosen });
+    for (const words of ['Blue is taken', 'Use navy', 'Only the button', 'A dark one']) expect(launch.brief).toContain(words);
+    expect(launch.brief).not.toContain('It is blue');
+    await expect(engine.planParse(project, asked.taskId, null, { criteria: [], wishes: '', chosen: { ...chosen, option: 5 } })).rejects.toThrow();
+    const task = readTask(db(), projectId, asked.taskId)!;
+    await implementFlow(db(), command(), { taskId: task.id, version: task.version, runId, column: 'review' }, { ...launch, input: { criteria: [], wishes: '', chosen } }, baseSha);
+    engine.wake(project);
+    const parse = await running(() => readFlowAttempts(db(), task.id).findLast(({ stage }) => stage === 'parse')!);
+    expect(await engine.proposalProblems(project, parse, { title: 'Navy', route: 'analysis', criteria: [], stages: [plan('discuss', { agent: 'dev' }), plan('discuss', { agent: 'dev' })] })).toEqual([expect.stringContaining('"change"')]);
+    await submitFlow(db(), command(`${parse.workId}/${parse.sessionId}`), {
+      taskId: task.id, attemptId: parse.id, criteriaVersion: parse.criteriaVersion, summary: 'Plan', artifacts: [],
+      output: { title: 'Navy', route: 'change', criteria: [{ text: 'It is navy', author: 'team' }], stages: ALL },
+    });
+    await turn(parse);
+    await until(() => readFlowProposal(db(), task.id)!.state === 'ready');
+    const { run } = await startFlow(db(), command(), { taskId: task.id, version: readTask(db(), projectId, task.id)!.version }, { proposalVersion: readFlowProposal(db(), task.id)!.version, headSha: baseSha });
+    engine.wake(project);
+    const develop = await stageOf(run.id, 'develop');
+    for (const words of ['Use navy', 'Only the button', 'It is navy']) expect(develop.brief).toContain(words);
   });
 });
 
@@ -415,6 +494,120 @@ describe('части (7.9а.1)', () => {
     await until(() => runOf(runId).state === 'review');
     expect(attemptsOf(runId).map(({ stage, part, state }) => [stage, part, state])).toEqual([['develop', 'a', 'finished'], ['develop', 'b', 'finished'], ['test', '', 'finished']]);
     expect(git('ls-tree', '--name-only', runOf(runId).branch!)).toBe('a.txt\nb.txt\nc.txt');
+  });
+});
+
+describe('части одновременно (7.9в)', () => {
+  const partOf = (runId: string, part: string, number = 1) => running(() => attemptsOf(runId).find((one) => one.part === part && one.number === number)!);
+  const write = (attempt: FlowAttempt, name: string, text: string) => writeFile(path.join(attempt.copyPath!, name), text);
+  /** Сдаёт часть с тем, что уже лежит в её копии. */
+  const submit = (attempt: FlowAttempt) => submitFlow(db(), command(`${attempt.workId}/${attempt.sessionId}`), {
+    taskId: attempt.taskId, attemptId: attempt.id, criteriaVersion: attempt.criteriaVersion, summary: 'Done', artifacts: [],
+  });
+  const done = async (attempt: FlowAttempt): Promise<void> => {
+    await submit(attempt);
+    await turn(attempt);
+  };
+  const files = (sha: string): string => git('ls-tree', '--name-only', sha);
+  /** Первая часть даёт размер копии; дальше идут остальные. */
+  async function parallel(...ids: string[]): Promise<string> {
+    const runId = await start([plan('develop'), plan('test')]);
+    await splitFlow(db(), command('system'), runId, ['base', ...ids].map((id) => ({ id, title: `Part ${id}`, criterionIds: [], after: [] })));
+    const base = await partOf(runId, 'base');
+    expect(attemptsOf(runId)).toHaveLength(1);
+    await write(base, 'base.txt', 'base\n');
+    await done(base);
+    return runId;
+  }
+
+  it('идут в своих копиях и сливаются; без запаса места на диске — по очереди; тест — один, по общему коду', async () => {
+    const runId = await parallel('a', 'b', 'c');
+    const [a, b] = [await partOf(runId, 'a'), await partOf(runId, 'b')];
+    const c = await partOf(runId, 'c');
+    expect(new Set([a, b, c].map(({ copyPath }) => copyPath)).size).toBe(3);
+    await Promise.all([write(a, 'a2.txt', 'a\n'), write(b, 'b2.txt', 'b\n'), write(c, 'c2.txt', 'c\n')]);
+    for (const one of [b, a, c]) await done(one);
+    await finish(await stageOf(runId, 'test'));
+    await until(() => runOf(runId).state === 'review');
+    expect(files(runOf(runId).branch!)).toBe('a.txt\na2.txt\nb2.txt\nbase.txt\nc2.txt');
+    expect(attemptsOf(runId).map(({ part, copyPath }) => [part, existsSync(copyPath!)])).toEqual([['base', false], ['a', false], ['b', false], ['c', false], ['', false]]);
+    expect(git('status', '--porcelain')).toBe('');
+
+    free = 10e9;
+    const tight = await parallel('a', 'b');
+    const first = await partOf(tight, 'a');
+    await engine.settled(project);
+    expect(attemptsOf(tight).map(({ part }) => part)).toEqual(['base', 'a']);
+    await done(first);
+    await partOf(tight, 'b');
+  });
+
+  it('конфликт: голова прежняя, часть переделывают одну от новой головы и показывают ей прежнюю работу', async () => {
+    const runId = await parallel('a', 'b', 'c');
+    const [a, b, c] = [await partOf(runId, 'a'), await partOf(runId, 'b'), await partOf(runId, 'c')];
+    await Promise.all([write(a, 'a.txt', 'one\n'), write(b, 'a.txt', 'two\n'), write(c, 'c.txt', 'c\n')]);
+    await done(a);
+    const { headSha } = runOf(runId);
+    await done(b);
+    await until(() => attemptsOf(runId).find(({ id }) => id === b.id)!.state === 'cancelled');
+    expect([runOf(runId).headSha, runOf(runId).state, attemptsOf(runId).length]).toEqual([headSha, 'working', 4]);
+    await done(c);
+    const again = await partOf(runId, 'b', 2);
+    const sha = git('rev-parse', `refs/parley/flow/${runId}/${b.id}/1`);
+    expect(again.brief).toContain(`conflicts with the parts that are in your folder now, in: a.txt.\nSee it with \`git diff HEAD...${sha}\``);
+    expect(git('show', `${sha}:a.txt`)).toBe('two');
+    expect(readFileSync(path.join(again.copyPath!, 'a.txt'), 'utf8')).toBe('one\n');
+    await write(again, 'a.txt', 'one two\n');
+    await done(again);
+    await stageOf(runId, 'test');
+    expect(git('show', `${runOf(runId).headSha}:a.txt`)).toBe('one two');
+  });
+
+  it('одну из трёх остановили: две сливаются, тестов нет; Stop и продолжение начинают её с несданного', async () => {
+    const runId = await parallel('a', 'b', 'c');
+    const [a, b, c] = [await partOf(runId, 'a'), await partOf(runId, 'b'), await partOf(runId, 'c')];
+    await write(b, 'half.txt', 'half\n');
+    await engine.stopProcess(project, b.id);
+    await write(a, 'a2.txt', 'a\n');
+    await write(c, 'c2.txt', 'c\n');
+    await done(a);
+    await done(c);
+    await until(() => attemptsOf(runId).filter(({ state }) => state === 'finished').length === 3);
+    expect([runOf(runId).state, runOf(runId).waitReason, files(runOf(runId).headSha!)]).toEqual(['paused', 'interrupted', 'a.txt\na2.txt\nbase.txt\nc2.txt']);
+
+    await stopFlow(db(), command(), runId, 'backlog');
+    engine.wake(project);
+    await until(() => runOf(runId).releasedAt !== null);
+    const { taskId } = runOf(runId);
+    const { run } = await resumeFlow(db(), command(), { taskId, version: readTask(db(), projectId, taskId)!.version }, runId);
+    engine.wake(project);
+    const again = await partOf(run.id, 'b');
+    expect([existsSync(path.join(again.copyPath!, 'half.txt')), again.brief.includes('## Unfinished work')]).toEqual([true, true]);
+    await done(again);
+    await stageOf(run.id, 'test');
+    expect(files(runOf(run.id).headSha!)).toBe('a.txt\na2.txt\nbase.txt\nc2.txt\nhalf.txt');
+  });
+
+  it.each([['mergePart', 'after'], ['moveFlowHead', 'after'], ['finishFlowStage', 'after'], ['redoFlowPart', 'after']])('обрыв посреди слияния (%s, %s): работа обеих частей цела и слита один раз', async (at, when) => {
+    const runId = await parallel('a', 'b');
+    const [a, b] = [await partOf(runId, 'a'), await partOf(runId, 'b')];
+    const clash = at === 'redoFlowPart';
+    await write(a, 'a.txt', 'one\n');
+    await write(b, clash ? 'a.txt' : 'b2.txt', 'two\n');
+    await done(a);
+    await until(() => attemptsOf(runId).find(({ id }) => id === a.id)!.state === 'finished');
+    await submit(b);
+    Object.assign(crash, { at, when });
+    await turn(b);
+    await until(() => crash.dead);
+    await reboot();
+    const next = clash ? await partOf(runId, 'b', 2) : await stageOf(runId, 'test');
+    expect(attemptsOf(runId)).toHaveLength(4);
+    expect(git('show', `${next.baseSha}:a.txt`)).toBe('one');
+    if (!clash) {
+      expect(git('show', `${next.baseSha}:b2.txt`)).toBe('two');
+      expect(git('rev-list', '--merges', '--count', next.baseSha!)).toBe('1');
+    }
   });
 });
 

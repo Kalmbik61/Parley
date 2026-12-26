@@ -25,6 +25,24 @@ const startButton = (): HTMLButtonElement => screen.getByRole('button', { name: 
 afterEach(() => { cleanup(); seen.mockClear(); });
 
 describe('предложение', () => {
+  it('маршрут меняет человек: анализ — два или три агента, лучше разных вендоров, и без критериев; прежняя команда возвращается', () => {
+    render(<Controlled />);
+    fireEvent.click(screen.getByRole('button', { name: P.analysis }));
+    expect(seen.mock.lastCall![0]).toMatchObject({ route: 'analysis', stages: [{ stage: 'discuss', agent: 'dev' }, { stage: 'discuss', agent: 'rev' }] });
+    fireEvent.click(screen.getByRole('button', { name: P.remove('Filters stay') }));
+    expect(startButton().disabled).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: P.addTalker }));
+    expect(seen.mock.lastCall![0].stages).toHaveLength(3);
+    expect(screen.queryByRole('button', { name: P.addTalker })).toBeNull();
+    fireEvent.change(screen.getByRole('combobox', { name: P.agentOf(P.talker(3)) }), { target: { value: 'rev' } });
+    expect(seen.mock.lastCall![0].stages[2]).toMatchObject({ agent: 'rev', namedByHuman: true });
+    fireEvent.click(screen.getByRole('button', { name: P.remove(P.talker(1)) }));
+    expect(screen.queryByRole('button', { name: P.remove(P.talker(1)) })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: P.change }));
+    expect(seen.mock.lastCall![0]).toMatchObject({ route: 'change', stages: proposal.stages });
+    expect(startButton().disabled).toBe(true);
+  });
+
   it('без критериев изменение не стартует, причина названа; добавленный — от человека', () => {
     // Последний критерий не убирается: хост пустой список не примет.
     render(<Controlled />);

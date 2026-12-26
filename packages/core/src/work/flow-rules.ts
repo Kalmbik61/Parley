@@ -5,7 +5,7 @@
  */
 import {
   FLOW_PAUSE_REASONS, FLOW_WAIT_REASONS,
-  type FlowAttemptState, type FlowPart, type FlowProposalState, type FlowStage, type FlowVerdict,
+  type FlowAttempt, type FlowAttemptState, type FlowPart, type FlowProposalState, type FlowRun, type FlowStage, type FlowVerdict,
 } from './flow-store.js';
 
 export class FlowRuleError extends Error {
@@ -32,11 +32,13 @@ export type FlowRunEvent =
   | { type: 'resume'; open: FlowOpenReason | null }
   /** Исход доказан: процесс жив или пришла его сдача. */
   | { type: 'recovered'; open: FlowOpenReason | null }
-  /** Все обязательные проверки одного SHA пройдены, ветка выдана. */
+  /** Все обязательные проверки одного SHA пройдены, ветка выдана. У анализа — выводы сданы. */
   | { type: 'checks-passed' }
   /** Версия условий выросла: проверки повторяются. */
   | { type: 'criteria-changed' }
   | { type: 'accept' }
+  /** Выводы анализа прочитаны или отданы на изменение: принимать в них нечего. */
+  | { type: 'read' }
   | { type: 'return' }
   | { type: 'stop' }
   /** Выход группы процессов подтверждён, работа в снимке либо копия оставлена с причиной. */
@@ -65,6 +67,8 @@ const RUN_TABLE: Record<FlowRunStatus['state'], RunRow> = {
   },
   waiting: { wait: unchanged, lose: lost, resume: goOn, 'criteria-changed': unchanged, stop: () => STOPPING },
   paused: {
+    // Причину открыла другая часть: у паузы она старше.
+    wait: unchanged,
     // Пока исход не доказан, продолжать нечего: сначала `recovered` или `lose: interrupted`.
     resume: (current, event) => (current.reason === 'unknown' ? null : goOn(current, event)),
     recovered: (current, event) => (current.reason === 'unknown' ? goOn(current, event) : null),
@@ -77,7 +81,7 @@ const RUN_TABLE: Record<FlowRunStatus['state'], RunRow> = {
     lose: unchanged,
     stopped: () => RELEASED,
   },
-  review: { accept: () => RELEASED, return: () => WORKING, 'criteria-changed': () => WORKING, stop: () => STOPPING },
+  review: { accept: () => RELEASED, read: () => RELEASED, return: () => WORKING, 'criteria-changed': () => WORKING, stop: () => STOPPING },
   released: {},
 };
 
@@ -159,6 +163,8 @@ export interface FlowRuleCriterion {
 /** Итог этапа: сдача разработки, тестов или ревью. */
 export interface FlowOutcome {
   stage: FlowStage;
+  /** Чья это реплика (`flowTalk`). */
+  part?: string;
   codeSha: string;
   criteriaVersion: number;
   verdicts: { criterionId: string; verdict: FlowVerdict }[];
@@ -221,8 +227,13 @@ export function flowPartOrder<P extends Pick<FlowPart, 'id' | 'after'>>(parts: r
 }
 
 export type FlowStep =
-  /** `part` — часть, которую пора разрабатывать; без неё этап идёт по всей задаче. */
-  | { kind: 'stage'; stage: FlowStage; part?: string }
+  /**
+   * `part` — часть, которую пора разрабатывать, а в анализе — реплика (`flowTalk`); без неё этап идёт по всей задаче.
+   * `beside` — другие части ещё идут: начинать её не обязательно.
+   */
+  | { kind: 'stage'; stage: FlowStage; part?: string; beside?: true }
+  /** Выводы анализа сданы: карточка ждёт человека в Review. */
+  | { kind: 'findings' }
   /** `checked: false` — без тестов и ревью: в сдаче видно «not checked». */
   | { kind: 'publish'; checked: boolean }
   /** `waiting / question`: проверяющий не смог проверить. */
@@ -232,11 +243,28 @@ export type FlowStep =
   /** `waiting / rework`. */
   | { kind: 'rework-limit'; reworks: number };
 
+/** Идёт ли попытка рядом с другими: это часть изменения. Реплика анализа тоже помечена `part`, но говорят по одному. */
+export const flowRunsBeside = (run: Pick<FlowRun, 'route'>, attempt: Pick<FlowAttempt, 'part'>): boolean => run.route === 'change' && attempt.part !== '';
+
+/** Сколько частей одной задачи делают одновременно. */
+export const FLOW_PARALLEL_PARTS = 3;
+
+/**
+ * Часть, которую пора начать; `null` — пока никакую. Вместе идут только части, у которых всё из `after` уже слито.
+ * `redo` — части, чья работа не слилась с соседними: такая ждёт, пока сольются идущие, и делается одна, поэтому второй раз
+ * ей конфликтовать не с чем.
+ */
+export function nextFlowPart(parts: readonly FlowPart[], { made, running, redo }: Record<'made' | 'running' | 'redo', ReadonlySet<string>>): FlowPart | null {
+  if (running.size >= FLOW_PARALLEL_PARTS || [...running].some((id) => redo.has(id))) return null;
+  const ready = parts.filter(({ id, after }) => !made.has(id) && !running.has(id) && after.every((one) => made.has(one)));
+  const again = ready.find(({ id }) => redo.has(id));
+  if (again) return running.size === 0 ? again : null;
+  return ready[0] ?? null;
+}
+
 export interface FlowStepInput {
   /** Этапы запуска. */
   stages: readonly FlowStage[];
-  /** Ещё не сделанные части по порядку. */
-  parts?: readonly string[];
   criteria: readonly FlowRuleCriterion[];
   criteriaVersion: number;
   /** Внутренняя голова. */
@@ -255,7 +283,6 @@ export interface FlowStepInput {
  */
 export function nextFlowStep(input: FlowStepInput): FlowStep {
   const develop: FlowStep = { kind: 'stage', stage: 'develop' };
-  if (input.parts?.[0] !== undefined) return { ...develop, part: input.parts[0] };
   const last = input.outcomes.findLastIndex((outcome) => outcome.stage === 'develop');
   if (last < 0) return develop;
   const current = input.outcomes.slice(last + 1)
@@ -288,4 +315,26 @@ export function nextFlowStep(input: FlowStepInput): FlowStep {
     if (unchecked.length > 0) return { kind: 'not-checked', criterionIds: unchecked };
   }
   return { kind: 'publish', checked: checks.length > 0 };
+}
+
+/** Сколько агентов ведут анализ. */
+export const FLOW_TALKERS = { min: 2, max: 3 } as const;
+
+/**
+ * Реплики анализа по порядку: сначала каждый участник даёт своё мнение, не видя чужих, потом все, кроме первого, отвечают
+ * остальным. Первый отвечает уже в выводах. Участника находит `flowTalker`.
+ */
+export function flowTalk(participants: number): string[] {
+  const numbers = Array.from({ length: participants }, (_, index) => index + 1);
+  return [...numbers.map((number) => `position:${number}`), ...numbers.slice(1).map((number) => `reply:${number}`)];
+}
+/** Место в `stages` того, кто ведёт этап анализа: выводы сдаёт первый. */
+export const flowTalker = (part: string): number => (part === '' ? 0 : Number(part.split(':')[1]) - 1);
+
+/** Следующий шаг анализа. Реплика по прежним условиям не считается: обсуждение отвечало на другой вопрос. */
+export function nextFindingsStep({ participants, criteriaVersion, outcomes }: { participants: number; criteriaVersion: number; outcomes: readonly FlowOutcome[] }): FlowStep {
+  const current = outcomes.filter((outcome) => outcome.criteriaVersion === criteriaVersion);
+  const part = flowTalk(participants).find((one) => !current.some((outcome) => outcome.stage === 'discuss' && outcome.part === one));
+  if (part !== undefined) return { kind: 'stage', stage: 'discuss', part };
+  return current.some(({ stage }) => stage === 'findings') ? { kind: 'findings' } : { kind: 'stage', stage: 'findings' };
 }

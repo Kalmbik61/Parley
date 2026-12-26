@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   TaskStoreError, acceptFlow, askFlow, beginFlowStage, closeWorkDb, createTask, createWorktree, finishFlowStage, finishFlowStop, keepFlowCopy, openTaskProject, plannedWorktree, publishFlow, readFlowAttempt, readFlowAttempts,
-  readFlowDecisions, readFlowRun, readTask, readTaskProject, recordFlowAttempt, submitFlow, waitFlow, workDb,
+  readFlowDecisions, readFlowRun, readFlowStep, readTask, readTaskProject, recordFlowAttempt, submitFlow, waitFlow, workDb,
 } from '@parley/core';
 import type { FlowProposalContent, FlowStage, FlowSubmit, TaskCommand } from '@parley/core';
 import { FLOW_TASKS_FEATURE, taskFlowMethodSchemas } from '@parley/protocol';
@@ -141,7 +141,7 @@ describe('предложение и Start', () => {
     const first = await call('tasks.flow.request', ask);
     expect(first).toMatchObject({ projectId, run: null, attempts: [], result: null, proposal: { version: 1, state: 'parsing', content: null, attempt: { stage: 'parse', state: 'reserved', agent: 'parley:lead' } } });
     expect(await call('tasks.flow.request', ask)).toEqual(first);
-    expect(engine.planParse.mock.calls).toEqual([[project, task.id, null, { criteria: ['Works'], wishes: 'Fast' }]]);
+    expect(engine.planParse.mock.calls).toEqual([[project, task.id, null, { criteria: ['Works'], wishes: 'Fast', chosen: undefined }]]);
     expect((await send('tasks.flow.request', { ...ask, commandId: 'other' })).error).toMatchObject(code('task-conflict'));
 
     const parse = await running(first.proposal!.attempt!.id);
@@ -150,7 +150,7 @@ describe('предложение и Start', () => {
     await recordFlowAttempt(workDb(), system(), parse, 'die');
     const again = await call('tasks.flow.request', { ...command(task.id), version: 1 });
     expect(again.questions).toEqual([]);
-    expect(engine.planParse).toHaveBeenLastCalledWith(project, task.id, null, { criteria: ['Works'], wishes: 'Fast' });
+    expect(engine.planParse).toHaveBeenLastCalledWith(project, task.id, null, { criteria: ['Works'], wishes: 'Fast', chosen: undefined });
     expect(readFlowAttempt(workDb(), again.proposal!.attempt!.id)?.input).toEqual({ criteria: ['Works'], wishes: 'Fast', created: true });
     expect(engine.wake.mock.calls.at(-1)).toEqual([project]);
     expect(cardChanged.mock.calls.at(-1)).toEqual([project, task.number]);
@@ -213,6 +213,62 @@ describe('предложение и Start', () => {
     const problems = (stage: string | null) => ({ uncommitted: 3, problems: [{ stage, text: 'Vendor исчерпал лимит.' }, { stage: null, text: 'as is' }] });
     expect(await open.call('tasks.flow.check', { projectId })).toEqual(problems(null));
     expect(await open.call('tasks.flow.check', { projectId, taskId })).toEqual(problems('develop'));
+  });
+});
+
+describe('анализ', () => {
+  const FINDINGS = { answer: 'Take the first', options: [{ title: 'First', text: 'Less work' }], disagreements: [], unknown: ['The price'] };
+  async function speak(runId: string): Promise<void> {
+    const step = readFlowStep(workDb(), runId);
+    if (step?.kind !== 'stage') throw new Error('no stage');
+    const { attempt } = await beginFlowStage(workDb(), system(), { runId, stage: step.stage, part: step.part, headSha: HEAD }, launch());
+    await submit(await running(attempt.id), step.stage === 'findings' ? { output: FINDINGS } : {});
+  }
+  async function analysed(open: Window) {
+    const { taskId, proposal } = await proposed(open);
+    const edited = await open.call('tasks.flow.edit', { ...command(taskId), version: proposal!.version, content: { ...content(['discuss', 'discuss']), route: 'analysis' } });
+    const { run } = await open.call('tasks.flow.start', { ...command(taskId), version: card(taskId).version, proposalVersion: edited.proposal!.version });
+    return { taskId, runId: run!.id };
+  }
+
+  it('состояние несёт реплики по порядку, сколько их всего, вендоров и выводы; после «Implement» они остаются', async () => {
+    const open = await window();
+    const { taskId, runId } = await analysed(open);
+    const get = () => open.call('tasks.flow.get', { projectId, taskId });
+    expect(await get()).toMatchObject({ run: { route: 'analysis' }, discussion: null });
+    await speak(runId);
+    expect((await get()).discussion).toMatchObject({ runId, total: 3, remarks: [{ part: 'position:1', agent: 'parley:dev' }], findings: null });
+    for (let i = 0; i < 3; i += 1) await speak(runId);
+    const { discussion } = await get();
+    expect(discussion).toMatchObject({ remarks: [{ part: 'position:1' }, { part: 'position:2' }, { part: 'reply:2' }], findings: FINDINGS });
+    expect(discussion!.vendors).toHaveLength(1);
+
+    const seen = { version: card(taskId).version, runId };
+    const go = { ...command(taskId), ...seen, column: 'review', attemptId: discussion!.findings!.attemptId, option: 0, note: 'Today' };
+    engine.planParse.mockRejectedValueOnce(new HostError('conflict', hostText('flowAgentLimit', { provider: 'Vendor' }), { code: 'flow-not-ready' }));
+    expect((await open.send('tasks.flow.implement', go)).error).toMatchObject(code('flow-not-ready'));
+    expect(card(taskId).column).toBe('review');
+    const next = await open.call('tasks.flow.implement', go);
+    expect(await open.call('tasks.flow.implement', go)).toEqual(next);
+    const chosen = { attemptId: go.attemptId, option: 0, note: 'Today' };
+    expect(engine.planParse).toHaveBeenLastCalledWith(project, taskId, null, { criteria: [], wishes: 'Fast', chosen });
+    expect(next).toMatchObject({ proposal: { state: 'parsing' }, run: { id: runId, releasedAt: expect.any(String) }, discussion: { findings: FINDINGS } });
+    expect(card(taskId)).toMatchObject({ column: 'backlog', closed: null });
+    // Разбор сорвался: заново — по тем же выводам, а новый запрос человека их отменяет.
+    await recordFlowAttempt(workDb(), system(), await running(next.proposal!.attempt!.id), 'die');
+    const again = await open.call('tasks.flow.request', { ...command(taskId), version: card(taskId).version });
+    expect(engine.planParse).toHaveBeenLastCalledWith(project, taskId, null, { criteria: [], wishes: 'Fast', chosen });
+    expect(readFlowAttempt(workDb(), again.proposal!.attempt!.id)?.input).toMatchObject({ chosen });
+  });
+
+  it('прочитанный анализ закрывают без приёмки; устаревшая версия карточки не пройдёт', async () => {
+    const open = await window();
+    const { taskId, runId } = await analysed(open);
+    for (let i = 0; i < 4; i += 1) await speak(runId);
+    const version = card(taskId).version;
+    expect((await open.send('tasks.flow.closeFindings', { ...command(taskId), version: version - 1, runId })).error).toMatchObject(code('task-conflict'));
+    await open.call('tasks.flow.closeFindings', { ...command(taskId), version, runId });
+    expect(card(taskId)).toMatchObject({ column: 'done', closed: { kind: 'analysis' } });
   });
 });
 
@@ -325,7 +381,7 @@ describe('остановки', () => {
     const { call, send } = open;
     const { taskId, runId } = await started(open);
     const develop = await stage(runId, 'develop');
-    expect((await call('tasks.flow.get', { projectId, taskId })).run).toMatchObject({ held: { attemptId: develop, stages: ['develop'], droppable: false }, canResume: false, parts: [] });
+    expect((await call('tasks.flow.get', { projectId, taskId })).run).toMatchObject({ held: [{ attemptId: develop, stages: ['develop'], droppable: false }], canResume: false, parts: [] });
     const change = (stage: FlowStage, agent: string | null, was: string | null = 'parley:dev') => ({ ...command(taskId), runId, attemptId: null, stages: [{ stage, was, agent }] });
     engine.startCheck.mockResolvedValueOnce({ headSha: HEAD, uncommitted: 0, problems: [{ stage: null, text: 'No commit' }, { stage: 'review', text: 'Sign in first' }] });
     expect((await send('tasks.flow.change', change('review', 'parley:ann'))).error).toMatchObject({ message: 'Sign in first', data: { code: 'flow-not-ready', problems: [{ stage: 'review' }] } });
@@ -337,7 +393,7 @@ describe('остановки', () => {
 
     await call('tasks.flow.stop', { ...command(taskId), runId, to: 'backlog' });
     await finishFlowStop(workDb(), system(), runId);
-    expect((await call('tasks.flow.get', { projectId, taskId })).run).toMatchObject({ held: null, canResume: true });
+    expect((await call('tasks.flow.get', { projectId, taskId })).run).toMatchObject({ held: [], canResume: true });
     const resume = { ...command(taskId), version: card(taskId).version, runId };
     engine.startCheck.mockResolvedValueOnce({ headSha: '', uncommitted: 0, problems: [{ stage: null, text: 'No commit' }] });
     expect((await send('tasks.flow.resume', resume)).error).toMatchObject({ message: 'No commit', data: { code: 'flow-not-ready' } });

@@ -41,6 +41,8 @@ export function decideTaskMove(state: TaskMoveState, to: TaskColumn): TaskMoveDe
   if (to === 'review' && (owner || submitted || unaccepted)) return { allowed: false, reason: 'submit-required' };
 
   const accept = from === 'review' && to === 'done' && submitted && unaccepted && !analysis;
+  /** Выводы прочитаны: останавливать некого и спрашивать не о чем. */
+  const read = from === 'review' && to === 'done' && submitted && analysis;
   const rework = to === 'in-progress' && (from === 'review' || from === 'done');
   const returned = rework && submitted && !analysis;
 
@@ -53,7 +55,7 @@ export function decideTaskMove(state: TaskMoveState, to: TaskColumn): TaskMoveDe
   if (rework && !submitted && unaccepted) offers.push('continue');
 
   // Accept и Return сами решают судьбу назначения; остальные уходы из работы останавливают его после подтверждения.
-  if (owner && !accept && !returned && (to === 'backlog' || to === 'done')) {
+  if (owner && !accept && !read && !returned && (to === 'backlog' || to === 'done')) {
     requires.push('confirm', owner.exclusive ? 'stop-run' : 'withdraw');
   } else if (from === 'review' && to === 'backlog' && submitted) {
     requires.push('confirm');

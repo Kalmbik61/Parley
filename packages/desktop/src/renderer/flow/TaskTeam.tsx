@@ -12,16 +12,17 @@ import { S } from '../../shared/strings.js';
 import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-target.js';
 import { Button } from '../ui/button.js';
 import { ChangeTeam } from './ChangeTeam.js';
+import { Discussion, implementQuestion } from './Discussion.js';
 import { FlowCopies } from './FlowCopies.js';
 import { MoveDialog } from './MoveDialog.js';
 import { Proposal } from './Proposal.js';
 import { stopText } from './stop-text.js';
 import { Send, TaskFlow, type FlowStop, type TaskFlowActions } from './TaskFlow.js';
 import { TaskWork } from './TaskWork.js';
-import { offerAcceptUndo, type MoveQuestion } from './task-actions.js';
+import { offerAcceptUndo, type MoveAnswer, type MoveQuestion } from './task-actions.js';
 import type { FlowTask } from './task-model.js';
 
-type Answer = { note: string; alternative?: boolean } | null;
+type Answer = MoveAnswer | null;
 type Command = { projectId: string; commandId: string; taskId: string };
 
 export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
@@ -83,9 +84,11 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
 
   const content = draft ?? proposal?.content ?? null;
   // Команда спросила ещё при разборе: вопрос и ответ нужны до предложения.
-  const asked = run === null ? view.questions.find(item => item.state === 'open') : undefined;
+  const asked = view.questions.find(item => item.state === 'open' && (run === null || item.attemptId === proposal?.attempt?.id));
   const change = (next: FlowProposalContent): void => {
     setDraft(next);
+    // «Изменить проект» без единого критерия хост не примет: правка ждёт здесь, пока человек его не допишет.
+    if (next.route === 'change' && next.criteria.length === 0) return;
     void guarded(async () => {
       const { version } = latest.current!.proposal!;
       await apply(bridge.call('tasks.flow.edit', { ...command(), version, content: next }));
@@ -180,6 +183,26 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
       onResume={() => apply(bridge.call('tasks.flow.resume', { ...command(), version: taskRef.current.version, runId: run.id }))} />
   );
 
+  const { discussion } = view;
+  const analysis = run?.route === 'analysis';
+  const findings = discussion?.findings ?? null;
+  // Выводы ждут человека или уже прочитаны; после «Implement» они остаются только для чтения.
+  const decides = analysis && findings !== null && (task.column === 'done' || (task.column === 'review' && run.releasedAt === null));
+  const talk = (discussion !== null || (analysis && run.releasedAt === null)) && (
+    <Discussion discussion={discussion} agents={agents} {...(analysis && run.releasedAt === null ? { stages: run.stages, attempts: view.attempts } : {})}
+      {...(decides ? {
+        onImplement: () => { void guarded(async () => {
+          const answer = await ask(implementQuestion(`${task.number} ${task.title}`, findings));
+          if (answer === null) return;
+          await apply(bridge.call('tasks.flow.implement', {
+            ...command(), version: taskRef.current.version, runId: run.id, column: taskRef.current.column === 'done' ? 'done' : 'review',
+            attemptId: findings.attemptId, option: answer.option ?? null, ...(answer.note === '' ? {} : { note: answer.note }),
+          }));
+        }); },
+        ...(task.column === 'review' ? { onClose: () => { void guarded(() => apply(bridge.call('tasks.flow.closeFindings', { ...command(), version: taskRef.current.version, runId: run.id }))); } } : {}),
+      } : {})} />
+  );
+
   return (
     <div className="flex min-w-0 flex-col gap-2" data-task-team="">
       {/* Остановленную команду прежде всего продолжают. */}
@@ -222,16 +245,19 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
           onDismiss={() => { void guarded(() => apply(bridge.call('tasks.flow.dismiss', { ...command(), version: latest.current!.proposal!.version }))); }} />
       )}
       {/* Отпущенный после Stop или отказа запуск ничего не держит и ни о чём не говорит. */}
+      {analysis && talk}
       {run !== null && (wide || !(run.releasedAt !== null && run.state === 'stopping')) && (() => {
         // Остановленный запуск решений не ждёт: в узкой панели его нет, в полном виде остаётся ход работы.
-        const flow = run.releasedAt !== null && run.state === 'stopping' ? null : (
+        // Остановленный или прочитанный анализ целиком показывает `talk`.
+        const flow = (analysis ? run.releasedAt !== null : run.releasedAt !== null && run.state === 'stopping') ? null : (
           <TaskFlow run={run} criteriaVersion={view.criteriaVersion} attempts={view.attempts.filter(item => item.stage !== 'parse')} criteria={view.criteria}
             checks={view.checks} questions={view.questions} result={view.result} returns={view.returns} agents={agents} actions={run.releasedAt === null ? actions : {}}
             scope={taskId} full={wide} />
         );
-        return wide ? <TaskWork bridge={bridge} projectPath={projectPath} task={taskRef.current} seq={seq} view={view} run={run} agents={agents} change={change_}>{flow}</TaskWork>
+        return wide ? <TaskWork bridge={bridge} projectPath={projectPath} task={taskRef.current} seq={seq} view={view} run={run} agents={agents} change={run.canResume === true ? null : change_}>{flow}</TaskWork>
           : <>{flow}{run.canResume !== true && change_}</>;
       })()}
+      {!analysis && talk}
       <FlowCopies bridge={bridge} projectId={projectId} taskId={taskId} copies={view.copies ?? []}
         onRemoved={() => { void guarded(() => apply(bridge.call('tasks.flow.get', { projectId, taskId }))); }} />
       {question !== null && <MoveDialog question={question} onAnswer={question.answer} />}
