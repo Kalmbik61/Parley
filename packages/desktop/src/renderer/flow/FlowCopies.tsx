@@ -59,7 +59,7 @@ function KeptCopy({ bridge, projectId, taskId, copy, onRemoved }: {
       ) : (
         <>
           <p className="m-0 [overflow-wrap:anywhere]">{words.confirm(confirm.path)}</p>
-          <Files files={confirm.files} total={confirm.files.length} />
+          <Files files={confirm.files} total={confirm.total} />
         </>
       )}
       {error !== null && <p role="alert" className="m-0 text-destructive [overflow-wrap:anywhere]">{error}</p>}
