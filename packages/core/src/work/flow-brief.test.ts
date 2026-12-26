@@ -31,6 +31,8 @@ describe('задание этапа', () => {
       expect(buildFlowBrief({ ...input, stage })).toContain('one simple command at a time');
       expect(FLOW_ROLE_DRAFTS[stage]).toContain('what you expected and what you got');
     }
+    // Разбор большой задачи без этого начинал с цикла по файлам и сразу звал человека.
+    expect(buildFlowBrief({ ...input, stage: 'parse' })).toContain('one simple command at a time');
     expect(buildFlowBrief({ ...input, stage: 'review' })).not.toContain('one entry in `checks`');
     expect(buildFlowBrief({ ...input, stage: 'review', judgesCriteria: true })).toContain('one entry in `checks`');
   });
