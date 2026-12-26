@@ -257,6 +257,8 @@ export interface FlowQuestion {
   key: string;
   text: string;
   options: string[];
+  /** Просьба утвердить план: варианты дал хост, `text` — сам план. */
+  approval: boolean;
   state: 'open' | 'answered' | 'withdrawn';
   answer: string | null;
   answeredBy: string | null;
@@ -537,13 +539,17 @@ export function flowRemarks(db: DatabaseSync, taskId: string, attemptIds: readon
   return [...failed, ...notes];
 }
 
+/** Начало ключа вопроса об утверждении плана и ответ, который одного его и утверждает. */
+export const FLOW_APPROVAL = 'approve-plan:';
+export const FLOW_APPROVE = 'Approve';
+
 export function readFlowQuestions(db: DatabaseSync, taskId: string): FlowQuestion[] {
   return (sql(db, 'SELECT * FROM task_questions WHERE task_id = ? ORDER BY created_at, rowid').all(taskId) as Row[]).map((found) => {
     const c = columns('task_questions', found, 'id');
     return {
       id: c.text('id'), projectId: c.text('project_id'), taskId: c.text('task_id'), runId: c.textOrNull('run_id'),
       round: c.intOrNull('round'), attemptId: c.textOrNull('attempt_id'), recipient: c.text('recipient'), key: c.text('question_key'),
-      text: c.text('text'), options: c.jsonOrNull('options_json', list(text)) ?? [],
+      text: c.text('text'), options: c.jsonOrNull('options_json', list(text)) ?? [], approval: c.text('question_key').startsWith(FLOW_APPROVAL),
       state: c.oneOf('state', ['open', 'answered', 'withdrawn']), answer: c.textOrNull('answer'),
       answeredBy: c.textOrNull('answered_by'), answeredAt: c.textOrNull('answered_at'),
       withdrawnReason: c.textOrNull('withdrawn_reason'), createdAt: c.text('created_at'),

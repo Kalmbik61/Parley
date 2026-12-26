@@ -56,7 +56,7 @@ export interface TaskFlowProps {
   criteria: readonly Pick<FlowCriterion, 'id' | 'text' | 'removedAt'>[];
   /** По времени. */
   checks: readonly Pick<FlowCheck, 'criterionId' | 'verdict' | 'codeSha' | 'criteriaVersion' | 'expected' | 'actual'>[];
-  questions: readonly Pick<FlowQuestion, 'id' | 'text' | 'options' | 'state' | 'answer'>[];
+  questions: readonly Pick<FlowQuestion, 'id' | 'text' | 'options' | 'approval' | 'state' | 'answer'>[];
   result?: string | null | undefined;
   /** Почему тесты или ревью возвращали работу, по времени. */
   returns?: TaskFlowView['returns'] | undefined;
@@ -204,8 +204,14 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
         if (wait?.reason !== 'question' || onAnswer === undefined) return null;
         const question = questions.find(item => item.id === wait.questionId);
         return question?.state === 'open'
-          ? <div key={action} className="w-full" data-flow-action={action}>
-              <Send label={F.answer} button={F.send} options={question.options} pending={pending} onSend={text => act(at, () => onAnswer(question.id, text))} />
+          ? <div key={action} className="flex w-full min-w-0 flex-col items-start gap-1.5" data-flow-action={action}>
+              {question.approval ? (
+                <>
+                  {/* Ответ «Approve» сверяет хост; всё остальное — замечания к плану. */}
+                  <FlowButton pending={pending} data-flow-approve="" onClick={() => { void act(at, () => onAnswer(question.id, 'Approve')); }}>{F.approve}</FlowButton>
+                  <div className="w-full"><Send label={F.reworkPlan} button={F.rework} pending={pending} onSend={text => act(at, () => onAnswer(question.id, `Rework: ${text}`))} /></div>
+                </>
+              ) : <div className="w-full"><Send label={F.answer} button={F.send} options={question.options} pending={pending} onSend={text => act(at, () => onAnswer(question.id, text))} /></div>}
             </div>
           : null;
       }

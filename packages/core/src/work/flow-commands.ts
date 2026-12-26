@@ -13,6 +13,7 @@ import {
   type FlowAttemptEvent, type FlowFailEvent, type FlowOutcome, type FlowRunEvent, type FlowRunStatus, type FlowStep,
 } from './flow-rules.js';
 import {
+  FLOW_APPROVAL, FLOW_APPROVE,
   FLOW_STAGES, flowRoundAttempts, flowRunChain, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDecisions, readFlowProposal, readFlowQuestions,
   readFlowResult, readFlowRun,
   type FlowContested, type FlowJson,
@@ -818,6 +819,8 @@ export interface FlowSubmit {
 }
 export interface FlowSubmitResult extends FlowSeq { resultId: string }
 
+const needsApproval = (run: FlowRun): boolean => run.stages.some(({ stage, approve }) => stage === 'plan' && approve === true);
+
 /** Утверждение плана ставит настройка на момент разбора, а не Оркестратор. */
 const withApproval = (content: FlowProposalContent, approve: boolean): FlowProposalContent =>
   ({
@@ -839,12 +842,14 @@ export async function submitFlow(db: DatabaseSync, command: TaskCommand, submit:
     const parsed = parseFlowSubmission({
       stage, output, checks, criteria: activeCriteria(db, taskId).map(({ id }) => id), judgesCriteria: !run?.stages.some((one) => one.stage === 'test'),
     });
-    const approval = stage === 'plan' && run?.stages.find((one) => one.stage === 'plan')?.approve === true
-      && !readFlowQuestions(db, taskId).some((question) => question.attemptId === attemptId && question.state === 'answered');
+    // Утверждён только тот план, что сдают: по последней просьбе и ровно ответом «Approve».
+    const asked = stage === 'plan' && run && needsApproval(run)
+      ? readFlowQuestions(db, taskId).findLast((question) => question.attemptId === attemptId && question.approval) : null;
+    const unapproved = asked !== null && !(asked?.answer?.trim() === FLOW_APPROVE && asked.text.trim() === summary.trim());
     const problems = [
       ...(parsed.ok ? [] : parsed.errors),
       ...(summary.trim() === '' ? ['summary must be a non-empty string.'] : []),
-      ...(approval ? ['The person approves the plan before any work. Ask them with task_ask, with the plan in `text`, and hand it in only after their answer.'] : []),
+      ...(unapproved ? [`The person approves the plan before any work. Ask with task_ask, \`approval: true\` and the whole plan in \`text\`. Hand it in only after the answer "${FLOW_APPROVE}", with \`summary\` equal to that text.`] : []),
       ...(openQuestions(db, attempt).length > 0 ? ['Your question to the person is still open. End your turn and wait for the answer.'] : []),
     ];
     if (!parsed.ok || problems.length > 0) throw new FlowCommandError('flow-invalid', problems);
@@ -901,18 +906,23 @@ const TEXT_MAX = 65536;
 const goodText = (value: string): boolean => value.trim() !== '' && value.length <= TEXT_MAX && !value.includes('\0');
 
 /** Вопрос человеку. Ключ вопроса — ключ команды: повтор второго вопроса не создаёт. */
-export async function askFlow(db: DatabaseSync, command: TaskCommand, ask: { taskId: string; attemptId: string; text: string; options?: readonly string[] | undefined }):
-  Promise<FlowSeq & { questionId: string; state: 'open' }> {
-  const { taskId, attemptId, text, options = [] } = ask;
-  return flowCommand(db, command, { op: 'flow-ask', taskId, attemptId, text, options }, (tx) => {
+export async function askFlow(db: DatabaseSync, command: TaskCommand, ask: {
+  taskId: string; attemptId: string; text: string; options?: readonly string[] | undefined;
+  /** `text` — план на утверждение: варианты тогда свои, от хоста. */
+  approval?: boolean | undefined;
+}): Promise<FlowSeq & { questionId: string; state: 'open' }> {
+  const { taskId, attemptId, text, approval = false } = ask;
+  const options = approval ? [FLOW_APPROVE, 'Rework'] : ask.options ?? [];
+  return flowCommand(db, command, { op: 'flow-ask', taskId, attemptId, text, options, ...(approval ? { approval } : {}) }, (tx) => {
     const { attempt, run } = ownFlowAttempt(db, command, ask);
     if (![text, ...options].every(goodText)) throw new FlowCommandError('flow-invalid', ['text and every option must be a non-empty string.']);
+    if (approval && !(attempt.stage === 'plan' && run && needsApproval(run))) throw new FlowCommandError('flow-invalid', ['Only the plan stage of a team whose person approves the plan asks with `approval`.']);
     // Вопрос доказывает, что процесс жив.
     if (attempt.state !== 'running') moveAttempt(db, tx, attempt, 'started');
     const questionId = randomUUID();
     insert(db, 'task_questions', {
       id: questionId, project_id: tx.project.id, task_id: taskId, run_id: attempt.runId, round: run?.round ?? null, attempt_id: attemptId, recipient: tx.actor,
-      question_key: command.commandId, text, options_json: options.length > 0 ? JSON.stringify(options) : null, state: 'open', created_at: tx.at,
+      question_key: approval ? `${FLOW_APPROVAL}${command.commandId}` : command.commandId, text, options_json: options.length > 0 ? JSON.stringify(options) : null, state: 'open', created_at: tx.at,
     });
     if (run) openWait(db, tx, recover(db, tx, run), { reason: 'question', questionId });
     else parsing(db, tx, attempt, (proposal) => ({ ...reparse(proposal), reason: 'question', action: 'answer' }));
@@ -1040,7 +1050,9 @@ export async function changeFlowStages(db: DatabaseSync, command: TaskCommand, a
     const stages = FLOW_STAGES.flatMap((stage): FlowStagePlan[] => {
       const change = changeOf.get(stage);
       if (change === undefined) return run.stages.filter((one) => one.stage === stage);
-      return change.agent === null ? [] : [{ stage, agent: change.agent, spares: [], why: '', namedByHuman: true }];
+      // Другой архитектор утверждения не отменяет.
+      const approve = stage === 'plan' && needsApproval(run) ? { approve: true } : {};
+      return change.agent === null ? [] : [{ stage, agent: change.agent, spares: [], why: '', namedByHuman: true, ...approve }];
     });
     sql(db, 'UPDATE task_runs SET stages_json = ? WHERE id = ?').run(JSON.stringify(stages), runId);
     run = readFlowRun(db, runId)!;

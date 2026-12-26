@@ -129,7 +129,7 @@ export interface TaskFlowView {
   /** Копии задачи, оставленные на диске, за все запуски. `files` — не больше 200 имён из `total`; `bytes: null` — размер не измерен. */
   copies: { attemptId: string; stage: FlowAttempt['stage']; round: number; why: string; files: string[]; total: number; path: string; bytes: number | null }[];
   /** Вопросы запуска и разбора. */
-  questions: Pick<FlowQuestion, 'id' | 'attemptId' | 'text' | 'options' | 'state' | 'answer'>[];
+  questions: Pick<FlowQuestion, 'id' | 'attemptId' | 'text' | 'options' | 'approval' | 'state' | 'answer'>[];
   /** Что сделано — словами разработчика. */
   result: string | null;
   /** Из кого выбирать, и все, кто уже работал. */
