@@ -302,7 +302,13 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     for (const past of [{ reason: 'limit', attemptId: attempt.id, resetAt: null }, { reason: 'permission', attemptId: attempt.id }, { reason: 'draft', attemptId: attempt.id }] as const) {
       if (known.includes(past.reason) && wanted?.reason !== past.reason) await wait(attempt, past, false);
     }
-    if (wanted !== null && !known.includes(wanted.reason)) await wait(attempt, wanted);
+    if (wanted !== null && !known.includes(wanted.reason)) {
+      // Слова вендора остаются у попытки: карточка показывает их под причиной остановки.
+      // У разбора нет своей причины ожидания со сроком, поэтому неизвестный срок сказан тут же.
+      const said = need?.kind === 'limit' && !draft ? need.detail : null;
+      if (said !== null) await record(attempt, null, { reason: run === null && need!.resetsAt === null ? `${said} The reset time is unknown.` : said });
+      await wait(attempt, wanted);
+    }
   }
 
   /** Процесса доказанно нет: ждать от него больше нечего, продолжает человек. */

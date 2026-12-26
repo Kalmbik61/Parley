@@ -59,6 +59,15 @@ describe('панель команды', () => {
     expect(new Set(Object.values(F.reason)).size).toBe(REASONS.length);
   });
 
+  it('у лимита без срока и у обрыва видны слова вендора, про срок сказано «неизвестно»', () => {
+    const base = { stage: 'test' as const, agent: 'dev', model: null, copyPath: null };
+    show({ state: 'waiting', waits: [wait('limit')] }, { attempts: [{ ...base, id: 'a', state: 'running', reason: 'Free usage limit reached.' }] });
+    expect(document.querySelector('[data-reason="limit"]')?.textContent).toContain(`${F.resetUnknown}${F.vendorSaid('Free usage limit reached.')}`);
+    cleanup();
+    show({ state: 'paused', waitReason: 'interrupted' }, { attempts: [{ ...base, id: 'a', state: 'interrupted', reason: 'Bad gateway' }] });
+    expect(document.querySelector('[data-reason="interrupted"]')?.textContent).toContain(F.vendorSaid('Bad gateway'));
+  });
+
   it('код не менялся — сказано рядом с неудачами', () => {
     const open = { ...wait('criterion'), unchanged: true } as FlowWait;
     show({ state: 'waiting', waitReason: 'criterion', waits: [open] }, { actions: actions() });

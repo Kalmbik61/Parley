@@ -52,7 +52,7 @@ export interface TaskFlowProps {
   run: Pick<FlowRun, 'state' | 'waitReason' | 'waits' | 'stages' | 'headSha' | 'branch' | 'branchSha'> & Partial<Pick<FlowRun, 'releasedAt' | 'route'>>;
   criteriaVersion: number;
   /** Попытки текущего круга по времени. */
-  attempts: readonly Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath'>[];
+  attempts: readonly (Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath'> & Partial<Pick<FlowAttempt, 'reason'>>)[];
   criteria: readonly Pick<FlowCriterion, 'id' | 'text' | 'removedAt'>[];
   /** По времени. */
   checks: readonly Pick<FlowCheck, 'criterionId' | 'verdict' | 'codeSha' | 'criteriaVersion' | 'expected' | 'actual'>[];
@@ -247,8 +247,8 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
         const question = questions.find(item => item.id === wait.questionId);
         return question && <p className="m-0 text-sm [overflow-wrap:anywhere]">{question.text}</p>;
       }
-      case 'limit': return wait.resetAt !== null && (
-        <p className={note}>{F.resets(new Date(wait.resetAt).toLocaleString(displayLocale(), { dateStyle: 'medium', timeStyle: 'short' }))} {F.resumes}</p>
+      case 'limit': return (
+        <p className={note}>{wait.resetAt === null ? F.resetUnknown : <>{F.resets(new Date(wait.resetAt).toLocaleString(displayLocale(), { dateStyle: 'medium', timeStyle: 'short' }))} {F.resumes}</>}</p>
       );
       case 'not-submitted': return wait.lastReply !== null && <p className={note}>{F.savedReply} {wait.lastReply}</p>;
       case 'criterion': return (
@@ -287,6 +287,13 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
     }
   };
 
+  /** Что ответил вендор: у лимита и у оборванной попытки это объясняет остановку. */
+  const said = (reason: FlowWaitReason, wait: FlowWait | undefined): ReactNode => {
+    if (reason !== 'limit' && reason !== 'interrupted') return null;
+    const stopped = wait !== undefined && 'attemptId' in wait ? attempts.find(item => item.id === wait.attemptId) : work.findLast(item => item.state === 'interrupted');
+    return stopped?.reason != null && <p className={note}>{F.vendorSaid(stopped.reason)}</p>;
+  };
+
   const live = criteria.filter(item => item.removedAt === null);
   const checkOf = (id: string) => checks.findLast(item => item.criterionId === id && item.codeSha === run.headSha && item.criteriaVersion === criteriaVersion);
   const answered = questions.filter(item => item.state === 'answered');
@@ -307,6 +314,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
           <div key={at} data-reason={reason} className={`flex min-w-0 flex-col gap-2 rounded-2xl border p-3 ${index === 0 ? 'border-primary bg-card' : 'border-border'}`}>
             <p className="m-0 text-sm font-medium [overflow-wrap:anywhere]">{stopText(reason)}</p>
             {detail(wait, at)}
+            {said(reason, wait)}
             {/* Пока исход паузы не разобран, продолжать по прочим причинам нечего. */}
             {(run.state === 'waiting' || index === 0) && <div className="flex min-w-0 flex-wrap gap-1.5">{REASON_ACTIONS[reason].map(action => control(action, reason, wait, at))}</div>}
             {failure(at)}

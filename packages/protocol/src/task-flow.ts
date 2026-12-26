@@ -111,7 +111,7 @@ export interface TaskFlowAgentView {
   /** Показывает ли вендор помощников агента. */
   reportsHelpers: boolean;
 }
-export type TaskFlowAttemptView = Pick<FlowAttempt, 'id' | 'stage' | 'part' | 'state' | 'agent' | 'model' | 'copyPath' | 'workId' | 'sessionId'>;
+export type TaskFlowAttemptView = Pick<FlowAttempt, 'id' | 'stage' | 'part' | 'state' | 'agent' | 'model' | 'copyPath' | 'workId' | 'sessionId' | 'reason'>;
 /** Обсуждение анализа по последним условиям: чьих реплик ещё нет, тех здесь нет. */
 export interface TaskFlowDiscussion {
   runId: string;

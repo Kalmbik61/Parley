@@ -303,8 +303,8 @@ describe('остановки', () => {
     const test = await stage(runId, 'test');
     const view = await open.call('tasks.flow.get', { projectId, taskId });
     expect(view.attempts).toEqual([
-      { id: develop, stage: 'develop', part: '', state: 'finished', agent: 'parley:dev', model: 'm-1', copyPath: `/copies/${develop}`, workId: 'w-9', sessionId: develop },
-      { id: test, stage: 'test', part: '', state: 'running', agent: 'parley:dev', model: 'm-1', copyPath: `/copies/${test}`, workId: 'w-9', sessionId: test },
+      { id: develop, stage: 'develop', part: '', state: 'finished', agent: 'parley:dev', model: 'm-1', copyPath: `/copies/${develop}`, workId: 'w-9', sessionId: develop, reason: null },
+      { id: test, stage: 'test', part: '', state: 'running', agent: 'parley:dev', model: 'm-1', copyPath: `/copies/${test}`, workId: 'w-9', sessionId: test, reason: null },
     ]);
     expect(view.result).toBe(`Done ${develop}`);
     // Агент разбора из списка пропал, но свою работу сделал.
