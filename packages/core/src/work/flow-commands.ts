@@ -16,7 +16,7 @@ import {
   readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDecisions, readFlowProposal, readFlowQuestions,
   readFlowResult, readFlowRun,
   type FlowContested, type FlowJson,
-  type FlowAttempt, type FlowAttemptInput, type FlowCriterion, type FlowDecision, type FlowProposal, type FlowProposalContent, type FlowReviewOutput,
+  type FlowAttempt, type FlowAttemptInput, type FlowCriterion, type FlowDecision, type FlowKeptCopy, type FlowProposal, type FlowProposalContent, type FlowReviewOutput,
   type FlowRun, type FlowStage, type FlowStagePlan, type FlowWait, type FlowWaitReason,
 } from './flow-store.js';
 import { sql } from './sql-statements.js';
@@ -689,14 +689,14 @@ export async function beginFlowCapture(db: DatabaseSync, command: TaskCommand, a
   });
 }
 
-/** Копия закрытой попытки осталась на диске: почему. */
-export async function keepFlowCopy(db: DatabaseSync, command: TaskCommand, attemptId: string, reason: string): Promise<FlowSeq> {
+/** Что с копией закрытой попытки. `copy` — она осталась на диске: почему и что в ней; без него копии больше нет. */
+export async function keepFlowCopy(db: DatabaseSync, command: TaskCommand, attemptId: string, reason: string, copy?: FlowKeptCopy): Promise<FlowSeq> {
   requireSystem(command);
   return flowCommand(db, command, { op: 'flow-keep-copy', attemptId, reason }, (tx) => {
     const attempt = requireAttempt(db, tx, attemptId);
     if (attempt.endedAt === null) throw conflict();
     sql(db, 'UPDATE task_attempts SET reason = ?, updated_at = ? WHERE id = ?').run(reason, tx.at, attemptId);
-    return { projectId: tx.project.id, seq: note(db, tx, { taskId: attempt.taskId, attemptId }, 'copy-kept', { reason }) };
+    return { projectId: tx.project.id, seq: note(db, tx, { taskId: attempt.taskId, attemptId }, 'copy-kept', { reason, ...(copy ? { copy } : {}) }) };
   });
 }
 

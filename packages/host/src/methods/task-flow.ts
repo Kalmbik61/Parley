@@ -1,8 +1,9 @@
 /** Методы `tasks.flow.*` (спецификация движка 2026-12-25, §3, §5.3, §6; задача 7.3е): команда агентов на карточке. */
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import {
   FlowCommandError, TASK_HUMAN, TaskStoreError, acceptFlow, answerFlow, changeFlowCriteria, continueFlow, dismissFlowProposal, editFlowProposal, flowRemarks, isTaskCommandDone,
-  loadProviders, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readLastRun,
+  loadProviders, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowKeptCopies, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readLastRun,
   readTask, readTransaction, reportsHelpers, requestFlow, returnFlow, startFlow, stopFlow, workDb,
 } from '@parley/core';
 import type { FlowAttempt, FlowAttemptState, Task, TaskCommand, TaskProject } from '@parley/core';
@@ -96,6 +97,11 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
           const remarks = stage === 'test' || stage === 'review' ? flowRemarks(db(), taskId, [id]) : [];
           return remarks.length === 0 ? [] : [{ round: at, attemptId: id, stage: stage as 'test' | 'review', remarks }];
         }),
+        copies: [...readFlowKeptCopies(db(), projectId, taskId)].flatMap(([attemptId, { why, files, total, bytes }]) => {
+          const { stage, round: at, copyPath } = all.find(({ id }) => id === attemptId)!;
+          const folder = copyPath === null ? null : path.resolve(project.path, copyPath);
+          return folder === null || !existsSync(folder) ? [] : [{ attemptId, stage, round: at, why, files, total, path: folder, bytes }];
+        }),
         questions: readFlowQuestions(db(), taskId).filter(({ runId, attemptId }) => (runId === null ? attemptId === parse?.id : runId === run?.id))
           .map(({ id, attemptId, text, options, state, answer }) => ({ id, attemptId, text, options, state, answer })),
         result: developed ? readFlowResult(db(), developed.id)?.text ?? null : null,
@@ -178,6 +184,19 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
       if (!STOPPABLE.includes(attemptOf(projectId, taskId, attemptId).state)) throw conflict();
       await flow.stopProcess(projectPath, attemptId);
     }),
+    'tasks.flow.removeCopy': async ({ projectId, taskId, attemptId, seen }) => {
+      const flow = ready();
+      const { project, task } = cardOf(projectId, taskId);
+      try {
+        attemptOf(projectId, taskId, attemptId);
+        if (!readFlowKeptCopies(db(), projectId, taskId).has(attemptId)) throw conflict();
+        const answer = await flow.removeCopy(project.path, attemptId, seen ?? null);
+        if (answer.removed) dispatcher?.cardChanged(project.path, task.number);
+        return answer;
+      } catch (error) {
+        throw explained(error);
+      }
+    },
     'tasks.flow.stop': act<'tasks.flow.stop'>(async ({ commandId, taskId, runId, to }, { by }) => {
       if (readFlowRun(db(), runId)?.taskId !== taskId) throw conflict();
       await stopFlow(db(), by(commandId), runId, to);

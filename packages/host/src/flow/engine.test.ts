@@ -7,7 +7,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import {
-  answerFlow, askFlow, changeFlowCriteria, closeWorkDb, continueFlow, createTask, grantTrust, isAlive, openTaskProject, processStartedAt, readFlowAttempts, readFlowCriteria, readFlowProcess,
+  answerFlow, askFlow, changeFlowCriteria, closeWorkDb, continueFlow, createTask, grantTrust, isAlive, openTaskProject, processStartedAt, readFlowAttempts, readFlowCriteria, readFlowKeptCopies, readFlowProcess,
   readFlowProposal, readFlowQuestions, readFlowRun, readFlowSteps, readMap, readTask, recordFlowAttempt, requestFlow, returnFlow, saveConfig, startFlow, stopFlow, submitFlow, workDb,
   type FlowAttempt, type FlowRun, type FlowStage, type FlowStagePlan, type ParleyAgent, type SessionActivity, type TaskCommand,
 } from '@parley/core';
@@ -413,8 +413,17 @@ describe('обрыв хоста', () => {
     await recordFlowAttempt(db(), { ...command(), actor: 'system' }, attempt.id, 'die', { reason: 'gone' });
     await recordFlowAttempt(db(), { ...command(), actor: 'system' }, attempt.id, 'cancel', { reason: 'started-over' });
     await boot();
-    await until(() => attemptsOf(runId)[0]!.reason === 'copy kept: unsaved');
-    expect(existsSync(path.join(attempt.copyPath!, 'only-here.txt'))).toBe(true);
+    await until(() => attemptsOf(runId)[0]!.reason === 'copy kept: unsaved only-here.txt');
+    expect(readFlowKeptCopies(db(), attempt.projectId, attempt.taskId).get(attempt.id)).toMatchObject({ why: 'unsaved', files: ['only-here.txt'], total: 1, bytes: expect.any(Number) });
+
+    // Человек согласился на список, а в копии появилось ещё: убирают только после нового согласия.
+    const first = await engine.removeCopy(project, attempt.id, null);
+    expect(first).toMatchObject({ removed: false, files: ['only-here.txt'] });
+    await writeFile(path.join(attempt.copyPath!, 'late.txt'), 'late');
+    const second = await engine.removeCopy(project, attempt.id, first.removed ? null : first.seen);
+    expect(second).toMatchObject({ removed: false, files: ['late.txt', 'only-here.txt'] });
+    expect(await engine.removeCopy(project, attempt.id, second.removed ? null : second.seen)).toEqual({ removed: true });
+    expect([existsSync(attempt.copyPath!), readFlowKeptCopies(db(), attempt.projectId, attempt.taskId).size]).toEqual([false, 0]);
   });
 
   it('две готовые задачи идут в порядке Start при медленной подготовке первой и после перезапуска', async () => {

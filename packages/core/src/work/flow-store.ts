@@ -458,6 +458,19 @@ export function readFlowChecks(db: DatabaseSync, taskId: string): FlowCheck[] {
   });
 }
 
+/** Копия, оставленная на диске: первые имена файлов, которых нет в результате, сколько их всего и размер папки; `null` — не измерен. */
+export interface FlowKeptCopy { why: string; files: string[]; total: number; bytes: number | null }
+/** Последнее, что записано о копиях задачи, по попыткам. Есть ли папка сейчас, знает хост. */
+export function readFlowKeptCopies(db: DatabaseSync, projectId: string, taskId: string): Map<string, FlowKeptCopy> {
+  const kept = new Map<string, FlowKeptCopy>();
+  for (const row of sql(db, "SELECT attempt_id, data_json FROM task_events WHERE project_id = ? AND task_id = ? AND json_extract(data_json, '$.flow') = 'copy-kept' ORDER BY seq").all(projectId, taskId) as Row[]) {
+    const { copy } = JSON.parse(String(row['data_json'])) as { copy?: FlowKeptCopy };
+    if (copy) kept.set(String(row['attempt_id']), copy);
+    else kept.delete(String(row['attempt_id']));
+  }
+  return kept;
+}
+
 /** Чем сданные проверки и рецензии недовольны: сначала непройденные условия, затем замечания. */
 export function flowRemarks(db: DatabaseSync, taskId: string, attemptIds: readonly string[]): string[] {
   const text = new Map(readFlowCriteria(db, taskId).map((one) => [one.id, one.text]));

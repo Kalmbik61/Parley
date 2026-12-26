@@ -5,7 +5,7 @@ import type { Server } from 'node:net';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  TaskStoreError, acceptFlow, askFlow, beginFlowStage, closeWorkDb, createTask, createWorktree, finishFlowStage, finishFlowStop, openTaskProject, plannedWorktree, publishFlow, readFlowAttempt, readFlowAttempts,
+  TaskStoreError, acceptFlow, askFlow, beginFlowStage, closeWorkDb, createTask, createWorktree, finishFlowStage, finishFlowStop, keepFlowCopy, openTaskProject, plannedWorktree, publishFlow, readFlowAttempt, readFlowAttempts,
   readFlowDecisions, readFlowRun, readTask, readTaskProject, recordFlowAttempt, submitFlow, waitFlow, workDb,
 } from '@parley/core';
 import type { FlowProposalContent, FlowStage, FlowSubmit, TaskCommand } from '@parley/core';
@@ -37,7 +37,7 @@ const clients: TestClient[] = [];
 const cardChanged = vi.fn();
 const engine = {
   wake: vi.fn<FlowEngine['wake']>(), planParse: vi.fn<FlowEngine['planParse']>(), startCheck: vi.fn<FlowEngine['startCheck']>(),
-  candidates: vi.fn<FlowEngine['candidates']>(), stopProcess: vi.fn<FlowEngine['stopProcess']>(), branchHead: vi.fn<FlowEngine['branchHead']>(),
+  candidates: vi.fn<FlowEngine['candidates']>(), stopProcess: vi.fn<FlowEngine['stopProcess']>(), removeCopy: vi.fn<FlowEngine['removeCopy']>(), branchHead: vi.fn<FlowEngine['branchHead']>(),
 };
 const handlers = createTaskFlowHandlers({ engine, dispatcher: { cardChanged } });
 
@@ -315,6 +315,30 @@ describe('остановки', () => {
     expect(card(taskId).column).toBe('backlog');
   });
 
+  it('оставленная копия видна с причиной и файлами; убирает её только подтверждение человека и только у своей задачи', async () => {
+    const open = await window();
+    const { taskId, runId } = await started(open);
+    const develop = await stage(runId, 'develop');
+    await submit(develop, {}, DONE);
+    const at = { projectId, taskId, attemptId: develop };
+    expect((await open.send('tasks.flow.removeCopy', at)).error).toMatchObject(code('task-conflict'));
+    const folder = path.join(root, 'copy');
+    workDb().prepare('UPDATE task_attempts SET copy_path = ? WHERE id = ?').run(folder, develop);
+    await keepFlowCopy(workDb(), system(), develop, 'copy kept: excluded .env', { why: 'excluded', files: ['.env'], total: 1, bytes: 4096 });
+    expect((await open.call('tasks.flow.get', { projectId, taskId })).copies).toEqual([]);
+    await mkdir(folder);
+    expect((await open.call('tasks.flow.get', { projectId, taskId })).copies)
+      .toEqual([{ attemptId: develop, stage: 'develop', round: 1, why: 'excluded', files: ['.env'], total: 1, path: folder, bytes: 4096 }]);
+    const { task } = await createTask(workDb(), system('human'), { title: 'other' });
+    expect((await open.send('tasks.flow.removeCopy', { ...at, taskId: task.id })).error).toMatchObject(code('task-conflict'));
+    expect(engine.removeCopy).not.toHaveBeenCalled();
+    engine.removeCopy.mockResolvedValueOnce({ removed: false, path: folder, files: ['.env'], bytes: 4096, seen: 's1' });
+    expect(await open.call('tasks.flow.removeCopy', at)).toMatchObject({ removed: false, seen: 's1' });
+    engine.removeCopy.mockResolvedValueOnce({ removed: true });
+    expect(await open.call('tasks.flow.removeCopy', { ...at, seen: 's1' })).toEqual({ removed: true });
+    expect(engine.removeCopy.mock.calls).toEqual([[project, develop, null], [project, develop, 's1']]);
+  });
+
   it('копию этапа открывает по попытке: пропавшая и подменённая — отказ', async () => {
     const { call, send } = await window();
     const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-C', project, ...args], { encoding: 'utf8' }).trim();
@@ -407,7 +431,7 @@ describe('доступ', () => {
       'tasks.flow.request': { ...at, version: 1 }, 'tasks.flow.edit': { ...at, version: 1, content: content() }, 'tasks.flow.dismiss': { ...at, version: 1 },
       'tasks.flow.start': { ...at, version: 1, proposalVersion: 1 }, 'tasks.flow.answer': { ...at, questionId: 'q', answer: 'A' },
       'tasks.flow.continue': { ...at, kind: 'continue', reason: 'limit', attemptId: 'a' }, 'tasks.flow.criteria': { ...at, version: 1, criteria: [{ text: 'x' }] },
-      'tasks.flow.stopProcess': { projectId, taskId, attemptId: 'a' }, 'tasks.flow.stop': { ...at, runId: 'r', to: 'done' },
+      'tasks.flow.stopProcess': { projectId, taskId, attemptId: 'a' }, 'tasks.flow.removeCopy': { projectId, taskId, attemptId: 'a' }, 'tasks.flow.stop': { ...at, runId: 'r', to: 'done' },
       'tasks.flow.accept': { ...at, ...seen }, 'tasks.flow.return': { ...at, ...seen, version: 1, column: 'review', remark: 'x' },
     };
   };

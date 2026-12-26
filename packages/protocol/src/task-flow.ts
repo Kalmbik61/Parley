@@ -62,6 +62,11 @@ export const taskFlowMethodSchemas = {
   'tasks.flow.criteria': z.strictObject({ ...command, version, criteria: z.array(z.strictObject({ id: id.optional(), text: line })).min(1).max(100) }),
   /** «Stop the process»: повтор безопасен и без ключа. */
   'tasks.flow.stopProcess': z.strictObject({ projectId: id, taskId: id, attemptId: id }),
+  /**
+   * «Remove the copy…»: без `seen` — только список файлов, которых нет в результате. Человек согласился — повторить с `seen` из
+   * ответа. Хост смотрит копию заново: список другой — копия на месте, в ответе новый список и новый `seen`.
+   */
+  'tasks.flow.removeCopy': z.strictObject({ projectId: id, taskId: id, attemptId: id, seen: id.optional() }),
   'tasks.flow.stop': z.strictObject({ ...command, runId: id, to: z.enum(['backlog', 'done']) }),
   /** Принимает только проверенный `codeSha`, даже если ветку сдвинули. */
   'tasks.flow.accept': z.strictObject({ ...command, ...seen, branchSha }),
@@ -102,6 +107,8 @@ export interface TaskFlowView {
   checks: Pick<FlowCheck, 'criterionId' | 'verdict' | 'codeSha' | 'criteriaVersion' | 'expected' | 'actual'>[];
   /** Возвраты в разработку от тестов и ревью за все круги запуска, по времени: чья попытка и что не так. */
   returns: { round: number; attemptId: string; stage: Extract<FlowStage, 'test' | 'review'>; remarks: string[] }[];
+  /** Копии задачи, оставленные на диске, за все запуски. `files` — не больше 200 имён из `total`; `bytes: null` — размер не измерен. */
+  copies: { attemptId: string; stage: FlowAttempt['stage']; round: number; why: string; files: string[]; total: number; path: string; bytes: number | null }[];
   /** Вопросы запуска и разбора. */
   questions: Pick<FlowQuestion, 'id' | 'attemptId' | 'text' | 'options' | 'state' | 'answer'>[];
   /** Что сделано — словами разработчика. */
@@ -111,9 +118,12 @@ export interface TaskFlowView {
 }
 /** `uncommitted` — сколько незакоммиченных файлов не попадёт в копию. `stage: null` — дело в проекте, а не в этапе. */
 export interface TaskFlowCheck { uncommitted: number; problems: { stage: FlowStage | null; text: string }[] }
-export interface TaskFlowMethodResults extends Record<Exclude<TaskFlowMethodName, 'tasks.flow.check' | 'tasks.flow.copy'>, TaskFlowView> {
+/** `removed: false` — копия на месте: вот что в ней не вошло в результат сейчас. */
+export type TaskFlowCopyRemoval = { removed: true } | { removed: false; path: string; files: string[]; bytes: number | null; seen: string };
+export interface TaskFlowMethodResults extends Record<Exclude<TaskFlowMethodName, 'tasks.flow.check' | 'tasks.flow.copy' | 'tasks.flow.removeCopy'>, TaskFlowView> {
   'tasks.flow.check': TaskFlowCheck;
   'tasks.flow.copy': { path: string };
+  'tasks.flow.removeCopy': TaskFlowCopyRemoval;
 }
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
