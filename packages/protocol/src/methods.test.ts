@@ -304,7 +304,7 @@ describe('комнаты: ведущий и решение (дизайн ком�
     for (const mode of ['', 'strict', 1, null]) expect(parse({ mode }).success).toBe(false);
     for (const bad of [{ ...recipe, extra: 1 }, { id: 'a', name: 'b' }, { ...recipe, name: '' }, { ...recipe, playbook: 5 }, { ...recipe, playbook: 'x'.repeat(1024 * 1024 + 1) }, null, 'text'])
       expect(parse({ recipe: bad }).success).toBe(false);
-    expectTypeOf<Params<'rooms.create'>['mode']>().toEqualTypeOf<'discussion' | 'free' | 'checklist' | 'verified' | 'autonomous' | undefined>();
+    expectTypeOf<Params<'rooms.create'>['mode']>().toEqualTypeOf<'discussion' | 'free' | 'checklist' | 'verified' | undefined>();
     expectTypeOf<Params<'rooms.create'>['recipe']>().toEqualTypeOf<{ id: string; name: string; playbook: string } | undefined>();
   });
 
@@ -996,11 +996,11 @@ describe('вход в аккаунт подписки (спека подписо
   });
 });
 
-it('accepts autonomous room creation and mode changes while rejecting unknown modes', () => {
+it('rejects the removed autonomous mode and unknown modes at room creation and mode changes', () => {
   const create = { projectPath: '/p', workId: 'w-01', title: 'Engine', members: ['s-01', 's-02'] };
   const change = { projectPath: '/p', workId: 'w-01', roomId: 'r-01', reason: 'Human choice' };
-  expect(METHODS['rooms.create'].safeParse({ ...create, mode: 'autonomous' }).success).toBe(true);
-  expect(METHODS['rooms.setMode'].safeParse({ ...change, mode: 'autonomous' }).success).toBe(true);
+  expect(METHODS['rooms.create'].safeParse({ ...create, mode: 'autonomous' }).success).toBe(false);
+  expect(METHODS['rooms.setMode'].safeParse({ ...change, mode: 'autonomous' }).success).toBe(false);
   expect(METHODS['rooms.create'].safeParse({ ...create, mode: 'discussion' }).success).toBe(true);
   expect(METHODS['rooms.setMode'].safeParse({ ...change, mode: 'discussion' }).success).toBe(true);
   expect(METHODS['rooms.create'].safeParse({ ...create, mode: 'unknown' }).success).toBe(false);

@@ -330,7 +330,7 @@ export const METHODS = {
     // сессии уже работают и о комнате иначе не узнают. Старый хост поле отбросит.
     quiet: z.boolean().optional(),
     // Режим комнаты (планы и режимы): без него комната свободная, как прежде. Старый хост поле отбросит.
-    mode: z.enum(['discussion', 'free', 'checklist', 'verified', 'autonomous']).optional(),
+    mode: z.enum(['discussion', 'free', 'checklist', 'verified']).optional(),
     // Снимок рецепта на момент создания (спека рецептов, 6.2): хост кладёт его в комнату как есть, правка
     // файла рецепта комнату потом не меняет. Лишние поля не принимаются.
     recipe: recipeSnapshot.optional(),
@@ -736,7 +736,7 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
   /** `messageId` — сообщение `decision` при `accept`, письмо ведущему при `return`. */
   'rooms.resolveProposal': { messageId: string };
   'rooms.send': { messageId: string };
-  'worktrees.available': { available: boolean; gitRoot?: boolean };
+  'worktrees.available': { available: boolean };
   'worktrees.diff': WorktreeDiff;
   'worktrees.version': { version: string };
   'worktrees.commit': { commit: string };

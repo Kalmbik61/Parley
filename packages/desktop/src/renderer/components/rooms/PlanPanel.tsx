@@ -173,7 +173,7 @@ export function canReturnPlanItem(plan: RoomPlan, item: PlanItem): boolean {
     && ["done", "verified"].includes(item.status);
 }
 /** Порядок выбираемых режимов — от свободного обсуждения к плану с проверкой; «ниже» в нём означает понижение режима. */
-const MODE_ORDER: readonly RoomMode[] = ["discussion", "free", "checklist", "verified"];
+const MODE_ORDER: readonly Exclude<RoomMode, "autonomous">[] = ["discussion", "free", "checklist", "verified"];
 
 export function RoomModeControl({  entry,
   roomId,
@@ -188,7 +188,7 @@ export function RoomModeControl({  entry,
   const mode = room?.mode ?? "free";
   const plan = currentRoomPlan(entry, roomId);
   const activePlan = plan?.status === "active" || plan?.status === "completing";
-  const [selected, setSelected] = useState<RoomMode | null>(null);
+  const [selected, setSelected] = useState<Exclude<RoomMode, "autonomous"> | null>(null);
   const [reason, setReason] = useState("");
   const modeDraft = useRef("");
   modeDraft.current = JSON.stringify([selected, reason]);
@@ -231,7 +231,7 @@ export function RoomModeControl({  entry,
             setSelected(
               event.target.value === mode
                 ? null
-                : (event.target.value as RoomMode),
+                : (event.target.value as Exclude<RoomMode, "autonomous">),
             );
             setReason("");
           }}
