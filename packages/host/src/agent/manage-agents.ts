@@ -335,8 +335,18 @@ export function createManageAgents(deps: {
   };
 }
 
+/** Имя берётся из самой строки журнала: после переименования старые строки не должны называться по-новому. */
+function changeName({ object, objectId, params, before }: AgentChange): string | null {
+  const record = before?.['record'] as Fields | undefined;
+  const file = object === 'agent' && typeof before?.['file'] === 'string' ? parseAgentFile(`${String(objectId)}.md`, before['file']) : null;
+  const name = object === 'vendor' ? params['label'] ?? record?.['label']
+    : object === 'agent' ? params['name'] ?? (file?.status === 'valid' ? file.agent.name : undefined)
+    : params['name'] ?? before?.['name'];
+  return typeof name === 'string' && name !== '' ? name : null;
+}
+
 const changeView = (change: AgentChange): AgentChangeView => ({
-  id: change.id, state: change.state as AgentChangeView['state'], action: change.action, object: change.object,
+  id: change.id, name: changeName(change), state: change.state as AgentChangeView['state'], action: change.action, object: change.object,
   objectId: change.objectId, why: change.why, request: change.request, reason: change.reason, by: change.by,
   createdAt: change.createdAt, updatedAt: change.updatedAt, ...agentChangeDiff(change),
 });
@@ -376,6 +386,15 @@ export function createAgentChangeMethods(deps: {
     await handler(params as never, request);
   };
   const conflict = (message: HostText): never => { throw new HostError('conflict', message); };
+  /** «Прочитайте её снова» — это совет агенту; человеку говорим, что запись изменили позже. */
+  const forHuman = async <T>(run: () => Promise<T>): Promise<T> => {
+    try {
+      return await run();
+    } catch (error) {
+      if (error instanceof HostError && error.display?.stored?.key === 'recordChangedSince') conflict(hostText('changeStale'));
+      throw error;
+    }
+  };
 
   async function revert(change: AgentChange, request: RequestInfo): Promise<number> {
     const id = change.objectId!;
@@ -427,7 +446,7 @@ export function createAgentChangeMethods(deps: {
     const change = found(id);
     if (change.state === 'undone') return { ok: true as const, resume: undone.get(id) ?? 0 };
     if (change.state !== 'applied') conflict(hostText('changeNothingToUndo'));
-    const resume = await revert(change, request);
+    const resume = await forHuman(() => revert(change, request));
     moveAgentChange(id, 'applied', 'undone', db);
     undone.set(id, resume);
     changed();
@@ -442,7 +461,7 @@ export function createAgentChangeMethods(deps: {
     // Полный доступ расписанию даёт только согласие человека.
     const params = fullAccess === true && change.method === 'agents.saveSchedule' ? { ...change.params, sessionAccess: 'full' } : change.params;
     try {
-      await perform(deps, id, change, params, () => { moveAgentChange(id, 'running', 'proposed', db); });
+      await forHuman(() => perform(deps, id, change, params, () => { moveAgentChange(id, 'running', 'proposed', db); }));
     } finally {
       changed();
     }

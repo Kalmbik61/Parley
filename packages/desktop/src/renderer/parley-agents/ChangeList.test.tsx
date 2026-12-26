@@ -11,7 +11,7 @@ import { ProposalStrip } from './ProposalStrip.js';
 
 const C = S.parleyAgents.changes;
 const change = (patch: Partial<AgentChangeView> = {}): AgentChangeView => ({
-  id: 'c-1', state: 'applied', action: 'edit', object: 'agent', objectId: 'reviewer', why: 'Narrow the task', request: 'make it <b>shorter</b>', reason: null,
+  id: 'c-1', state: 'applied', action: 'edit', object: 'agent', objectId: 'reviewer', name: 'New', why: 'Narrow the task', request: 'make it <b>shorter</b>', reason: null,
   by: { projectPath: '/p', workId: 'w-1', sessionId: 's-01' }, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   fields: [{ field: 'name', before: 'Old', after: 'New' }], keyAddress: null, fullAccess: false, ...patch,
 });
@@ -95,6 +95,28 @@ it('у созданного только новое значение, у уда�
     expect(document.querySelector('[data-change-field="agent"]')!.textContent).toBe(`${C.fields.agent}${text}`);
     cleanup();
   }
+});
+
+it('внутренние значения показаны названиями, а имя строки берётся на момент изменения (И2, И4)', () => {
+  useParleyAgentsStore.setState({ agents: [{ stem: 'release-helper', id: 'parley:release-helper', name: 'Release helper', description: '', tools: [], mode: 'reads', color: 'clay', hash: 'h' }] });
+  useProvidersStore.setState({ providers: [{ id: 'claude', label: 'Claude Code', available: true, version: null, limits: null }] });
+  render(<ChangeList bridge={bridgeWith([])} changes={[change({ action: 'create', object: 'schedule', objectId: 'sch', name: null,
+    fields: [{ field: 'agent', before: null, after: 'release-helper' }, { field: 'kind', before: null, after: 'timer' }, { field: 'provider', before: null, after: 'claude' }] }),
+  change({ id: 'c-2', objectId: 'release-helper', name: 'Old name' })]} />);
+  const [schedule, agent] = [...document.querySelectorAll('[data-change]')];
+  expect(schedule!.textContent).toContain(C.headline(C.done.create, C.objects.schedule, 'Release helper'));
+  expect(schedule!.textContent).not.toMatch(/release-helper|Kindtimer|Vendorclaude/);
+  expect(schedule!.textContent).toContain(S.parleyAgents.schedules.form.timer);
+  expect(schedule!.textContent).toContain('Claude Code');
+  expect(agent!.textContent).toContain(C.headline(C.done.edit, C.objects.agent, 'Old name'));
+});
+
+it('предупреждение о ключе после Accept не в будущем времени, а после Undo его нет (И3)', () => {
+  const keyAddress = { before: 'https://old.example', after: 'https://new.example' };
+  const { rerender } = render(<ChangeList bridge={bridgeWith([])} changes={[change({ keyAddress })]} />);
+  expect(screen.getByText(C.keyAddressDone(keyAddress.before, keyAddress.after))).toBeTruthy();
+  rerender(<ChangeList bridge={bridgeWith([])} changes={[change({ keyAddress, state: 'undone' })]} />);
+  expect(document.querySelector('[data-change-key-address]')).toBeNull();
 });
 
 it('отказ чтения списка оставляет прежние строки; сброс очищает', async () => {

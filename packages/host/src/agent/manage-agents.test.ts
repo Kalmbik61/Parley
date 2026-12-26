@@ -492,6 +492,15 @@ describe('Undo, Accept и Dismiss', () => {
     expect(store.get('sch')).toMatchObject({ state: 'paused' });
   });
 
+  it('человеку про изменённую позже запись — своя фраза, агенту остаётся прежняя; имя строки — на момент изменения', async () => {
+    await act({ do: 'edit', what: 'agent', id: 'reviewer', seen: await seenOf('agent', 'reviewer'), fields: { name: 'First name' } });
+    await act({ do: 'edit', what: 'agent', id: 'reviewer', seen: await seenOf('agent', 'reviewer'), fields: { name: 'Second name' } });
+    await expect(call('agents.undoChange', { id: 'chg-01' })).rejects.toThrow('changed later');
+    await expect(act({ do: 'edit', what: 'agent', id: 'reviewer', seen: 'stale', fields: { name: 'Third' } })).rejects.toThrow('Read it again');
+    const { changes } = await call<{ changes: { id: string; name: string | null }[] }>('agents.changes');
+    expect(Object.fromEntries(changes.map(({ id, name }) => [id, name]))).toEqual({ 'chg-01': 'First name', 'chg-02': 'Second name' });
+  });
+
   it('два одновременных Undo — один возврат', async () => {
     await act({ do: 'delete', what: 'agent', id: 'reviewer', seen: await seenOf('agent', 'reviewer') });
     await expect(Promise.all([call('agents.undoChange', { id: 'chg-01' }), call('agents.undoChange', { id: 'chg-01' })]))
