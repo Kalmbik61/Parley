@@ -2,10 +2,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TaskFlowView } from '@parley/protocol';
+import { toast } from 'sonner';
 import { S } from '../../shared/strings.js';
 import { makeTask } from '../../../test/fixtures/flow-tasks.js';
 import { TaskTeam } from './TaskTeam.js';
 
+vi.mock('sonner', () => ({ toast: vi.fn() }));
 afterEach(cleanup);
 
 const task = makeTask(1);
@@ -76,7 +78,7 @@ describe('TaskTeam', () => {
 
   it('сдвинутая ветка: приёмка спрашивает и повторяется только с согласия и с новым коммитом', async () => {
     const accepts: Record<string, unknown>[] = [];
-    show(view({ run }), async (method, params) => {
+    const call = show(view({ run }), async (method, params) => {
       if (method !== 'tasks.flow.accept') return view({ run });
       accepts.push(params);
       if (accepts.length === 1) throw { code: 'conflict', message: 'moved', data: { code: 'flow-branch-moved', branch: 'parley/b-001', branchSha: 'b'.repeat(40) } };
@@ -88,6 +90,10 @@ describe('TaskTeam', () => {
     expect(accepts[0]).not.toHaveProperty('branchSha');
     expect(accepts[1]).toMatchObject({ runId: 'run-1', codeSha: 'a'.repeat(40), branchSha: 'b'.repeat(40) });
     expect(accepts[1]!['commandId']).not.toBe(accepts[0]!['commandId']);
+    // «Отменить» называет удавшуюся приёмку.
+    await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+    (vi.mocked(toast).mock.lastCall as unknown as [string, { action: { onClick(): void } }])[1].action.onClick();
+    await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.undoMove', expect.objectContaining({ moveCommandId: accepts[1]!['commandId'] })));
   });
 
   it('Change: человек подтверждает разобранную правку, идущая попытка называется по согласию', async () => {

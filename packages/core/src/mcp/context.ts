@@ -10,6 +10,7 @@ import { envName, envValue, LEGACY_STATE_DIR, STATE_DIR, STATE_DIRS } from '../n
 import { AGENT_TOKEN_ENV, AGENT_URL_ENV, type AgentChannel, type ToolProfile } from '../work/mcp-config.js';
 import type { FlowToolRequest } from './flow-tools.js';
 import type { ProviderRow } from './provider-rows.js';
+import type { TeamTaskRequest, TeamTaskResult } from './team-task-tool.js';
 import type { MapChanges } from './watch-map.js';
 
 /** Запрос к брокеру уже разобран. Проект и сессию задаёт хост по токену, а не агент. */
@@ -99,6 +100,8 @@ export interface McpContext {
   manage?: (request: ManageAgentsRequest) => Promise<ManageAgentsResult>;
   /** Сдача и вопрос этапа флоу: исполняет только хост, отказ — исключение с текстом для агента. В окружении его нет. */
   flow?: (request: FlowToolRequest) => Promise<unknown>;
+  /** Задача команде: хост решает, просил ли человек. По `callId` повтор вызова находит прежнюю задачу. */
+  teamTask?: (request: TeamTaskRequest, callId: string) => Promise<TeamTaskResult>;
   /** Как часто сверять версию работы в базе: карта перечитывается, только когда версия сменилась (спека хранилища 6.9). Тесты ускоряют. */
   pollMs?: number;
   /**

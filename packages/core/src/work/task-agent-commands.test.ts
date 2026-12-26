@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { SuggestionKind } from './backlog.js';
 import { closeWorkDb, workDb } from './db.js';
 import type { BacklogRule } from './project-preferences.js';
-import { submitTasks, suggestTask } from './task-agent-commands.js';
+import { addAskedTask, submitTasks, suggestTask } from './task-agent-commands.js';
 import { readTaskBacklog } from './task-backlog-view.js';
 import { TASK_HUMAN, acceptTaskSuggestion, createTask, releaseTask, takeTask } from './task-commands.js';
 import { openTaskProject, readOpenRun } from './task-store.js';
@@ -48,6 +48,20 @@ it('открытая карточка и ждущее предложение с 
   workDb().prepare("UPDATE tasks SET board_column = 'done' WHERE id = ?").run(task.id);
   expect(await suggest('bug', 'Known')).toMatchObject({ status: 'added', id: 'b-002' });
   expect(await acceptTaskSuggestion(workDb(), human(), 'sg-01')).toMatchObject({ status: 'added', number: 'b-003' });
+});
+
+it('задача по просьбе человека: автор — сессия, повтор и то же название второй не заводят, закрытая не мешает', async () => {
+  const add = (title: string, commandId = `c-${++key}`) =>
+    addAskedTask(workDb(), { projectId, commandId, actor: 'w-1/s-02', generation }, { title, details: 'Line\r\nnext' });
+  const first = await add(' Blue button ', 'same');
+  expect(first).toMatchObject({ added: true });
+  expect(await add(' Blue button ', 'same')).toEqual(first);
+  await expect(add('Other', 'same')).rejects.toMatchObject({ code: 'task-conflict' });
+  expect(await add('BLUE button')).toMatchObject({ taskId: first.taskId, added: false });
+  expect(readTaskBacklog(workDb(), projectId).items).toMatchObject([{ id: 'b-001', title: 'Blue button', details: 'Line\nnext', by: 's-02', state: 'backlog' }]);
+  expect(workDb().prepare('SELECT COUNT(*) AS n FROM task_runs').get()).toEqual({ n: 0 });
+  workDb().prepare("UPDATE tasks SET board_column = 'done' WHERE id = ?").run(first.taskId);
+  expect(await add('Blue button')).toMatchObject({ added: true });
 });
 
 it('повтор ключа возвращает прежний ответ и после смены правила; другой ввод, чужой автор и старое поколение отклонены', async () => {
