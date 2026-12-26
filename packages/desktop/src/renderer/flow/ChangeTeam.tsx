@@ -68,7 +68,11 @@ export function ChangeTeam({ run, attempts, criteria, agents, onStages, onCriter
   const nameOf = (id: string | null): string => (id === null ? C.none : agents.find(agent => agent.id === id)?.name ?? id);
   // Занятых частей бывает несколько: `held` — одна попытка или список, по пункту на каждую.
   const holds = ([] as Hold[]).concat(run.held ?? []);
-  const locked = (stage: FlowStage): boolean => holds.some(hold => !hold.droppable && hold.stages.includes(stage));
+  // Этап закрыт, только когда ни одну его занятую часть отдать нельзя: идущие соседние доделает прежний агент.
+  const locked = (stage: FlowStage): boolean => {
+    const busy = holds.filter(hold => hold.stages.includes(stage));
+    return busy.length > 0 && busy.every(hold => !hold.droppable);
+  };
   const changes: Change[] = STAGES.filter(stage => form.pick[stage] !== form.was[stage] && !locked(stage))
     .map(stage => ({ stage, was: form.was[stage], agent: form.pick[stage] }));
   const drops = holds.filter(hold => hold.droppable && changes.some(change => hold.stages.includes(change.stage)));
@@ -114,6 +118,7 @@ export function ChangeTeam({ run, attempts, criteria, agents, onStages, onCriter
             {criterion !== '' && <li>{C.added}: {criterion}</li>}
           </ul>
           {drops.length > 0 && <p className="m-0 text-sm" data-change-drop="">{C.drop}</p>}
+          {drops.length > 0 && (run.parts?.length ?? 0) > 0 && <p className="m-0 text-xs text-muted-foreground">{C.parts}</p>}
           <div className="flex flex-wrap gap-1.5">
             {(drops.length === 0 ? [null] : drops.map(hold => hold.attemptId)).map(attemptId => {
               const part = attemptId === null || drops.length < 2 ? '' : partOf(attemptId);

@@ -702,7 +702,8 @@ const en = {
       change: {
         open: 'Change the team', hint: 'Only stages that have not started change.', none: 'No stage', locked: 'This stage is working now and cannot be changed.',
         criterion: 'Add a criterion', added: 'New criterion', review: 'Check the change', apply: 'Apply', applyPart: (part: string): string => `Apply, closing: ${part}`, back: 'Back',
-        drop: 'The current attempt of this stage is closed, its work is saved.', stopped: 'The team is stopped.', resume: 'Continue from where it stopped',
+        drop: 'The current attempt of this stage is closed. The new agent continues from the saved changes.',
+        parts: 'The new agent takes this part and the parts not started yet; parts already running are finished by the previous agent.', stopped: 'The team is stopped.', resume: 'Continue from where it stopped',
       },
       title: 'The team', noHelpers: (vendors: string): string => `${vendors} does not report helpers.`, now: 'Working now', queued: 'In queue', preparing: 'Preparing the next stage.',
       ready: 'The team proposal waits for Start.', round: (count: number): string => `round ${count}`, place: (place: number): string => `in queue: #${place}`,
@@ -1915,7 +1916,8 @@ const ru = {
       change: {
         open: 'Изменить команду', hint: 'Меняются только этапы, которые ещё не начались.', none: 'Без этапа', locked: 'Этап сейчас идёт, изменить его нельзя.',
         criterion: 'Добавить условие', added: 'Новое условие', review: 'Проверить правку', apply: 'Применить', applyPart: (part: string): string => `Применить и закрыть: ${part}`, back: 'Назад',
-        drop: 'Текущая попытка этапа закроется, её работа сохранится.', stopped: 'Команда остановлена.', resume: 'Продолжить с того же места',
+        drop: 'Текущая попытка этапа закроется. Новый агент продолжит с сохранённых правок.',
+        parts: 'Новый агент возьмёт эту часть и ещё не начатые; идущие части доделает прежний.', stopped: 'Команда остановлена.', resume: 'Продолжить с того же места',
       },
       title: 'Команда', noHelpers: (vendors: string): string => `${vendors}: помощники не показываются.`, now: 'Сейчас работает', queued: 'В очереди', preparing: 'Готовится следующий этап.',
       ready: 'Предложение команды ждёт «Начать».', round: (count: number): string => `круг ${count}`, place: (place: number): string => `в очереди: №${place}`,
