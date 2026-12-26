@@ -89,6 +89,9 @@ describe('панель команды', () => {
     cleanup();
     show({ state: 'paused', waitReason: 'interrupted' }, { attempts: [{ ...base, id: 'a', state: 'interrupted', reason: 'Bad gateway' }] });
     expect(document.querySelector('[data-reason="interrupted"]')?.textContent).toContain(F.vendorSaid('Bad gateway'));
+    cleanup();
+    show({ state: 'paused', waitReason: 'interrupted' }, { attempts: [{ ...base, id: 'a', state: 'interrupted', reason: null, deliveryUnknown: true }] });
+    expect(document.querySelector('[data-reason="interrupted"]')?.textContent).toContain(F.deliveryUnknown);
   });
 
   it('код не менялся — сказано рядом с неудачами', () => {

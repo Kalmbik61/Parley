@@ -16,7 +16,7 @@ import type { RawMessage, TestClient } from '../../test/helpers.js';
 import { createHostContext } from '../context.js';
 import type { AnyHandler } from '../context.js';
 import { HostError } from '../errors.js';
-import type { FlowEngine } from '../flow/actions.js';
+import { DELIVERY_UNKNOWN, type FlowEngine } from '../flow/actions.js';
 import { claimCopy } from '../flow/git.js';
 import { hostText } from '../host-text.js';
 import { hostPaths } from '../paths.js';
@@ -382,6 +382,9 @@ describe('остановки', () => {
     expect(await call('tasks.flow.stopProcess', at)).toMatchObject({ run: { state: 'paused', waitReason: 'interrupted' }, attempts: [{ state: 'interrupted', reason: null }] });
     expect(engine.stopProcess).toHaveBeenLastCalledWith(project, attempt.id);
     expect((await send('tasks.flow.stopProcess', at)).error).toMatchObject(code('task-conflict'));
+    // Свои слова Parley не выдаёт за ответ провайдера: панель говорит их на языке окна.
+    await recordFlowAttempt(workDb(), system(), attempt.id, null, { reason: DELIVERY_UNKNOWN });
+    expect(await call('tasks.flow.get', { projectId, taskId })).toMatchObject({ attempts: [{ state: 'interrupted', reason: null, deliveryUnknown: true }] });
     expect(await call('tasks.flow.continue', { ...command(taskId), kind: 'start-over', reason: 'interrupted', attemptId: attempt.id })).toMatchObject({ run: { state: 'working' }, attempts: [{ state: 'interrupted', reason: null }] });
     // Отменяет попытку движок, когда сохранит её работу.
     await recordFlowAttempt(workDb(), system(), attempt.id, 'cancel', { reason: 'cancelled' });

@@ -4,7 +4,7 @@
  * проход продолжает с записанного места, а где исход не доказан, останавливается. Проект идёт одним проходом за раз, в
  * порядке Start: копию второй задачи не готовят, пока готовится копия первой.
  */
-import { PROCESS_STOPPED, RESET_UNKNOWN, STOPPED_BY_PERSON } from './actions.js';
+import { DELIVERY_UNKNOWN, PROCESS_STOPPED, RESET_UNKNOWN, STOPPED_BY_PERSON } from './actions.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { access, constants, lstat, statfs } from 'node:fs/promises';
@@ -249,6 +249,14 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     return false;
   }
 
+  /** Какой станет голова запуска со снимком попытки. Время, автор и текст постоянные: повтор даёт тот же коммит. */
+  async function joined(projectPath: string, attempt: FlowAttempt, run: FlowRun, { sha, at }: { sha: string; at: string }): ReturnType<typeof mergePart> {
+    const part = run.parts.find(({ id }) => id === attempt.part);
+    if (part === undefined) return { sha };
+    const message = `${readTask(db(), attempt.projectId, attempt.taskId)!.number}: merge ${part.title}`;
+    return mergePart(projectPath, { head: run.headSha!, sha, author: AUTHOR, date: at, message });
+  }
+
   async function complete(projectPath: string, attempt: FlowAttempt): Promise<void> {
     const run = attempt.runId === null ? null : readFlowRun(db(), attempt.runId);
     if (run !== null && !mayFinish(run, attempt)) return;
@@ -257,11 +265,9 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     if (attempt.stage === 'develop') {
       if (await moved(projectPath, run!, attempt.id)) return;
       const saved = await capture(projectPath, attempt).then(async (taken) => {
-        const part = run!.parts.find(({ id }) => id === attempt.part);
-        if (!('sha' in taken) || part === undefined) return taken;
-        copyBytes = await duSize(path.resolve(projectPath, attempt.copyPath!));
-        const message = `${readTask(db(), attempt.projectId, attempt.taskId)!.number}: merge ${part.title}`;
-        return { key: taken.key, ...await mergePart(projectPath, { head: run!.headSha!, sha: taken.sha, author: AUTHOR, date: taken.at, message }) };
+        if (!('sha' in taken)) return taken;
+        if (flowRunsBeside(attempt)) copyBytes = await duSize(path.resolve(projectPath, attempt.copyPath!));
+        return { key: taken.key, ...await joined(projectPath, attempt, run!, taken) };
       });
       if ('conflicts' in saved) {
         if (!mayFinish(readFlowRun(db(), run!.id)!, attempt)) return;
@@ -285,9 +291,9 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     await clean(projectPath, attempt.id);
   }
 
-  const snapshotOf = (attempt: FlowAttempt): { runId: string; attemptId: string; number: number } | null => {
-    const number = attempt.stage === 'develop' ? lastFlowCapture(db(), attempt) : null;
-    return number === null ? null : { runId: attempt.runId!, attemptId: attempt.id, number };
+  const snapshotOf = (attempt: FlowAttempt): { runId: string; attemptId: string; number: number; at: string } | null => {
+    const last = attempt.stage === 'develop' ? lastFlowCapture(db(), attempt) : null;
+    return last === null ? null : { runId: attempt.runId!, attemptId: attempt.id, ...last };
   };
   /** Закрывает сессию конченой попытки и убирает копию. Копию, о которой есть сомнение, оставляет с причиной. */
   async function clean(projectPath: string, attemptId: string): Promise<void> {
@@ -355,11 +361,14 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
 
   /** Когда увидели, что процесс вышел с непрочитанным поручением. */
   const unreadAt = new Map<string, number>();
-  /** Процесс вышел. Поручение, которое напечатали в терминал, а ход по нему не начался, получит поднятая сессия; без него — остановка. */
+  /**
+   * Процесс вышел. Напечатанное поручение, хода по которому не видно, сами не повторяем: агент мог его получить, а второй
+   * запуск платный. Продолжает человек, и «Continue» несёт все его ответы.
+   */
   async function exited(projectPath: string, attempt: FlowAttempt, pending: readonly FlowPendingStep[]): Promise<void> {
     const unread = pending.find(({ receipt }) => receipt?.['sentAt'] != null);
     if (unread === undefined) return died(attempt, PROCESS_STOPPED);
-    // О начатом ходе журнал сессии может сказать и после выхода, а после перезапуска хоста его ещё читают: сразу не повторяем.
+    // О начатом ходе журнал сессии может сказать и после выхода, а после перезапуска хоста его ещё читают.
     const since = unreadAt.get(unread.key);
     if (since === undefined) {
       unreadAt.set(unread.key, Date.now());
@@ -367,8 +376,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     }
     if (since === undefined || Date.now() - since < RESEND_MS) return;
     unreadAt.delete(unread.key);
-    if (attempt.state === 'unknown') await record(attempt, 'started');
-    await settle(attempt, unread.key, 'retry');
+    await died(attempt, DELIVERY_UNKNOWN);
   }
 
   /** Ход кончился без сдачи: один раз просим сдать, потом останавливаемся и зовём человека. */
@@ -432,8 +440,8 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
   }
 
   /**
-   * Голову этой сдачей уже сдвинули, а записать переход не успели: этап закончен, отменять и повторять его нельзя. Только наш
-   * сдвиг: голова — сам снимок или его слияние с прежней головой.
+   * Голову этой сдачей уже сдвинули, а записать переход не успели: этап закончен, отменять и повторять его нельзя. Наш ли это
+   * сдвиг, решает весь коммит, а не его родители: содержимое чужого слияния может быть другим.
    */
   async function landed(projectPath: string, attemptId: string): Promise<boolean> {
     const attempt = readFlowAttempt(db(), attemptId)!;
@@ -442,7 +450,8 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     const head = taken && await readFlowHead(projectPath, run!.id);
     if (!head || head === run!.headSha) return false;
     const sha = await readSnapshotCommit(projectPath, taken!);
-    if (sha === null || (head !== sha && (await readCommit(projectPath, `${head}^1`) !== run!.headSha || await readCommit(projectPath, `${head}^2`) !== sha))) return false;
+    const ours = sha === null ? null : await joined(projectPath, attempt, run!, { sha, at: taken!.at });
+    if (ours === null || !('sha' in ours) || ours.sha !== head) return false;
     await finishFlowStage(db(), commandOf(attempt.projectId), attemptId, head);
     return true;
   }

@@ -785,9 +785,11 @@ const captures = (db: DatabaseSync, attempt: Pick<FlowAttempt, 'id' | 'projectId
       key: String(row['effect_key']), effect: JSON.parse(String(row['payload_json'])) as Extract<FlowEffect, { kind: 'capture' }>, pending: row['state'] === 'pending',
       receipt: row['receipt_json'] === null ? null : JSON.parse(String(row['receipt_json'])) as { head: string; at: string },
     }));
-/** Номер последнего начатого снимка попытки. */
-export const lastFlowCapture = (db: DatabaseSync, attempt: Pick<FlowAttempt, 'id' | 'projectId'>): number | null =>
-  captures(db, attempt).findLast(({ receipt }) => receipt !== null)?.effect.number ?? null;
+/** Последний начатый снимок попытки: номер и время, с которым его снимают. */
+export function lastFlowCapture(db: DatabaseSync, attempt: Pick<FlowAttempt, 'id' | 'projectId'>): Pick<FlowCapture, 'number' | 'at'> | null {
+  const last = captures(db, attempt).findLast(({ receipt }) => receipt !== null);
+  return last === undefined ? null : { number: last.effect.number, at: last.receipt!.at };
+}
 
 /** Берёт незаконченный снимок попытки или заводит следующий. `head` — HEAD копии сейчас; начатый снимок держится своего. */
 export async function beginFlowCapture(db: DatabaseSync, command: TaskCommand, attemptId: string, head: string): Promise<FlowCapture> {
