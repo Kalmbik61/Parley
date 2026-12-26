@@ -3,7 +3,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { SkillCatalog } from '../skills/catalog.js';
 import type { CapacityFacts } from '../work/capacity-report.js';
 import type { ResourceLimits } from '../work/resource-policy.js';
-import type { AttemptChannelRequest, WorkSession } from '../work/types.js';
+import type { WorkSession } from '../work/types.js';
 import path from 'node:path';
 import type { RoleCatalog } from '../roles/types.js';
 import { envName, envValue, LEGACY_STATE_DIR, STATE_DIR, STATE_DIRS } from '../names.js';
@@ -95,8 +95,6 @@ export interface McpContext {
    * (задача 4.2д): это его просьба, а не чужой текст. Только в хосте.
    */
   lettersDelivered?: (request?: { text: string; at: string }) => void;
-  /** Внутренний канал попыток для исполнителя в хосте; в окружении и протоколе его нет. */
-  attempts?: (request: AttemptChannelRequest, signal?: AbortSignal) => Promise<unknown>;
   /** Агенты, расписания и провайдеры человека: исполняет хост, он же решает, выполнить или предложить. Нет — вызов не в хосте. */
   manage?: (request: ManageAgentsRequest) => Promise<ManageAgentsResult>;
   /** Сдача и вопрос этапа флоу: исполняет только хост, отказ — исключение с текстом для агента. В окружении его нет. */

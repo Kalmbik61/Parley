@@ -69,8 +69,6 @@ export async function hostToolContext(
     roleCatalog?: (cwd: string) => Promise<RoleCatalog>;
     /** Сессии отдан чужой текст (`McpContext.lettersDelivered`). */
     lettersDelivered?: (ref: SessionRef, request?: { text: string; at: string }) => void;
-    /** Канал попыток внутри хоста: область задаёт токен, а не аргументы инструмента. */
-    attempts?: (ref: SessionRef, request: unknown, signal?: AbortSignal) => Promise<unknown>;
     /** Агенты, расписания и провайдеры человека (`manage-agents.ts`); область так же даёт токен. */
     manage?: (ref: SessionRef, request: unknown) => Promise<ManageAgentsResult>;
     /** Сдача и вопрос этапа флоу: чья попытка, решает токен сессии. */
@@ -109,7 +107,6 @@ export async function hostToolContext(
     ...(deps.roleCatalog === undefined ? {} : { roleCatalog: deps.roleCatalog }),
     ...(deps.capacity === undefined ? {} : { capacity: () => deps.capacity!(ref) }),
     ...(deps.lettersDelivered === undefined ? {} : { lettersDelivered: (request) => deps.lettersDelivered!(ref, request) }),
-    ...(deps.attempts === undefined ? {} : { attempts: (request, signal) => deps.attempts!(ref, request, signal) }),
     ...(deps.manage === undefined ? {} : { manage: (request) => deps.manage!(ref, request) }),
     ...(deps.flow === undefined ? {} : { flow: (request) => deps.flow!(ref, request) }),
     ...(deps.teamTask === undefined ? {} : { teamTask: (request, callId) => deps.teamTask!(ref, request, callId) }),
