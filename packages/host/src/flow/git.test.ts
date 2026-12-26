@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createWorktree, plannedWorktree, type WorktreeInfo } from '@parley/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { claimCopy, inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, removeFlowCopy, removeUnclaimedCopy, saveArtifacts, takeSnapshot, trackedChanges, type SnapshotInput } from './git.js';
+import { claimCopy, copyLeftovers, discardFlowCopy, inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, removeFlowCopy, removeUnclaimedCopy, saveArtifacts, takeSnapshot, trackedChanges, type SnapshotInput } from './git.js';
 
 // Каждый тест запускает десятки процессов git.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -111,6 +111,7 @@ describe('снимок', () => {
     write(copy.path, '.nx/workspace-data/cache.db', 'cache');
     appendFileSync(path.join(project, '.git/info/exclude'), '\n.omx/\n');
     write(copy.path, 'packages/.omx/state.json', '{}');
+    symlinkSync(root, path.join(copy.path, 'packages/.omc'));
     expect(await taken()).toBe(copy.base);
     expect(await removeFlowCopy(project, copy, snapshot)).toEqual({ removed: true, branchDeleted: true });
 
@@ -130,8 +131,18 @@ describe('снимок', () => {
     const result = await takeSnapshot(input({ number: 2 }));
     expect(result).toMatchObject({ status: 'taken', excluded });
     expect(git(project, 'diff', '--name-only', copy.base, result.status === 'taken' ? result.sha : '').split('\n')).toEqual(['.claude/commands/check.md', 'a.txt']);
-    expect(await removeFlowCopy(project, copy, { ...snapshot, number: 2 })).toEqual({ removed: false, reason: 'excluded', files: excluded });
-    expect(await removeFlowCopy(project, copy, { ...snapshot, number: 2, discardExcluded: true })).toEqual({ removed: true, branchDeleted: true });
+    // Отслеживаемый файл хука сохранён в ссылке и копию не держит.
+    expect(show('refs/parley/flow/run-1/dev-1/2-tree', '.omc/tracked.json')).toBe('v2\n');
+    expect(await removeFlowCopy(project, copy, { ...snapshot, number: 2 })).toEqual({ removed: false, reason: 'excluded', files: excluded.slice(1) });
+    expect(await copyLeftovers(project, copy, { ...snapshot, number: 2 })).toEqual(excluded);
+    const head = git(copy.path, 'rev-parse', 'HEAD');
+    await discardFlowCopy(project, copy, { runId: 'run-1', attemptId: 'dev-1' });
+    expect([existsSync(copy.path), await readCommit(project, `refs/heads/${copy.branch}`), await readCommit(project, 'refs/parley/flow/run-1/dev-1/left')]).toEqual([false, null, head]);
+
+    copy = await newCopy('s-05');
+    write(copy.path, '.omc/tracked.json', 'v3\n');
+    expect(await takeSnapshot(input({ number: 3 }))).toMatchObject({ status: 'taken', sha: copy.base, excluded: ['.omc/tracked.json'] });
+    expect(await removeFlowCopy(project, copy, { ...snapshot, number: 3 })).toEqual({ removed: true, branchDeleted: true });
 
     copy = await newCopy('s-04');
     write(copy.path, 'sub/.omc/project-memory.json', '{}');
@@ -154,6 +165,29 @@ describe('снимок', () => {
     await taken({ number: 2 });
     expect(await removeFlowCopy(project, copy, { ...snapshot, number: 2 })).toEqual(kept);
     expect(await removeFlowCopy(project, copy, { ...snapshot, number: 2, discardExcluded: true })).toEqual({ removed: true, branchDeleted: true });
+  });
+
+  it('под .gitignore: принесённое из проекта без правок не называет, изменённое — называет; build под src — исходники', async () => {
+    appendFileSync(path.join(project, '.git/info/exclude'), '\n.env\n.env.test\nlocal/\nbuild/\nout-tsc/\n');
+    for (const at of [project, copy.path]) {
+      write(at, '.env', 'KEY=1');
+      write(at, '.env.test', 'KEY=1');
+      write(at, 'local/deep/same.json', '{}');
+      write(at, 'local/deep/edited.json', '{}');
+    }
+    write(copy.path, 'build/main.js', 'x');
+    write(copy.path, 'packages/desktop/out-tsc/a.js', 'x');
+    await taken();
+    expect(await copyLeftovers(project, copy, snapshot)).toEqual([]);
+    write(copy.path, '.env.test', 'KEY=2');
+    write(copy.path, 'local/deep/edited.json', '[]');
+    write(copy.path, 'src/build/plan.ts', 'x');
+    const files = ['.env.test', 'local/deep/edited.json', 'src/build/'];
+    expect(await copyLeftovers(project, copy, snapshot)).toEqual(files);
+    expect(await removeFlowCopy(project, copy, snapshot)).toMatchObject({ removed: false, reason: 'excluded' });
+    for (const [name, text] of [['.env.test', 'KEY=1'], ['local/deep/edited.json', '{}']] as const) write(copy.path, name, text);
+    rmSync(path.join(copy.path, 'src'), { recursive: true });
+    expect(await removeFlowCopy(project, copy, snapshot)).toEqual({ removed: true, branchDeleted: true });
   });
 
   it('повтор берёт ту же ссылку и копию не читает; без изменений снимок — сама база', async () => {
@@ -528,6 +562,23 @@ describe('уборка', () => {
     expect(git(other.path, 'rev-parse', ':only-staged.txt')).toBe(blob);
     expect(await removeFlowCopy(project, copy, snapshot)).toEqual({ removed: true, branchDeleted: true });
     expect(git(other.path, 'status', '--porcelain')).toBe('A  only-staged.txt');
+  });
+
+  it('оставленная копия: список называет всё, чего нет в результате; чужую папку на её месте не читает и не убирает', async () => {
+    write(copy.path, 'a.txt', 'saved\n');
+    await taken();
+    write(copy.path, 'a.txt', 'late\n');
+    write(copy.path, 'staged.txt', 'only in the index\n');
+    git(copy.path, 'add', 'staged.txt');
+    rmSync(path.join(copy.path, 'staged.txt'));
+    write(copy.path, 'ignored/data.json', '{}');
+    write(copy.path, '.omc/noise.json', '{}');
+    expect(await copyLeftovers(project, copy, snapshot)).toEqual(['a.txt', 'ignored/', 'staged.txt']);
+    const owner = { runId: 'run-1', attemptId: 'dev-1' };
+    rmSync(path.join(git(copy.path, 'rev-parse', '--absolute-git-dir'), 'parley-flow'));
+    await expect(copyLeftovers(project, copy, snapshot)).rejects.toMatchObject({ code: 'copy-replaced' });
+    await expect(discardFlowCopy(project, copy, owner)).rejects.toMatchObject({ code: 'copy-replaced' });
+    expect(existsSync(path.join(copy.path, 'a.txt'))).toBe(true);
   });
 
   it('чужая копия на том же месте не удаляется, ветка в другой рабочей копии остаётся открытой', async () => {

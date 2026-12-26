@@ -13,7 +13,7 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
-import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -47,12 +47,17 @@ const HOOK_DIRS = ['.omc', '.omx', '.nx/workspace-data'];
  * изменил в отслеживаемом, снимок называет.
  */
 const SERVICE_DIRS = [...STATE_DIRS, ...HOOK_DIRS];
-const SERVICE_EXCLUDES = SERVICE_DIRS.map((dir) => `:(exclude,glob)**/${dir}/**`);
+/** Вместо папки может стоять ссылка: маска берёт и само имя. */
+const masksOf = (dirs: readonly string[], magic: string): string[] => dirs.flatMap((dir) => [`:(${magic})**/${dir}`, `:(${magic})**/${dir}/**`]);
+const SERVICE_EXCLUDES = masksOf(SERVICE_DIRS, 'exclude,glob');
 /** Игнорируемое, которое появляется само: зависимости, сборка, кэши, журналы и то, что пишет себе Claude Code. */
 const ORDINARY_DIRS = new Set([
-  'node_modules', 'bower_components', 'vendor', '.venv', 'venv', 'dist', 'build', 'out', 'target', 'bin', 'obj', 'coverage', '.nyc_output', 'logs', 'tmp',
+  'node_modules', 'bower_components', '.venv', 'venv', 'dist', 'obj', 'out-tsc', 'coverage', '.nyc_output', 'test-results', 'playwright-report', 'logs', 'tmp',
   '.next', '.nuxt', '.svelte-kit', '.turbo', '.nx', '.cache', '.parcel-cache', '.vite', '.gradle', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox',
 ]);
+/** Так называют и папку исходников: под `src` она не обычная. */
+const BUILD_DIRS = new Set(['build', 'bin', 'out', 'target', 'vendor']);
+const isOrdinary = (name: string): boolean => name.split('/').some((part, i, parts) => ORDINARY_DIRS.has(part) || (BUILD_DIRS.has(part) && !parts.slice(0, i).includes('src')));
 const ORDINARY_FILE = /\.(?:log|pyc|tsbuildinfo)$|(?:^|\/)(?:\.DS_Store|\.eslintcache)$/;
 const CLAUDE_FILE = /^\.claude\/(?:settings\.local\.json|scheduled_tasks\.(?:lock|json)|agent-registry\.json|assistant-daemon-state\.json|first-run|routines|worktrees|checkpoints|mailbox|agent-memory-local)(?:\/|$)/;
 
@@ -69,7 +74,7 @@ function git(cwd: string, args: readonly string[], { env, input }: GitOptions = 
     child.stdin?.end(input);
   });
 }
-const isInside = (dirs: readonly string[]) => (name: string): boolean => dirs.some((dir) => `/${name}`.includes(`/${dir}/`));
+const isInside = (dirs: readonly string[]) => (name: string): boolean => dirs.some((dir) => `/${name}/`.includes(`/${dir}/`));
 const isServiceFile = isInside(SERVICE_DIRS);
 const isHookFile = isInside(HOOK_DIRS);
 const text = async (output: Promise<Buffer>): Promise<string> => (await output).toString('utf8').trim();
@@ -471,6 +476,14 @@ async function excludedFiles(projectPath: string, ref: string, sha: string): Pro
   return fields(await git(projectPath, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', sha, `${ref}-tree`]));
 }
 
+/** Из них — о чём решает человек. Файл хука, который проект отслеживает, хук меняет сам: правка сохранена в `-tree`, копию она не держит. */
+async function unsettledFiles(projectPath: string, ref: string, base: string): Promise<string[]> {
+  const files = await excludedFiles(projectPath, ref, ref);
+  if (!files.some(isHookFile)) return files;
+  const known = new Set((await treeEntries(projectPath, base)).map((entry) => entry.name));
+  return files.filter((name) => !isHookFile(name) || !known.has(name));
+}
+
 // --- Внутренняя голова и выданная ветка ---
 
 export const readFlowHead = (projectPath: string, runId: string): Promise<string | null> => readCommit(projectPath, flowRef(runId, 'head'));
@@ -600,7 +613,7 @@ export type RemoveFlowCopyResult =
   /** Папки нет, а git её помнит: диск мог быть отключён. */
   | { removed: false; reason: 'missing' }
   | { removed: false; reason: 'changed'; changed: ('head' | 'index' | 'files')[] }
-  /** Этого нет в снимке: служебные файлы, которые исполнитель добавил или изменил, и новые игнорируемые. Решает человек. */
+  /** Этого нет в снимке: новые файлы хуков, добавленные в git, правки файлов Parley и новые игнорируемые. Решает человек. */
   | { removed: false; reason: 'excluded'; files: string[] }
   /** Снимка нет, а исполнитель что-то изменил: в копии единственный экземпляр работы. */
   | { removed: false; reason: 'unsaved' }
@@ -644,13 +657,13 @@ export async function removeFlowCopy(
     if (snapshot === 'none' && changed.length > 0) return { removed: false, reason: 'unsaved' };
     if (ref !== null && saved !== null) changed.push(...await changedSince(projectPath, copy, settled ? saved.full : `${ref}-index`, saved.full));
     if (changed.length > 0) return { removed: false, reason: 'changed', changed };
-    const excluded = snapshot === null ? [] : [...(ref === null ? [] : await excludedFiles(projectPath, ref, ref)), ...await ignoredFiles(projectPath, copy)];
+    const excluded = snapshot === null ? [] : [...(ref === null ? [] : await unsettledFiles(projectPath, ref, copy.base)), ...await ignoredFiles(projectPath, copy)];
     if (excluded.length > 0 && taken?.discardExcluded !== true) return { removed: false, reason: 'excluded', files: excluded };
     try {
       const at = await openCopy(projectPath, copy);
       if (saved !== null) await git(at.dir, [...at.pin, 'reset', '--mixed', '--quiet', saved.full]);
       // Служебный шум: снимок его и не берёт.
-      await git(at.dir, [...at.pin, 'clean', '-fdxq', '--', ...(saved === null ? HOOK_DIRS : SERVICE_DIRS).map((name) => `:(glob)**/${name}/**`)]);
+      await git(at.dir, [...at.pin, 'clean', '-fdxq', '--', ...masksOf(saved === null ? HOOK_DIRS : SERVICE_DIRS, 'glob')]);
       await git(projectPath, ['worktree', 'remove', ...(snapshot === null ? ['--force'] : []), '--', copy.path]);
     } catch (error) {
       if (snapshot === 'none') return { removed: false, reason: 'unsaved' };
@@ -667,6 +680,47 @@ export async function removeFlowCopy(
   if ((current !== tip && current !== saved?.full) || copies.some((one) => one.branchRef === branchRef)) return { removed: true, branchDeleted: false };
   await git(projectPath, ['update-ref', '-d', branchRef, current]);
   return { removed: true, branchDeleted: true };
+}
+
+/** Файлы копии, которых нет в результате: сверяет саму копию со снимком, а без снимка — с базой. Шум хуков и обычное игнорируемое не в счёт. */
+export async function copyLeftovers(projectPath: string, copy: WorktreeInfo, snapshot: Pick<SnapshotInput, 'runId' | 'attemptId' | 'number'> | null): Promise<string[]> {
+  const saved = snapshot && await readSnapshot(projectPath, flowRef(snapshot.runId, snapshot.attemptId, String(snapshot.number)));
+  const at = await openCopy(projectPath, copy);
+  const temp = await mkdtemp(path.join(tmpdir(), 'parley-flow-'));
+  try {
+    const file = path.join(temp, 'index');
+    const index = await copyIndex(at, file);
+    if (index === null) {
+      await rm(file, { force: true });
+      await indexGit(at, file)(['read-tree', copy.base]);
+    }
+    const base = await treeEntries(projectPath, copy.base);
+    const { full, entries, contested } = await buildTree(at, file, base, temp);
+    const [names, contents] = [new Set(entries.map((entry) => entry.name)), new Set([...entries, ...base].map((entry) => entry.oid))];
+    return [...new Set([
+      ...fields(await git(projectPath, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', saved?.sha ?? copy.base, full])),
+      ...contested.flatMap((item) => item.path ?? []),
+      ...(index?.entries ?? []).filter((entry) => !names.has(entry.name) && !isHookFile(entry.name) && !contents.has(entry.oid)).map((entry) => entry.name),
+      ...await ignoredFiles(projectPath, copy),
+    ])].sort();
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}
+
+/** Убирает оставленную копию вместе с файлами: человек видел их список и согласился. Коммиты исполнителя остаются в ссылке `left`. */
+export async function discardFlowCopy(projectPath: string, copy: WorktreeInfo, owner: Pick<SnapshotInput, 'runId' | 'attemptId'>): Promise<void> {
+  const at = await openCopy(projectPath, copy);
+  const head = await text(git(at.dir, [...at.pin, 'rev-parse', '--verify', 'HEAD^{commit}']));
+  if (head !== copy.base && await keepRef(projectPath, flowRef(owner.runId, owner.attemptId, 'left'), head) !== head) {
+    throw new FlowGitError('ref-taken', `The commits of ${owner.attemptId} could not be kept`);
+  }
+  await git(projectPath, ['worktree', 'remove', '--force', '--', copy.path]);
+  const branchRef = `refs/heads/${copy.branch}`;
+  const tip = await readCommit(projectPath, branchRef);
+  if (tip !== null && (tip === head || tip === copy.base) && !(await listCopies(projectPath)).some((one) => one.branchRef === branchRef)) {
+    await git(projectPath, ['update-ref', '-d', branchRef, tip]);
+  }
 }
 
 /**
@@ -691,6 +745,7 @@ export async function removeUnclaimedCopy(projectPath: string, copy: WorktreeInf
 /**
  * Новое под `.gitignore`, кроме обычного: снимок такое не берёт, `git status` не показывает, а копия — единственное место, где оно
  * есть. Папку, закрытую целиком, git называет одной строкой; `.claude` и `.agents` смотрим по файлам: туда Parley ставит свои навыки.
+ * Такое же, как в папке проекта, не в счёт: его принёс `.worktreeinclude`.
  */
 async function ignoredFiles(projectPath: string, copy: WorktreeInfo): Promise<string[]> {
   const at = await openCopy(projectPath, copy);
@@ -698,8 +753,24 @@ async function ignoredFiles(projectPath: string, copy: WorktreeInfo): Promise<st
   const agents = ['.claude', '.agents'];
   const names = status.filter((line) => line.startsWith('!! ')).map((line) => line.slice(3)).filter((name) => !agents.includes(name.split('/')[0]!));
   names.push(...fields(await git(at.dir, [...at.pin, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', ...agents])));
-  return names.filter((name) => !isServiceFile(`${name}/`) && !name.split('/').some((part) => ORDINARY_DIRS.has(part)) && !ORDINARY_FILE.test(name)
-    && !CLAUDE_FILE.test(name) && !isBuiltinSkillPath(name));
+  const found = names.filter((name) => !isServiceFile(name) && !isOrdinary(name) && !ORDINARY_FILE.test(name) && !CLAUDE_FILE.test(name) && !isBuiltinSkillPath(name));
+  const own: string[] = [];
+  for (const name of found) own.push(...await unlike(at.dir, path.resolve(projectPath), name));
+  return own;
+}
+
+/** Что из `name` не совпадает с таким же путём в `project`. Папки там нет — она называется целиком. */
+async function unlike(dir: string, project: string, name: string): Promise<string[]> {
+  const [mine, theirs] = [path.join(dir, name), path.join(project, name)];
+  const [here, there] = [await lstat(mine), await lstat(theirs).catch(() => null)];
+  if (here.isDirectory() && there?.isDirectory()) {
+    const inside: string[] = [];
+    for (const entry of await readdir(mine)) inside.push(...await unlike(dir, project, path.posix.join(name, entry)));
+    return inside;
+  }
+  const same = here.isSymbolicLink() ? there?.isSymbolicLink() === true && await readlink(mine) === await readlink(theirs)
+    : here.isFile() && there?.isFile() === true && here.size === there.size && await hashFile(mine) === await hashFile(theirs);
+  return same ? [] : [name];
 }
 
 /** Что изменилось в индексе и файлах копии после снимка; `saved` — коммит `-tree`. */

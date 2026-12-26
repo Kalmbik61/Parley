@@ -4,8 +4,9 @@
  * проход продолжает с записанного места, а где исход не доказан, останавливается. Проект идёт одним проходом за раз, в
  * порядке Start: копию второй задачи не готовят, пока готовится копия первой.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   FLOW_ROLE_DRAFTS, TASK_SYSTEM, beginFlowCapture, beginFlowStage, buildFlowBrief, finishFlowStage, finishFlowStop, flowAnswers, flowAttemptEnded, flowRemarks, flowReminded, keepFlowCopy, knownTaskProject,
@@ -22,8 +23,9 @@ import { hostText, type HostText } from '../host-text.js';
 import type { Log } from '../log.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
+import { duSize } from '../worktrees/worktree-sweeper.js';
 import type { FlowEngine } from './actions.js';
-import { inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, readProjectHead, removeFlowCopy, removeUnclaimedCopy, sessionBranches, takeSnapshot } from './git.js';
+import { FlowGitError, copyLeftovers, discardFlowCopy, inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, readProjectHead, removeFlowCopy, removeUnclaimedCopy, sessionBranches, takeSnapshot } from './git.js';
 import type { FlowLaunches } from './launch.js';
 import { createFlowOrchestrator, english, type FlowAgent } from './orchestrator.js';
 import { closeFlowProcess, closeLostProcess, copyProcesses } from './processes.js';
@@ -226,6 +228,10 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     await clean(projectPath, attempt.id);
   }
 
+  const snapshotOf = (attempt: FlowAttempt): { runId: string; attemptId: string; number: number } | null => {
+    const number = attempt.stage === 'develop' ? lastFlowCapture(db(), attempt) : null;
+    return number === null ? null : { runId: attempt.runId!, attemptId: attempt.id, number };
+  };
   /** Закрывает сессию конченой попытки и убирает копию. Копию, о которой есть сомнение, оставляет с причиной. */
   async function clean(projectPath: string, attemptId: string): Promise<void> {
     const attempt = readFlowAttempt(db(), attemptId)!;
@@ -233,10 +239,13 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     if (ref === null || copy === null) return;
     try {
       await sessions.close(ref);
-      const number = attempt.stage === 'develop' ? lastFlowCapture(db(), attempt) : null;
-      const removed = await removeFlowCopy(projectPath, copy, attempt.stage !== 'develop' ? null : number === null ? 'none' : { runId: attempt.runId!, attemptId, number });
-      const reason = removed.removed ? null : `copy kept: ${removed.reason}${removed.reason === 'excluded' ? ` ${removed.files.join(', ')}` : ''}`.slice(0, 500);
-      if (reason !== null && attempt.reason !== reason) await keepFlowCopy(db(), commandOf(attempt.projectId), attemptId, reason);
+      const taken = snapshotOf(attempt);
+      const removed = await removeFlowCopy(projectPath, copy, attempt.stage === 'develop' ? taken ?? 'none' : null);
+      if (removed.removed) return;
+      const files = await copyLeftovers(projectPath, copy, taken).catch(() => []);
+      const reason = [`copy kept: ${removed.reason}`, files.join(', ')].filter(Boolean).join(' ').slice(0, 500);
+      if (attempt.reason === reason) return;
+      await keepFlowCopy(db(), commandOf(attempt.projectId), attemptId, reason, { why: removed.reason, files: files.slice(0, 200), total: files.length, bytes: await duSize(path.resolve(projectPath, copy.path)) });
     } catch (error) {
       deps.log.warn('копия этапа не убрана', { attemptId, error: String(error) });
     }
@@ -567,6 +576,25 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       const going = (): boolean => ['starting', 'running', 'unknown'].includes(readFlowAttempt(db(), attemptId)!.state);
       if (going()) await died(readFlowAttempt(db(), attemptId)!, 'stopped by the person').catch((error: unknown) => { if (going()) throw error; });
       wake(projectPath);
+    },
+    async removeCopy(projectPath, attemptId, seen) {
+      const attempt = readFlowAttempt(db(), attemptId);
+      const [ref, copy] = attempt ? [refOf(projectPath, attempt), copyOf(attempt)] : [null, null];
+      if (!attempt || !ref || !copy || attempt.projectId !== projectOf(projectPath) || !flowAttemptEnded(attempt.state) || busy(ref)) throw new HostError('conflict', hostText('flowStepStale'));
+      const folder = path.resolve(projectPath, copy.path);
+      const working = await copyProcesses(folder);
+      if (working?.length) throw new HostError('conflict', hostText('flowCopyBusy', { pid: working.join(', '), path: folder }));
+      try {
+        const files = await copyLeftovers(projectPath, copy, snapshotOf(attempt));
+        const now = createHash('sha256').update(JSON.stringify(files)).digest('hex');
+        if (seen !== now) return { removed: false, path: folder, files, bytes: await duSize(folder), seen: now };
+        await discardFlowCopy(projectPath, copy, { runId: attempt.runId ?? attempt.id, attemptId });
+      } catch (error) {
+        if (error instanceof FlowGitError && error.code === 'copy-replaced') throw new HostError('conflict', hostText('flowCopyForeign', { path: folder }));
+        throw error;
+      }
+      await keepFlowCopy(db(), commandOf(attempt.projectId), attemptId, 'copy removed by the person');
+      return { removed: true };
     },
     branchHead: (projectPath, branch) => readCommit(projectPath, `refs/heads/${branch}`),
   };

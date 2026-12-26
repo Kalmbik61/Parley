@@ -60,7 +60,7 @@ export interface WorktreeSweeper {
 }
 
 /** `du -sk -- <dir>` без оболочки; любой сбой — `null`. */
-function duSize(dir: string): Promise<number | null> {
+export function duSize(dir: string): Promise<number | null> {
   return new Promise((resolve) => {
     execFile('du', ['-sk', '--', dir], (error, stdout) => {
       const kib = error === null ? Number.parseInt(stdout, 10) : Number.NaN;
