@@ -21,12 +21,13 @@ import {
 } from '../rooms/rooms-service.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
 
-import { ENGINE, HUMAN, updateMap, workExists, setRoomMode, requireOpenRoom, lateDefect,
+import { ENGINE, HUMAN, updateMap, workExists, setRoomMode, requireOpenRoom, lateDefect, liveLead,
   cancelRoomPlan, updatePlanItem, submitPlanItem, verifyPlanItem, capturePlanNotice,
   reservePlanEffects, reconcileRoomPlans, readMap, summarizePlanEffects, PlanConflictError, RoomRuleError } from '@parley/core';
 import type { PlanMethodName, PlanMethodParams, PlanActionResult } from '@parley/protocol';
 import { HostError } from '../errors.js';
 import type { PlanEffectsService } from '../rooms/plan-effects.js';
+import { closeRetiredPlan } from '../rooms/retired-plans.js';
 
 // Журнал задержек (спека диагностики, A4): записи с `op`, только длины и идентификаторы — ни названия комнаты, ни текста письма.
 export const roomsCreate: Handler<'rooms.create'> = async (params, { host }) => {
@@ -107,7 +108,7 @@ export const plansResumeAutonomous: Handler<'plans.resumeAutonomous'> = async pa
 };
 
 class NoChange extends Error {}
-export function createPlanHandlers(effects: PlanEffectsService, engine?: Pick<import('../rooms/autonomous-engine.js').AutonomousEngine, 'cancel'>): { [M in PlanMethodName]: Handler<M> } {
+export function createPlanHandlers(effects: PlanEffectsService, sessions: Pick<SessionsService, 'close'>): { [M in PlanMethodName]: Handler<M> } {
   async function mutate<M extends PlanMethodName>(name: M, params: PlanMethodParams<M>): Promise<PlanActionResult> {
     const { projectPath, workId } = params;
     if (!workExists(projectPath, workId)) throw new HostError('not_found', hostText('workspaceUnavailable'));
@@ -117,9 +118,10 @@ export function createPlanHandlers(effects: PlanEffectsService, engine?: Pick<im
         if (name === 'plans.cancel') {
           const input = params as PlanMethodParams<'plans.cancel'>;
           const plan = (await readMap(projectPath, workId)).plans?.find(plan => plan.id === input.planId);
+          // Мимо проверки «Workspace не в архиве» ниже: план снятого режима закрывают и там.
           if (plan?.mode === 'autonomous') {
-            if (!engine) throw new HostError('internal', hostText('engineUnavailable'));
-            await engine.cancel(input);
+            await closeRetiredPlan(input, sessions);
+            throw new NoChange();
           }
         }
         await updateMap(projectPath, workId, (map, letters) => {
@@ -133,7 +135,8 @@ export function createPlanHandlers(effects: PlanEffectsService, engine?: Pick<im
               const source = written.at(-1);
               if (source === undefined) throw new NoChange();
               messageId = source;
-              capturePlanNotice(map, letters, input.roomId, 'mode', source);
+              // Из снятого режима переводят и комнату без живых участников: предупреждать о новом режиме там некого.
+              if (liveLead(map, map.rooms.find(room => room.id === input.roomId)!) !== null) capturePlanNotice(map, letters, input.roomId, 'mode', source);
               break;
             }
             case 'plans.update': {
@@ -171,8 +174,6 @@ export function createPlanHandlers(effects: PlanEffectsService, engine?: Pick<im
             }
             case 'plans.cancel': {
               const input = params as PlanMethodParams<'plans.cancel'>;
-              const plan = map.plans?.find(plan => plan.id === input.planId);
-              if (plan?.mode === 'autonomous' && plan.rev === input.rev && plan.status === 'cancelled') break;
               cancelRoomPlan(map,letters,input.planId,input.rev,HUMAN); break;
             }
           }
@@ -181,7 +182,8 @@ export function createPlanHandlers(effects: PlanEffectsService, engine?: Pick<im
       } catch (error) {
         if (!(error instanceof NoChange)) {
           if (error instanceof PlanConflictError) throw new HostError('conflict', hostText('planChanged'));
-          if (error instanceof RoomRuleError) throw new HostError('bad_request', error.message.startsWith('autonomous-plan-needs-engine-cancel:') ? hostText('cancelAutonomousFirst') : hostText('planActionForbidden'));
+          if (error instanceof HostError) throw error;
+          if (error instanceof RoomRuleError) throw new HostError('bad_request', error.message.startsWith('retired-plan-open:') ? hostText('closeRetiredPlanFirst') : hostText('planActionForbidden'));
           throw new HostError('internal', hostText('planSaveFailed'));
         }
       }

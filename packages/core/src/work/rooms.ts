@@ -2,7 +2,7 @@ import type { RecipeSnapshot } from '../recipes/types.js';
 import { cleanInline } from '../text-clean.js';
 import type { LetterTx } from './letter-store.js';
 import { maxNumber } from './map.js';
-import { activeRoomPlan, cancelActiveRoomPlan } from './plans.js';
+import { activeRoomPlan, assertNoRetiredPlan, cancelActiveRoomPlan } from './plans.js';
 import { settleEffectText } from './stored-texts.js';
 import { sessionMention, sessionTag } from './thread.js';
 import { traceDeletedRoom } from './trial-trace.js';
@@ -62,7 +62,8 @@ export const ROOM_TITLE_MAX = 120;
 export function addRoom(map: WorkMap, init: NewRoom, at = new Date().toISOString()): Room {
   const lead = init.lead ?? null;
   const title = cleanInline(init.title, ROOM_TITLE_MAX);
-  if (init.mode !== undefined && !['discussion', 'free', 'checklist', 'verified', 'autonomous'].includes(init.mode)) throw new RoomRuleError('invalid room mode');
+  if (init.mode === 'autonomous') throw new RoomRuleError(AUTONOMOUS_REMOVED);
+  if (init.mode !== undefined && !['discussion', 'free', 'checklist', 'verified'].includes(init.mode)) throw new RoomRuleError('invalid room mode');
   // Проверки до `nextRoomId`: отказ не должен тратить номер комнаты.
   if (title === '') throw new RoomRuleError('room title is empty');
   if (lead !== null && (lead === HUMAN || !init.members.includes(lead))) {
@@ -314,10 +315,21 @@ function findRoom(map: WorkMap, roomId: string): Room {
  * его не зовут. `addSystemMessage` и `letters.add` проверки не делают: строки об архивации и возврате должны проходить.
  */
 export function requireOpenRoom(map: WorkMap, roomId: string): Room {
+  const room = requireUnarchivedRoom(map, roomId);
+  // Комната снятого режима только читается. Мимо запрета идут архив, удаление, название и перевод в другой режим.
+  if (room.mode === 'autonomous') throw new RoomRuleError(`room ${roomId} is read-only: Autonomous mode was removed. Only the human can continue the room in another mode`);
+  return room;
+}
+
+/** Комната не в архиве; режим не важен: из снятого режима человек её переводит (`setRoomMode`). */
+export function requireUnarchivedRoom(map: WorkMap, roomId: string): Room {
   const room = findRoom(map, roomId);
   if (isRoomArchived(room)) throw new RoomRuleError(`room ${roomId} is archived: only the human can reopen it`);
   return room;
 }
+
+/** Отказ завести комнату или рецепт в снятом режиме. */
+export const AUTONOMOUS_REMOVED = 'Autonomous mode was removed: use Flow, or another room mode';
 
 /**
  * Края названия: пробелы и невидимые символы формата (ZWSP, ZWNJ, ZWJ, WJ, BOM) — то же правило, что у названия
@@ -439,6 +451,7 @@ export function setRoomLead(
  */
 export function deleteRoom(map: WorkMap, letters: LetterTx, roomId: string, at = new Date().toISOString()): Message[] {
   const room = findRoom(map, roomId);
+  assertNoRetiredPlan(map, roomId);
   const plans = new Set((map.plans ?? []).filter((plan) => plan.roomId === roomId).map((plan) => plan.id));
   const { work } = map;
   // Опыт с пакетом состояния: участие сессий опыта сохраняется той же записью карты, пока комната и её лента на месте.

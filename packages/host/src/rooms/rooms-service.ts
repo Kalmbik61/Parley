@@ -10,7 +10,6 @@
  * допускает. Сбой записи (лок, диск) остаётся своим кодом.
  */
 
-import { resolveAutonomousProposal } from './autonomous-engine.js';
 import { planCards } from './plan-effects.js';
 import {
   addMember,
@@ -34,6 +33,7 @@ import {
   renameRoom,
   reopenRoom,
   requireOpenRoom,
+  resolveProposal,
   RoomRuleError,
   setRoomLead,
   setRoomOwner,
@@ -71,7 +71,7 @@ function assertDeliverable(map: WorkMap, sessionId: string): void {
  * устаревший ответ на решение (`ProposalConflictError`) — `conflict`. Остальное летит как есть.
  */
 function asHostError(error: unknown): unknown {
-  if (error instanceof RoomRuleError) return bad(error.message);
+  if (error instanceof RoomRuleError) return bad(error.message.startsWith('retired-plan-open:') ? hostText('closeRetiredPlanFirst') : error.message);
   if (error instanceof ProposalConflictError || error instanceof PlanConflictError) return new HostError('conflict', error.message);
   return error;
 }
@@ -115,15 +115,20 @@ export async function createHumanRoom(input: Params<'rooms.create'>): Promise<st
       throw bad(hostText('roomInvalidOrigin'));
     }
 
-    const room = addRecipeRoom(map, letters, {
-      title: input.title,
-      creator: HUMAN,
-      ownerId: null,
-      members,
-      lead,
-      ...(input.mode === undefined ? {} : { mode: input.mode }),
-      ...(input.recipe === undefined ? {} : { recipe: input.recipe }),
-    });
+    let room: Room;
+    try {
+      room = addRecipeRoom(map, letters, {
+        title: input.title,
+        creator: HUMAN,
+        ownerId: null,
+        members,
+        lead,
+        ...(input.mode === undefined ? {} : { mode: input.mode }),
+        ...(input.recipe === undefined ? {} : { recipe: input.recipe }),
+      });
+    } catch (error) {
+      throw asHostError(error);
+    }
     roomId = room.id;
     if (origin !== undefined) addRoomOriginMessage(map, letters, room.id, origin);
     if (input.quiet !== true) {
@@ -245,7 +250,7 @@ export async function resolveRoomProposal(input: Params<'rooms.resolveProposal'>
       const accepting = completion?.plan?.id;
       const revision = () => map.plans?.find(row => row.id === accepting)?.rev;
       const before = revision();
-      messageId = resolveAutonomousProposal(map, letters, roomId, proposalId, action, { note, rev, ...(planId === undefined ? {} : { planId }), ...(planRev === undefined ? {} : { planRev }) });
+      messageId = resolveProposal(map, letters, roomId, proposalId, action, { note, rev, ...(planId === undefined ? {} : { planId }), ...(planRev === undefined ? {} : { planRev }) }).messageId;
       if (action === 'return' && completion?.kind === 'completion')
         capturePlanNotice(map, letters, roomId, 'completion-returned', messageId, completion.planId);
       // Устаревшую поправку приём возвращает на доработку: ревизия прежняя, и набор карточек тоже.

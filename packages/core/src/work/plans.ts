@@ -5,7 +5,9 @@ import {
   isMember,
   isRoomClosed,
   liveLead,
+  AUTONOMOUS_REMOVED,
   requireOpenRoom,
+  requireUnarchivedRoom,
   RoomRuleError,
 } from "./rooms.js";
 import { capturePlanSnapshot } from "./plan-snapshots.js";
@@ -15,6 +17,7 @@ import {
   planItemSatisfied,
   planSubmission,
 } from "./plan-state.js";
+import { isEngineSession } from "./own-session.js";
 import { hasDigestOnly } from "./stored-texts.js";
 import { ENGINE, HUMAN } from "./types.js";
 import type {
@@ -838,56 +841,78 @@ export function cancelRoomPlan(
 }
 /** Отмена живого плана: статус, слот решения, снимок и строка ленты — общий шаг `cancelRoomPlan` и архивации комнаты. */
 function cancelPlan(draft: WorkMap, letters: LetterTx, plan: RoomPlan, at: string): void {
-  if (
-    plan.mode === "autonomous" &&
-    (plan.autonomous?.halted?.reason !== "human" || !autonomousCleanupComplete(draft, plan))
-  )
-    throw new RoomRuleError(
-      "autonomous-plan-needs-engine-cancel: cancel the autonomous plan first",
-    );
+  assertNoRetiredPlan(draft, plan.roomId);
+  markCancelled(draft, letters, plan, at);
+}
+function markCancelled(draft: WorkMap, letters: LetterTx, plan: RoomPlan, at: string): void {
   plan.status = "cancelled";
   plan.cancelledAt = at;
   planRoom(draft, plan.roomId).proposal = null;
   capturePlanSnapshot(draft, plan, "cancelled");
   addSystemMessage(draft, letters, plan.roomId, `Plan ${plan.id} cancelled`, at);
 }
-function autonomousCleanupComplete(map: WorkMap, plan: RoomPlan): boolean {
-  const a = plan.autonomous;
-  if (!a || a.ops.some((op) => op.state === "intended") || a.budget.reservations.length)
-    return false;
-  const sessions = new Set([
-    ...a.attempts.flatMap((attempt) => [attempt.worker, attempt.verifier]),
-    ...a.ops
-      .filter((op) => op.kind === "create-session" && op.state === "done")
+/** Незакрытый план снятого режима Autonomous. Решает режим плана, а не комнаты: комнату могли перевести раньше. */
+export const openRetiredPlan = (plan: RoomPlan): boolean => plan.mode === "autonomous" && current(plan);
+/** Комнату с таким планом нельзя убрать или перевести: за ним стоят сессии и копии, которые закроет `closeRetiredPlan`. */
+export function assertNoRetiredPlan(map: WorkMap, roomId: string): void {
+  if (map.plans?.some((plan) => plan.roomId === roomId && openRetiredPlan(plan)))
+    throw new RoomRuleError("retired-plan-open: close the Autonomous plan first");
+}
+/**
+ * Незакрытые сессии, которые движок завёл для плана. Сессия, созданная перед самым обрывом, в план попасть не успела:
+ * её узнают по подписи `<план>/<попытка>/<роль>/<операция>`.
+ */
+export function retiredPlanSessions(map: WorkMap, plan: RoomPlan): string[] {
+  const known = new Set<unknown>([
+    ...plan.autonomous!.attempts.flatMap((attempt) => [attempt.worker, attempt.verifier]),
+    ...plan.autonomous!.ops
+      .filter((op) => op.kind === "create-session")
       .map((op) => op.result?.sessionId),
   ]);
-  if (map.sessions.some((session) => sessions.has(session.id) && session.lifecycle !== "closed"))
-    return false;
-  if (
-    !a.ops.some(
-      (op) =>
-        op.kind === "cleanup" &&
-        op.attemptId === null &&
-        ["completion", "cancellation"].includes(String(op.payload.purpose)) &&
-        op.state === "done",
+  return map.sessions
+    .filter(
+      (session) =>
+        session.lifecycle !== "closed" &&
+        (known.has(session.id) ||
+          (isEngineSession(session) && session.label.startsWith(`${plan.id}/`))),
     )
-  )
-    return false;
-  return a.ops.every(
-    (op, index) =>
-      op.kind !== "clone" ||
-      ["engine", "review", "mirror"].includes(String(op.payload.purpose)) ||
-      a.ops
-        .slice(index + 1)
-        .some(
-          (cleanup) =>
-            cleanup.kind === "cleanup" &&
-            cleanup.state === "done" &&
-            (typeof op.payload.dir === "string"
-              ? cleanup.payload.dir === op.payload.dir
-              : cleanup.attemptId === op.attemptId),
-        ),
-  );
+    .map((session) => session.id);
+}
+/**
+ * Человек закрывает план снятого режима. Только запись: сессии уже закрыты, копии удалены (`rooms/retired-plans.ts`).
+ * Работа и комната могут быть в архиве. Повтор для закрытого плана ничего не меняет.
+ */
+export function closeRetiredPlan(
+  map: WorkMap,
+  letters: LetterTx,
+  id: string,
+  rev: number,
+  at = new Date().toISOString(),
+): void {
+  edit(map, (draft) => {
+    const plan = draft.plans!.find((row) => row.id === id && row.mode === "autonomous");
+    if (!plan || plan.rev !== rev) throw new PlanConflictError();
+    if (plan.status === "cancelled") return;
+    if (!current(plan)) throw new PlanConflictError();
+    if (retiredPlanSessions(draft, plan).length > 0)
+      throw new RoomRuleError("sessions of the Autonomous plan are still open");
+    const note = "Autonomous mode was removed; the human closed the plan.";
+    const auto = plan.autonomous!;
+    for (const op of auto.ops)
+      if (op.state === "intended") {
+        op.state = "failed";
+        op.settledAt = at;
+        op.result = { reason: note };
+      }
+    auto.budget.reservations = [];
+    for (const attempt of auto.attempts)
+      if (["starting", "running", "submitted", "checking"].includes(attempt.status)) {
+        attempt.status = "aborted";
+        attempt.endedAt = at;
+        attempt.log.push({ at, by: HUMAN, status: "aborted", note, op: null });
+      }
+    markCancelled(draft, letters, plan, at);
+  }, letters);
 }
 /**
  * Архивация комнаты (`archiveRoom`) отменяет её живой план так же, как человек (`cancelRoomPlan`), но без ревизии и
@@ -921,23 +946,25 @@ export function setRoomMode(
 ): string[] {
   return edit(map, (draft) => {
     const written: string[] = [];
-    const room = requireOpenRoom(draft, roomId);
+    const room = requireUnarchivedRoom(draft, roomId);
     const previous = room.mode ?? "free";
-    const order = ["discussion", "free", "checklist", "verified", "autonomous"];
+    const order = ["discussion", "free", "checklist", "verified"];
+    if (mode === "autonomous") throw new RoomRuleError(AUTONOMOUS_REMOVED);
     if (!order.includes(mode) || !text(reason) || /[\r\n]/.test(reason))
       throw new RoomRuleError("mode change needs a one-line reason");
     if (actor !== HUMAN) {
+      requireOpenRoom(draft, roomId);
       requirePlanLead(draft, room, actor);
       if (order.indexOf(mode) < order.indexOf(previous))
         throw new RoomRuleError("only the human can lower room mode");
-    } else if (isRoomClosed(draft, room))
+    } else if (previous !== "autonomous" && isRoomClosed(draft, room))
       throw new RoomRuleError("room is closed");
     if (previous === mode) return written;
+    assertNoRetiredPlan(draft, roomId);
     const plan = activeRoomPlan(draft, roomId);
     if ((mode === "free" || mode === "discussion") && plan) {
       if (!options.confirmCancel)
         throw new RoomRuleError("confirm active plan cancellation");
-      if (plan.mode === "autonomous") cancelPlan(draft, letters, plan, at);
       plan.status = "cancelled";
       plan.cancelledAt = at;
       capturePlanSnapshot(draft, plan, "cancelled");
@@ -977,7 +1004,7 @@ export function reconcileRoomPlans(
 ): void {
   edit(map, (draft) => {
     for (const plan of draft.plans!.filter(current)) {
-      // Автономный план завершает и убирает только движок, даже когда комната без живых участников.
+      // План снятого режима закрывает только человек: у него могли остаться сессии и копии на диске.
       if (plan.mode === "autonomous") continue;
       const room = planRoom(draft, plan.roomId);
       if (isRoomClosed(draft, room)) {
@@ -1021,7 +1048,7 @@ export function completeRoomPlan(
   edit(map, (draft) => {
     const plan = mutablePlan(draft, id, rev, HUMAN);
     if (
-      (plan.mode !== "verified" && plan.mode !== "autonomous") ||
+      plan.mode !== "verified" ||
       plan.status !== "completing" ||
       !planItemsComplete(plan)
     )
@@ -1031,8 +1058,6 @@ export function completeRoomPlan(
       plan.completionSummary = null;
       return;
     }
-    if (plan.mode === "autonomous" && !autonomousCleanupComplete(draft, plan))
-      throw new PlanConflictError();
     plan.status = "completed";
     plan.completedAt = at;
     plan.completionSummary = summary;

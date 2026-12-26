@@ -99,7 +99,7 @@ describe('reportRecipients', () => {
 
   it('автономная комната: исполнитель без ведущего, автономный ведущий — владельцу', () => {
     const map = mapOf(3);
-    addRoom(map, { mode: 'autonomous', title: 'Room', creator: 's-01', ownerId: 's-03', members: ['s-01', 's-02'], lead: 's-01' });
+    addRoom(map, { title: 'Room', creator: 's-01', ownerId: 's-03', members: ['s-01', 's-02'], lead: 's-01' }).mode = 'autonomous';
     expect(recipients(map, 's-02')).toEqual([]);
     expect(recipients(map, 's-01')).toEqual([{ id: 's-03', as: 'owner', roomId: 'r-01' }]);
   });

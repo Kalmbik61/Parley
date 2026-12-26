@@ -165,7 +165,6 @@ export interface MethodDeps {
   boardDispatch?: BoardDispatchMethodDeps & { dispatcher: Pick<import('../board/dispatcher.js').BoardDispatcher, 'cardChanged' | 'createTask' | 'moveTask' | 'moveTasks' | 'undoMove' | 'undoMoves'> };
   /** One host authority for durable plan delivery and export retries. */
   planEffects?: PlanEffectsService;
-  autonomousEngine?: Pick<import('../rooms/autonomous-engine.js').AutonomousEngine, 'cancel'>;
   /** Selected-checkout derivative history; shared publication stays explicit. */
   history?: HistoryService;
   /** Первое чтение работ хостом и сбор прерванных (их ждут WORKS_GATED_*); без него — сразу. */
@@ -358,7 +357,7 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
     ...createJournalHandlers(deps.works),
     ...createMemoryHandlers(),
     ...createHistoryHandlers(),
-    ...(deps.planEffects ? createPlanHandlers(deps.planEffects, deps.autonomousEngine) : {}),
+    ...(deps.planEffects ? createPlanHandlers(deps.planEffects, deps.sessions) : {}),
     'plans.resumeAutonomous': plansResumeAutonomous as AnyHandler,
     ...(deps.assistant === undefined ? {} : createAssistantHandlers(deps.assistant, deps.assistantJobs)),
     ...createVoiceHandlers(deps.assistantJobs, deps.voice),

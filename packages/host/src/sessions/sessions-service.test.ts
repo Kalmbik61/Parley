@@ -3323,49 +3323,28 @@ describe('setModel(): смена модели (спека нормалайзер
 
 
 describe('agent-created workspace peers', () => {
-  it.each(['codex', 'claude'] as const)('enforces autonomous %s policy and TMPDIR at the actual spawn', async provider => {
-    // The top-level beforeEach already stubs claude; codex needs the same override so the test passes where no Codex CLI is installed (CI).
-    setEnv('PARLEY_CODEX_BIN', STUB);
-    const work = await createWork(project, { title: 'Autonomous launch', goal: '' });
+  it('сессия снятого режима Autonomous не запускается ничем, а закрывается как обычная', async () => {
+    const work = await createWork(project, { title: 'Engine clone', goal: '' });
     const pty = createPtyManager(fakeHost()), spawn = vi.spyOn(pty, 'start');
     const service = createSessionsService(fakeHost(), fakeWorks(), pty, fakeActivity());
-    const attempt = path.join(project, 'attempt');
-    const clone = path.join(attempt, 'clone'); await mkdir(clone, { recursive: true }); await mkdir(path.join(clone, '.parley-tmp'));
-    try {
-      const worker = await service.create({ projectPath: project, workId: work.work.id, provider, label: 'Worker', task: 'Implement', parent: null, requestedBy: ENGINE,
-        deferLaunch: true, workspace: { kind: 'clone', path: clone, branch: 'attempt', sha: 'a'.repeat(40) } });
-      await service.launch(worker, 'launch', { by: ENGINE });
-      const options = spawn.mock.calls.at(-1)![1];
-      expect(options.cwd).toBe(clone);
-      expect(options.env?.TMPDIR).toBe(path.join(clone, '.parley-tmp'));
-      expect(options.env?.HOME).toBe(process.env.HOME);
-      if (provider === 'claude') {
-        expect(options.args).toEqual(expect.arrayContaining(['--permission-mode', 'auto']));
-        expect(options.args).not.toContain('acceptEdits');
-        const file = options.args[options.args.indexOf('--settings') + 1]!;
-        expect(JSON.parse(await readFile(file, 'utf8')).sandbox).toEqual({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true });
-        expect(file).toContain(`/settings/${worker.sessionId}.json`);
-      } else expect(options.args).toEqual(expect.arrayContaining(['approval_policy="never"', 'sandbox_workspace_write.exclude_slash_tmp=true', 'sandbox_workspace_write.exclude_tmpdir_env_var=true']));
-    } finally { await service.stopAll(); }
-  });
-
-  it('persists engine clone cwd and rejects ordinary clone assignment', async () => {
-    const work = await createWork(project, { title: 'Engine clone', goal: '' });
-    const service = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
-    const workspace = { kind: 'clone' as const, path: path.join(project, 'clone'), branch: 'attempts/at-0001', sha: 'a'.repeat(40) };
-    await mkdir(workspace.path);
-    const input = { projectPath: project, workId: work.work.id, provider: 'claude', label: 'Worker', task: 'Implement', parent: null, workspace };
-    await expect(service.create(input)).rejects.toMatchObject({ code: 'bad_request' });
-    const ref = await service.create({ ...input, requestedBy: ENGINE, deferLaunch: true });
-    const session = (await readMap(project, work.work.id)).sessions.find(row => row.id === ref.sessionId)!;
-    expect(session.workspace).toEqual(workspace);
-    expect(session.worktree).toBeNull();
-    const argsFile = await tempArgsFile();
-    setEnv('STUB_ARGS_FILE', argsFile);
-    try {
-      await service.launch(ref, 'launch', { by: ENGINE });
-      expect(await realpath((await readArgs(argsFile)).cwd)).toBe(await realpath(workspace.path));
-    } finally { await service.stopAll(); }
+    const clone = path.join(project, 'clone');
+    await mkdir(clone);
+    const workspaces = [{ kind: 'clone' as const, path: clone, branch: 'attempts/at-0001', sha: 'a'.repeat(40) }, { kind: 'artifacts' as const, path: clone }];
+    await expect(service.create({ projectPath: project, workId: work.work.id, provider: 'claude', label: 'Worker', task: 'Implement', parent: null, workspace: workspaces[0]! }))
+      .rejects.toMatchObject({ code: 'bad_request' });
+    const ids: string[] = [];
+    await updateMap(project, work.work.id, (map) => {
+      for (const workspace of workspaces) ids.push(addSession(map, { provider: 'claude', label: 'pl-01/at-0001/worker/op-0001', task: 'Implement', workspace }).id);
+    });
+    for (const sessionId of ids) {
+      const ref = { projectPath: project, workId: work.work.id, sessionId };
+      for (const [mode, choice] of [['launch', { by: 'human' }], ['resume', { by: 'wake', prompt: 'New messages' }]] as const) {
+        await expect(service.launch(ref, mode, choice)).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('removed Autonomous mode') });
+      }
+      await service.close(ref);
+    }
+    expect(spawn).not.toHaveBeenCalled();
+    expect((await readMap(project, work.work.id)).sessions.map((row) => row.lifecycle)).toEqual(['closed', 'closed']);
   });
 
   it('charges plan-namespaced engine identities to their own room creation budgets', async () => {
@@ -3375,7 +3354,7 @@ describe('agent-created workspace peers', () => {
     const roomIds: string[] = [];
     await updateMap(project, work.work.id, map => {
       map.plans = leads.map((lead, index) => {
-        const room = addRoom(map, { title: `Plan ${index}`, creator: lead, members: [lead], lead, mode: 'autonomous' }); roomIds.push(room.id);
+        const room = addRoom(map, { title: `Plan ${index}`, creator: lead, members: [lead], lead }); room.mode = 'autonomous'; roomIds.push(room.id);
         const at = new Date().toISOString(), sha = 'a'.repeat(40);
         const plan: RoomPlan = {
           id: `pl-0${index + 1}`, roomId: room.id, rev: 1, mode: 'autonomous', status: 'active', goal: 'Implement', backlog: [], acceptedAt: at, completedAt: null, cancelledAt: null, completionSummary: null,

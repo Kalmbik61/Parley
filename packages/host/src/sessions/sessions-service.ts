@@ -118,6 +118,7 @@ import {
   readClaudeToken,
   readSecret,
   readParleyAgent,
+  isEngineSession,
   isOwnSession,
   isGuestSession,
   claudeTokenAdapter,
@@ -1475,6 +1476,8 @@ export function createSessionsService(
       if (session.lifecycle === 'closed') {
         throw new Error(`session ${ref.sessionId} is closed`);
       }
+      // Сессию снятого режима Autonomous не поднимает ни кнопка, ни письмо: её можно только закрыть.
+      if (isEngineSession(session)) throw new HostError('bad_request', hostText('retiredEngineSession'));
       const guest = session.guest !== undefined || session.guestLaunch !== undefined || findGuestSession(ref) !== null;
       // A trusted guest launches like an ordinary session; only the sandboxed one takes the restricted guest branches below.
       const sandboxed = guest && !isTrustedGuest(session);
