@@ -2,9 +2,10 @@ import { hostText } from '../host-text.js';
 import { watch } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
-import { sharedProjectPaths } from '@parley/core';
+import { SharedStateError, sharedProjectPaths } from '@parley/core';
 import type { BacklogChanged, BacklogSnapshot } from '@parley/protocol';
 import { HostError } from '../errors.js';
+import type { Log } from '../log.js';
 import { readBacklogSnapshot } from '../methods/backlog.js';
 
 interface WatchHandle { close(): void; on(event: 'error', listener: () => void): unknown }
@@ -22,6 +23,7 @@ export interface BacklogServiceOptions {
   minIntervalMs?: number;
   watchDirectory?: (directory: string, changed: (filename?: string | null) => void) => WatchHandle;
   snapshot?: typeof readBacklogSnapshot;
+  log?: Pick<Log, 'warn'>;
 }
 export interface BacklogService {
   subscribe(projectPath: string, clientId: string, notify: Notify): Promise<BacklogSnapshot>;
@@ -29,6 +31,12 @@ export interface BacklogService {
   removeClient(clientId: string): void;
   close(): void;
 }
+/** Запись карточки меняет несколько файлов подряд: снимок, прочитанный посреди неё, перечитывается после паузы. */
+const CONFLICT_ATTEMPTS = 6;
+const CONFLICT_PAUSE_MS = 100;
+const isConflict = (error: unknown): error is SharedStateError => error instanceof SharedStateError && error.code === 'backlog-conflict';
+/** Только код: в сообщении ошибки может быть путь или содержимое файла. */
+const codeOf = (error: unknown): string => String((error instanceof HostError ? error.data?.code : (error as { code?: unknown } | null)?.code) ?? 'unknown');
 const unavailable = (): HostError => new HostError('internal', hostText('backlogWatchUnavailable'), { code: 'backlog-watch-unavailable' });
 /** `file` is part of the fingerprint: a new file choice or a new TODOS.md changes the snapshot while the backlog version stays. */
 const fingerprint = (snapshot: BacklogSnapshot): string => JSON.stringify({ version: snapshot.version, boardVersion: snapshot.boardVersion, file: snapshot.file, suggestions: snapshot.suggestions, rule: snapshot.rule, diagnostics: snapshot.diagnostics });
@@ -55,6 +63,15 @@ export function createBacklogService(options: BacklogServiceOptions = {}): Backl
   const subscribers = new Map<string, Entry>();
   const pending = new Map<string, Subscriber>();
   let closed = false;
+  const readSettled = async (projectPath: string): Promise<BacklogSnapshot> => {
+    for (let attempt = 1; ; attempt++) {
+      try { return await snapshot(projectPath); }
+      catch (error) {
+        if (!isConflict(error) || attempt === CONFLICT_ATTEMPTS) throw error;
+        await new Promise(resolve => setTimeout(resolve, CONFLICT_PAUSE_MS));
+      }
+    }
+  };
   const subscriptionKey = (projectPath: string, clientId: string): string => `${clientId}\0${projectPath}`;
   const dispose = (entry: Entry): void => {
     if (entry.closed) return;
@@ -114,12 +131,17 @@ export function createBacklogService(options: BacklogServiceOptions = {}): Backl
     entry.reading = true; entry.dirty = false; entry.lastReadAt = Date.now();
     try {
       await arm(entry);
-      const current = await snapshot(entry.projectPath);
+      const current = await readSettled(entry.projectPath);
       if (entry.closed) return;
       if (current.sharedProjectPath !== entry.key) throw unavailable();
       const version = fingerprint(current);
       if (entry.version !== version) { entry.version = version; notify(entry, false); }
-    } catch { fail(entry); }
+    } catch (error) {
+      if (entry.closed) return;
+      options.log?.warn('обновление бэклога не прочитано', { code: codeOf(error), subscribed: isConflict(error) });
+      // Файлы всё ещё пишутся: слежение исправно, следующее событие прочитает снимок заново.
+      if (!isConflict(error)) fail(entry);
+    }
     finally { entry.reading = false; if (entry.dirty) schedule(entry); }
   };
   return {
@@ -165,11 +187,17 @@ export function createBacklogService(options: BacklogServiceOptions = {}): Backl
         selected.subscribers.set(key, token); subscribers.set(key, selected);
         try {
           await arm(selected);
-          const current = await snapshot(projectPath);
+          const current = await readSettled(projectPath);
           if (closed || selected.closed || selected.subscribers.get(key) !== token || current.sharedProjectPath !== selected.key) throw unavailable();
           if (!selected.version) selected.version = fingerprint(current);
           return current;
-        } catch { if (selected.subscribers.get(key) === token) remove(key); throw unavailable(); }
+        } catch (error) {
+          if (selected.subscribers.get(key) !== token) throw unavailable();
+          options.log?.warn('подписка на бэклог: снимок не прочитан', { code: codeOf(error), subscribed: isConflict(error) });
+          // Вызов отвечает отказом, но подписка остаётся: следующее событие прочитает снимок и дойдёт до клиента.
+          if (isConflict(error)) throw error;
+          remove(key); throw unavailable();
+        }
       } finally { if (pending.get(key) === token) pending.delete(key); }
     },
     unsubscribe(projectPath, clientId) { const key = subscriptionKey(projectPath, clientId); pending.delete(key); remove(key); },

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readBacklogSnapshot } from '../methods/backlog.js';
-import { addBacklogItem } from '@parley/core';
+import { SharedStateError, addBacklogItem } from '@parley/core';
 import type { BacklogSnapshot } from '@parley/protocol';
 import { createBacklogService } from './backlog-service.js';
 import type { BacklogService, BacklogServiceOptions } from './backlog-service.js';
@@ -79,6 +79,34 @@ describe('bounded project backlog subscriptions', () => {
     const second = service(); const notify = vi.fn(); await second.result.subscribe(root, 'two', notify);
     second.read.mockRejectedValueOnce(new Error('private parser')); callbacks.get(root)!();
     await vi.waitFor(() => expect(notify).toHaveBeenCalledWith({ projectPath: root, unavailable: true }));
+  });
+  it('a write during the read delays the first snapshot or a refresh but keeps the subscription', async () => {
+    const warn = vi.fn(); const { result, read } = service({ log: { warn } }); const notify = vi.fn();
+    const conflict = new SharedStateError('backlog-conflict');
+    read.mockRejectedValueOnce(conflict).mockRejectedValueOnce(conflict);
+    await expect(result.subscribe(root, 'one', notify)).resolves.toMatchObject({ version: 'v1' });
+    read.mockRejectedValueOnce(conflict); value = { ...value, version: 'v2' }; callbacks.get(root)!();
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1)); expect(notify).toHaveBeenCalledWith({ projectPath: root });
+    expect(handles[0]!.close).not.toHaveBeenCalled(); expect(warn).not.toHaveBeenCalled();
+  });
+  it('after the last attempt a conflict is logged, and the next event is still delivered', async () => {
+    const warn = vi.fn(); const { result, read } = service({ log: { warn } }); const notify = vi.fn();
+    read.mockRejectedValue(new SharedStateError('backlog-conflict'));
+    await expect(result.subscribe(root, 'one', notify)).rejects.toMatchObject({ code: 'backlog-conflict' });
+    const attempts = read.mock.calls.length; expect(attempts).toBeGreaterThan(1);
+    callbacks.get(root)!(); await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2), { timeout: 5000 });
+    expect(read).toHaveBeenCalledTimes(attempts * 2);
+    for (const call of warn.mock.calls) expect(call[1]).toEqual({ code: 'backlog-conflict', subscribed: true });
+    expect(notify).not.toHaveBeenCalled(); expect(handles[0]!.close).not.toHaveBeenCalled();
+    read.mockImplementation(async projectPath => ({ ...value, projectPath })); callbacks.get(root)!();
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledWith({ projectPath: root }));
+  });
+  it('any other read failure is logged by its code only and ends the subscription', async () => {
+    const warn = vi.fn(); const { result, read } = service({ log: { warn } }); const notify = vi.fn(); await result.subscribe(root, 'one', notify);
+    read.mockRejectedValueOnce(new Error('secret raw path')); callbacks.get(root)!();
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledWith({ projectPath: root, unavailable: true }));
+    expect(warn.mock.calls.map(call => call[1])).toEqual([{ code: 'unknown', subscribed: false }]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
   });
   it('concurrent first subscriptions share the same watcher and retain all listeners', async () => {
     const { result, watchDirectory } = service(); const a = vi.fn(), b = vi.fn();

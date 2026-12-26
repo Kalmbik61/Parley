@@ -2006,7 +2006,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   const glmCheck = createGlmCheckService(handle.context, options.glmCheck);
   const customCheck = createCustomCheckService(handle.context, options.customCheck);
 
-  const backlogService = createBacklogService();
+  const backlogService = createBacklogService({ log: handle.context.log });
   handle.context.onShutdown(async () => backlogService.close());
 
   // Профиль CPU по запросу: файлы в `~/.parley/host/diagnostics`; идущая запись на остановке хоста дописывается.
