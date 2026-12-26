@@ -237,12 +237,13 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
     void Promise.resolve(drag.drop(task, to, before)).finally(() => setRefocus({ id: task.id, number: task.number }));
   };
   return (
-    <div className="@container relative flex h-full min-h-0" onKeyDown={event => {
+    <div className="@container flex h-full min-h-0 flex-col" onKeyDown={event => {
       // Esc, который уже забрали меню или перетаскивание, выбор не снимает.
       if (event.key === 'Escape' && !event.defaultPrevented && selection.ids.length > 0) { event.preventDefault(); setSelection(NO_SELECTION); }
       else onMoveKey(event);
     }}>
-    <div className="@container flex min-h-0 min-w-0 flex-1 flex-col gap-2 p-(--space-3)">
+    {/* Панель задачи — под этим рядом: на узкой ширине она лежит поверх колонок и «New task» не закрывает. */}
+    <div className="flex min-w-0 flex-col gap-2 px-(--space-3) pt-(--space-3) empty:hidden">
       {problem !== null && (
         <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span>{problem}</span>
@@ -291,6 +292,9 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
         <BulkBar ids={selection.ids} tasks={live} control={bulk} onClear={() => setSelection(NO_SELECTION)}
           onDeselect={ids => setSelection(current => keepVisible(current, order.current.filter(id => !ids.includes(id))))} />
       )}
+    </div>
+    <div className="relative flex min-h-0 flex-1">
+    <div className="@container flex min-h-0 min-w-0 flex-1 flex-col gap-2 p-(--space-3)">
       {unread
         ? status === 'loading' && <p className="text-sm text-muted-foreground">{S.flow.loading}</p>
         : display.layout === 'table' ? (
@@ -312,6 +316,7 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
         )}
     </div>
     {panel}
+    </div>
     <div aria-live="polite" className="sr-only" data-flow-announce="">{announced}</div>
     {drag !== undefined && <FlowDrag control={drag} tasks={tasks} orderOf={orderOf} onDragged={setDragged} />}
     </div>
