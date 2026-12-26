@@ -28,6 +28,7 @@ All notable changes to Parley are documented in this file.
 
 - The board keeps updating by itself when an agent writes a card while the board is being read. Before, Parley could take this for a failure and stop live updates of that project until you pressed Refresh.
 - On macOS, a card written at the moment Parley starts watching another folder shows up on the board about a second later. Before, it could stay hidden until the next change.
+- **Closed sessions give their terminal back.** On macOS every session, sign-in or team stage that Parley started kept one terminal busy until Parley quit. The whole Mac has 511 of them, so after several days of work neither a new session nor the Terminal app could open. Parley now frees it at once.
 
 ## 0.48.0
 

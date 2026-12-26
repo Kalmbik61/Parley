@@ -5,6 +5,7 @@
  * забота `screen.ts` (@xterm/headless), план, кусок 1.6.
  */
 
+import { closeSync, fstatSync, readdirSync, statSync } from 'node:fs';
 import { spawn } from 'node-pty';
 import type { IPty } from 'node-pty';
 import { reapOwnSandbox } from './own-reaper.js';
@@ -68,9 +69,58 @@ export interface PtyProcess {
   onExit(listener: (exit: ExitInfo) => void): () => void;
 }
 
+/** Открытые этим процессом ведущие концы терминалов (macOS): у них общий с `/dev/ptmx` номер драйвера. */
+function openMasters(): number[] {
+  const driver = (rdev: number): number => rdev >>> 24;
+  const ptmx = driver(statSync('/dev/ptmx').rdev);
+  return readdirSync('/dev/fd').map(Number).filter((fd) => {
+    try {
+      const stat = fstatSync(fd);
+      return stat.isCharacterDevice() && driver(stat.rdev) === ptmx;
+    } catch {
+      // Каталог `/dev/fd` перечисляет и свой дескриптор, уже закрытый.
+      return false;
+    }
+  });
+}
+
+/**
+ * node-pty 1.1.0 на macOS при каждом запуске открывает лишний терминал и не закрывает его (`pty_posix_spawn` в
+ * `src/unix/pty.cc`: цикл `count > 0` пропускает `low_fds[0]`), а терминалов на весь Mac 511. Запуск синхронный, поэтому
+ * лишний — тот, что появился за время вызова и не принадлежит запущенному процессу. Исправят в node-pty — закрывать будет нечего.
+ */
+function spawnWithoutLeak(...args: Parameters<typeof spawn>): IPty {
+  if (process.platform !== 'darwin') return spawn(...args);
+  let before: Set<number>;
+  try {
+    before = new Set(openMasters());
+  } catch {
+    // Не знаем, что было открыто, — закрывать нельзя: среди них терминалы живых сессий.
+    return spawn(...args);
+  }
+  const closeExtra = (own?: number): void => {
+    try {
+      for (const fd of openMasters()) if (!before.has(fd) && fd !== own) closeSync(fd);
+    } catch {
+      // Не закрыли — потерян один терминал, а сессия работает.
+    }
+  };
+  let pty: IPty;
+  try {
+    pty = spawn(...args);
+  } catch (error) {
+    closeExtra();
+    throw error;
+  }
+  // Поле не описано в типах node-pty. Нет его — не отличить лишний терминал от терминала этой сессии: не закрываем ничего.
+  const { fd } = pty as unknown as { fd?: unknown };
+  if (typeof fd === 'number') closeExtra(fd);
+  return pty;
+}
+
 /** Запускает процесс в псевдотерминале с заданным стартовым размером. */
 export function spawnPty(launch: PtyLaunch, size: { cols: number; rows: number }): PtyProcess {
-  const pty: IPty = spawn(launch.command, launch.args, {
+  const pty = spawnWithoutLeak(launch.command, launch.args, {
     name: 'xterm-256color',
     cols: size.cols,
     rows: size.rows,
