@@ -7,7 +7,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import {
-  answerFlow, askFlow, changeFlowCriteria, changeFlowStages, closeWorkDb, continueFlow, createTask, implementFlow, grantTrust, isAlive, openTaskProject, processStartedAt, readFlowAttempts, readFlowCriteria, readFlowFindings, readFlowKeptCopies, readFlowProcess,
+  answerFlow, askFlow, changeFlowCriteria, changeFlowStages, closeWorkDb, continueFlow, createTask, implementFlow, grantTrust, isAlive, openTaskProject, processStartedAt, readFlowAttempt, readFlowAttempts, readFlowCriteria, readFlowFindings, readFlowKeptCopies, readFlowProcess,
   readFlowProposal, readFlowQuestions, readFlowRun, readFlowSteps, readMap, readTask, recordFlowAttempt, requestFlow, resumeFlow, returnFlow, saveConfig, splitFlow, startFlow, stopFlow, submitFlow, workDb,
   type FlowAttempt, type FlowRun, type FlowStage, type FlowStagePlan, type ParleyAgent, type SessionActivity, type TaskCommand, DEFAULT_FLOW_SETTINGS, setTaskSettings,
 } from '@parley/core';
@@ -1239,6 +1239,26 @@ describe('конец хода', () => {
     await until(() => readFlowProposal(db(), task.id)!.reason === 'limit');
     expect(readFlowProposal(db(), task.id)).toMatchObject({ state: 'parsing', reason: 'limit', action: 'continue' });
     expect(readFlowAttempts(db(), task.id)[0]).toMatchObject({ state: 'running', reason: `${freeLimit} The reset time is unknown.` });
+  });
+
+  it.each([['разбор', 'остановил человек'], ['разбор', 'вышел сам'], ['разработка', 'остановил человек'], ['разработка', 'вышел сам']])('%s на лимите, процесс %s: агента сами не поднимаем, продолжает человек', async (what, how) => {
+    let attempt: FlowAttempt;
+    if (what === 'разбор') {
+      const { task } = await createTask(db(), command(), { title: 'Second' });
+      const { launch, baseSha } = await engine.planParse(project, task.id, null, { criteria: [], wishes: '' });
+      await requestFlow(db(), command(), { taskId: task.id, version: task.version }, launch, baseSha);
+      engine.wake(project);
+      attempt = await running(() => readFlowAttempts(db(), task.id)[0]!);
+    } else attempt = await stageOf(await start([plan('develop')]), 'develop');
+    await turn(attempt, { need: limited() });
+    const before = launched.length;
+    if (how === 'остановил человек') await engine.stopProcess(project, attempt.id);
+    else process.kill(pty.get(refOf(attempt))!.pid, 'SIGKILL');
+    await until(() => readFlowAttempt(db(), attempt.id)!.state === 'interrupted');
+    engine.wake(project);
+    await engine.settled(project);
+    expect([launched.length, sent, readFlowSteps(db(), projectId)]).toEqual([before, [], []]);
+    if (what === 'разбор') expect(readFlowProposal(db(), attempt.taskId)).toMatchObject({ state: 'failed', reason: 'interrupted' });
   });
 
   it('старый вызов MCP не доказывает, что задание получено; начало хода — доказывает', async () => {
