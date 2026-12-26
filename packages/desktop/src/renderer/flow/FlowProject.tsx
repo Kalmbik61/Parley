@@ -24,7 +24,7 @@ import { FlowSettings } from './FlowSettings.js';
 import { useParleyAgentsStore } from '../parley-agents/agents-store.js';
 import { ScheduleForm } from '../parley-agents/ScheduleForm.js';
 import { useHostStore } from '../store/host.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import { useLayoutStore } from '../layout/store.js';
 import { workKey } from '../../shared/work-keys.js';
 import { localDay } from '../../shared/local-day.js';
@@ -98,7 +98,7 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
   const slots = useBoardStore(s => s.slots);
   const inboxPath = useBoardStore(s => s.inboxPath);
   const assigned = assigning === null ? null : findBacklogCard(boardProjects(slots, inboxPath), projectPath, assigning, 0, '');
-  const entries = useWorksStore(s => s.entries);
+  const entries = useWorksStore(s => listedWorks(s.entries));
   const activeKey = useLayoutStore(s => s.activeWorkKey);
   // Работы проекта; активная — первой, она и будет по умолчанию.
   const works = entries.filter(entry => project.paths.includes(entry.projectPath) && entry.map.work.status !== 'archived')

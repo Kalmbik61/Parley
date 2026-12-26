@@ -122,6 +122,8 @@ test('вопрос на разборе, пауза с Continue, приёмка �
     { projectPath: project, workId: develop.workId, sessionId: develop.sessionId });
   await panel.locator('[data-flow-action="continue"]').click({ timeout: 40_000 });
   await expect(panel.getByRole('alert')).toHaveCount(0);
+  // Ж3: служебные рабочие пространства команды в сайдбар не попадают.
+  await expect(window.locator('[data-work-key]:not([role="tab"])')).toHaveCount(1);
   const resumed = await attemptOf('develop');
   await writeFile(path.join(resumed.copyPath!, 'b.txt'), 'blue\n');
   await submitFlow(workDb(), command(actor(resumed)), { taskId: resumed.taskId, attemptId: resumed.id, criteriaVersion: resumed.criteriaVersion, summary: 'Painted it', artifacts: [] });

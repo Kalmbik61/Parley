@@ -44,7 +44,7 @@ import { useSidebarSectionsStore } from '../sidebar/use-sidebar-sections.js';
 import { useActivityStore } from '../store/activity.js';
 import { useHostStore } from '../store/host.js';
 import { useUiStore } from '../store/ui.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import { Command, CommandGroup, CommandItem, CommandList, CommandShortcut } from '../ui/command.js';
 import { buildDocuments, filesQuery, rankDocuments, type PaletteDoc, type PaletteIcon, type PaletteSection } from './documents.js';
 import { registerRowPicker, usePaletteStore } from './store.js';
@@ -116,7 +116,7 @@ function useQuickOpenFiles(
   wanted: boolean,
   activeWorkKey: string | null,
 ): { docs: PaletteDoc[] | null; list: FileList | null } {
-  const works = useWorksStore((state) => state.entries);
+  const works = useWorksStore((state) => listedWorks(state.entries));
   const rootByWork = useFilesStore((state) => state.rootByWork);
   const focused = useLayoutStore((state) => (activeWorkKey === null ? null : focusedSessionOf(state, activeWorkKey)));
   const entry = activeWorkKey === null ? undefined : works.find((item) => workKeyOf(item.projectPath, item.map.work.id) === activeWorkKey);
@@ -159,7 +159,7 @@ function useQuickOpenFiles(
 function PaletteBody({ bridge, run, onPick }: BodyProps): JSX.Element {
   const mode = usePaletteStore((state) => state.mode);
   const query = usePaletteStore((state) => state.query);
-  const works = useWorksStore((state) => state.entries);
+  const works = useWorksStore((state) => listedWorks(state.entries));
   const branches = useWorksStore((state) => state.branches);
   const activity = useActivityStore((state) => state.byRef);
   const layouts = useLayoutStore((state) => state.layouts);
@@ -175,7 +175,7 @@ function PaletteBody({ bridge, run, onPick }: BodyProps): JSX.Element {
 
   // Вкладки работ, ещё не показанных за запуск: их раскладок нет в `layouts`, пока не прочитаны.
   useEffect(() => {
-    const live = useWorksStore.getState().entries.filter((entry) => entry.map.work.status !== 'archived');
+    const live = listedWorks(useWorksStore.getState().entries).filter((entry) => entry.map.work.status !== 'archived');
     void ensureHydrated({ bridge, works: live });
   }, [bridge]);
 

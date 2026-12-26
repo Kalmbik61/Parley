@@ -9,7 +9,7 @@ import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { projectName } from '../lib/project-name.js';
 import { useUiStore } from '../store/ui.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select.js';
 import { Textarea } from '../ui/textarea.js';
 import { ModelField } from './ModelField.js';
@@ -61,7 +61,7 @@ export interface RunTarget {
  */
 export function useRunTarget(bridge: ParleyBridge, initial?: RunTargetInitial, options?: { preferredProvider?: string | undefined; kind?: AgentMode; scheduleTimer?: boolean }): RunTarget {
   const kind = options === undefined ? 'legacy-reads' : (options.kind ?? 'session');
-  const entries = useWorksStore(s => s.entries);
+  const entries = useWorksStore(s => listedWorks(s.entries));
   const hidden = useUiStore(s => s.ui.hiddenProjects);
   const initialProject = initial?.project;
   const projects = useMemo(() => {

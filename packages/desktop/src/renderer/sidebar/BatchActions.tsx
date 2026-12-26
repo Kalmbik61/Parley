@@ -24,7 +24,7 @@ import { Checkbox } from '../ui/checkbox.js';
 import { ContextMenuItem, ContextMenuLabel, ContextMenuSeparator } from '../ui/context-menu.js';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '../ui/dialog.js';
 import { useHostSupports } from '../lib/capabilities.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import {
   archivePreview,
   batchRoomTargets,
@@ -240,7 +240,7 @@ export function SelectionMenu({ item, children }: { item: SelectionItem; childre
 function SelectionItems({ item, api }: { item: SelectionItem; api: BatchMenuApi }): JSX.Element {
   const ids = useMultiSelectionStore((state) => state.ids);
   const order = useMultiSelectionStore((state) => state.order);
-  const entries = useWorksStore((state) => state.entries);
+  const entries = useWorksStore((state) => listedWorks(state.entries));
   const canSleep = useHostSupports('sessions.stop');
   const canClose = useHostSupports('sessions.close');
   const canArchive = useHostSupports('rooms.archive');

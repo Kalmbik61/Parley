@@ -114,7 +114,10 @@ export function TaskTeam({ bridge, projectPath, task, seq }: {
       const attempt = attemptOf(stop);
       const entry = attempt?.workId == null || attempt.sessionId == null ? null : { attempt, sessionId: attempt.sessionId, workId: attempt.workId };
       if (entry === null) throw new Error(S.flow.team.noSession);
-      applyFocusTarget({ kind: 'session', ref: { projectPath, workId: entry.workId, sessionId: entry.sessionId } }, buildFocusTargetDeps());
+      // Нечего открыть (прежний хост скрытых рабочих пространств не отдаёт) — причина строкой.
+      if (!applyFocusTarget({ kind: 'session', ref: { projectPath, workId: entry.workId, sessionId: entry.sessionId } }, buildFocusTargetDeps())) {
+        throw new Error(S.flow.team.noSession);
+      }
     },
     onStopProcess: stop => apply(bridge.call('tasks.flow.stopProcess', { projectId, taskId, attemptId: attemptOf(stop)?.id ?? '' })),
     onOpenCopy: async path => {
