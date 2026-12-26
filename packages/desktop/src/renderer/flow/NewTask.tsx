@@ -136,12 +136,18 @@ export interface NewTaskProps {
   /** Почему «A team» сейчас нельзя; нет — можно. */
   teamUnavailable?: string | undefined;
   onCreate?: ((task: NewTaskRequest) => Promise<void>) | undefined;
+  /** Открыть вкладку «Агенты», когда работать некому. */
+  onCreateAgent?: (() => void) | undefined;
 }
 
-export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspaces, preset, teamUnavailable, onCreate }: NewTaskProps): JSX.Element {
+export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspaces, preset, teamUnavailable: hostReason, onCreate, onCreateAgent }: NewTaskProps): JSX.Element {
   const N = S.flow.newTask;
   const draft = useNewTaskDrafts(state => state.drafts[projectPath]) ?? EMPTY_DRAFT;
   const chosen = useNewTaskDrafts(state => state.who);
+  const [agents, setAgents] = useState<AgentSummary[]>([]);
+  /** В библиотеке нет ни одного агента с провайдером: команде не из кого собраться. */
+  const [noTeam, setNoTeam] = useState(false);
+  const teamUnavailable = noTeam ? S.flow.newTask.teamNoAgents : hostReason;
   const who = chosen === 'team' && teamUnavailable !== undefined ? 'none' : chosen;
   const patch = (next: Partial<Draft>): void => useNewTaskDrafts.getState().patch(projectPath, next);
   const current = (): Draft => useNewTaskDrafts.getState().drafts[projectPath] ?? EMPTY_DRAFT;
@@ -163,12 +169,13 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
     }
   };
 
-  const [agents, setAgents] = useState<AgentSummary[]>([]);
   useEffect(() => {
     if (!open) return;
     let stale = false;
     void bridge.call('agents.list', {}).then(result => {
-      if (!stale) setAgents(result?.agents.filter(agent => agent.mode !== 'reads' && result.modesReady?.includes(agent.mode)) ?? []);
+      if (stale) return;
+      setAgents(result?.agents.filter(agent => agent.mode !== 'reads' && result.modesReady?.includes(agent.mode)) ?? []);
+      setNoTeam(result?.agents !== undefined && !result.agents.some(agent => agent.provider !== undefined));
     }, () => { if (!stale) setAgents([]); });
     return () => { stale = true; };
   }, [open, bridge]);
@@ -330,6 +337,9 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
             </div>
             {teamUnavailable !== undefined && <p className="m-0 text-xs text-muted-foreground" data-team-reason>{teamUnavailable}</p>}
           </div>
+          {onCreateAgent !== undefined && (noTeam || (who === 'agent' && agents.length === 0)) && (
+            <Button type="button" size="sm" variant="outline" className="self-start" data-create-agent="" onClick={onCreateAgent}>{N.createAgent}</Button>
+          )}
 
           {who === 'agent' && (agents.length > 0
             ? <AgentChoiceList agents={agents} selected={draft.agent} disabled={busy} detail={vendor} onSelect={item => patch({ agent: item.id })} />

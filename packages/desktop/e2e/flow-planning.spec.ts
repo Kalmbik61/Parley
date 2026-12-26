@@ -50,7 +50,7 @@ async function open(again: boolean): Promise<Page> {
   if (!again) await window.evaluate(projectPath => (globalThis as unknown as { parley: { call(m: string, p: unknown): Promise<unknown> } })
     .parley.call('works.create', { projectPath, title: 'e2e-planning', goal: '' }), project);
   await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ position: { x: 40, y: 16 }, timeout: 20_000 });
-  await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
+  await window.locator('[data-sidebar-nav]').getByRole('button', { name: /^Flow/ }).click();
   return window;
 }
 

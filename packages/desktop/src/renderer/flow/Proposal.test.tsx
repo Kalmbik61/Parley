@@ -26,9 +26,12 @@ afterEach(() => { cleanup(); seen.mockClear(); });
 
 describe('предложение', () => {
   it('без критериев изменение не стартует, причина названа; добавленный — от человека', () => {
+    // Последний критерий не убирается: хост пустой список не примет.
     render(<Controlled />);
-    expect(startButton().disabled).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: P.remove('Filters stay') }));
+    expect(screen.queryByRole('button', { name: P.remove('Filters stay') })).toBeNull();
+    expect(screen.getByText(P.lastCriterion)).toBeTruthy();
+    cleanup();
+    render(<Controlled proposal={{ ...proposal, criteria: [] }} />);
     expect(startButton().disabled).toBe(true);
     expect(screen.getByText(P.needsCriteria)).toBeTruthy();
     fireEvent.change(screen.getByRole('textbox', { name: P.addPlaceholder }), { target: { value: ' Dates stay ' } });
@@ -55,7 +58,9 @@ describe('предложение', () => {
     fireEvent.click(review);
     fireEvent.click(review);
     expect(seen.mock.lastCall![0].stages[1]).toEqual(proposal.stages[1]);
-    fireEvent.click(screen.getByRole('button', { name: P.remove('Filters stay') }));
+    fireEvent.change(screen.getByRole('textbox', { name: P.addPlaceholder }), { target: { value: 'Dates stay' } });
+    fireEvent.click(screen.getByRole('button', { name: P.add }));
+    fireEvent.click(screen.getByRole('button', { name: P.remove('Dates stay') }));
     expect(document.activeElement).toBe(screen.getByRole('textbox', { name: P.addPlaceholder }));
   });
 

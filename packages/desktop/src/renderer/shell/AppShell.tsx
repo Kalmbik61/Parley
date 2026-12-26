@@ -134,7 +134,7 @@ import { terminalSurfaces } from '../terminal/surface-registry.js';
 import { useNoticesStore } from '../store/notices.js';
 import { useUiStore } from '../store/ui.js';
 import { useDictationStore } from '../voice/dictation-store.js';
-import { orderedWorks, useWorksStore } from '../store/works.js';
+import { orderedWorks, useWorksStore, listedWorks } from '../store/works.js';
 import { ErrorBoundary } from './ErrorBoundary.js';
 import { Landing } from './Landing.js';
 import { Resizer } from './Resizer.js';
@@ -283,7 +283,8 @@ const LayoutPersistence = memo(function LayoutPersistence({ bridge }: { bridge: 
   const worksLoaded = useWorksStore((state) => !state.loading);
   const uiLoaded = useUiStore((state) => state.uiLoaded);
   const visibleOrder = useSidebarSectionsStore(
-    useShallow((state) => (uiLoaded && state.entries === entries ? visibleWorkOrder(state.sections) : null)),
+    // Секции посчитаны по списку без скрытых рабочих пространств команды — с ним и сверяемся.
+    useShallow((state) => (uiLoaded && state.entries === listedWorks(entries) ? visibleWorkOrder(state.sections) : null)),
   );
   // Состав снимка — все работы, с архивными и скрытыми; порядок создания — только для
   // устойчивости списка `retainLayouts`.
@@ -695,15 +696,18 @@ export function AppShell({ bridge, status, fontFamily, fontSize }: AppShellProps
   // становится активной (id `mail` общий на раскладку), затем вкладка
   // открывается в её раскладке.
   const handleOpenMail = (key: string): void => openTabInWork(key, { kind: 'mail', id: tabId.mail() });
-  // Вкладка Flow с доской одна на работу, как почта. С путём проекта (меню секции) сначала ставится фильтр доски; без активной работы — ничего.
+  // Вкладка Flow с доской одна на работу, как почта. С путём проекта (меню секции) сначала ставится фильтр доски.
+  // Вкладкам Flow и Agents нужна работа: без выбранной берётся первая из списка.
+  const workForTab = (): string | null =>
+    useLayoutStore.getState().activeWorkKey ?? visibleWorkOrder(useSidebarSectionsStore.getState().sections)[0] ?? null;
   const handleOpenBoard = (projectPath?: string): void => {
-    const key = useLayoutStore.getState().activeWorkKey;
+    const key = workForTab();
     if (key === null) return;
     if (projectPath !== undefined) useBoardStore.getState().setFilter({ kind: 'project', path: projectPath });
     openTabInWork(key, { kind: 'flow', id: tabId.flow() });
   };
   const handleOpenAgents = (): void => {
-    const key = useLayoutStore.getState().activeWorkKey;
+    const key = workForTab();
     if (key === null) return;
     openTabInWork(key, { kind: 'agents', id: tabId.agents() });
   };

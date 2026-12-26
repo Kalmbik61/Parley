@@ -510,6 +510,9 @@ export function useLayoutPersistence({ bridge, works, worksLoaded, order, visibl
 
     const unsubscribe = useLayoutStore.subscribe((state, prevState) => {
       if (state.activeWorkKey === prevState.activeWorkKey) return;
+      // Скрытое пространство задачи команды выбранной работой не запоминается: при запуске открывается прежняя.
+      if (useWorksStore.getState().entries.some((entry) => entry.map.work.flowTask !== undefined
+        && workKeyOf(entry.projectPath, entry.map.work.id) === state.activeWorkKey)) return;
       if (timer !== null) clearTimeout(timer);
       pendingKey = state.activeWorkKey;
       timer = setTimeout(flush, ACTIVE_WORK_SILENCE_MS);

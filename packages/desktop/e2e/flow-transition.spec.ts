@@ -41,7 +41,7 @@ test('проект на файлах переезжает в базу по пу�
   await call('backlog.add', { projectPath: project, title: 'Synthetic card one' });
   await call('backlog.add', { projectPath: project, title: 'Synthetic card two' });
   await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ position: { x: 40, y: 16 }, timeout: 20_000 });
-  await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
+  await window.locator('[data-sidebar-nav]').getByRole('button', { name: /^Flow/ }).click();
   // Меню есть у доски одного проекта.
   await window.getByRole('combobox', { name: 'Project filter' }).selectOption({ label: path.basename(project) });
   await expect(window.locator('[data-board-card]')).toHaveCount(2, { timeout: 20_000 });
@@ -82,7 +82,7 @@ test('проект без единой карточки сразу работа�
   await window.evaluate(projectPath => (globalThis as unknown as { parley: { call(m: string, p: unknown): Promise<unknown> } })
     .parley.call('works.create', { projectPath, title: 'e2e-empty', goal: '' }), project);
   await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ position: { x: 40, y: 16 }, timeout: 20_000 });
-  await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
+  await window.locator('[data-sidebar-nav]').getByRole('button', { name: /^Flow/ }).click();
   await window.getByRole('combobox', { name: 'Project filter' }).selectOption({ label: path.basename(project) });
   await window.locator('[data-flow-section="board"]').click({ timeout: 20_000 });
   await expect(window.locator('[data-new-task]')).toBeVisible();
@@ -96,7 +96,7 @@ test('проект без единой карточки сразу работа�
   await window.keyboard.press('Escape');
   await window.reload();
   await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ position: { x: 40, y: 16 }, timeout: 20_000 });
-  await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
+  await window.locator('[data-sidebar-nav]').getByRole('button', { name: /^Flow/ }).click();
   await window.waitForTimeout(3_000);
   await expect(window.locator('[data-flow-section]')).toHaveCount(0);
 });
