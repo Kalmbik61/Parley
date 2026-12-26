@@ -10,7 +10,7 @@ import { TaskLinks } from './TaskLinks.js';
 import type { Edit } from './task-edit.js';
 import { LabelsContext, useDetails } from './task-extras.js';
 import { useEffect, useRef, useState, useContext, type ReactNode } from 'react';
-import { MoreHorizontal, X } from 'lucide-react';
+import { MoreHorizontal, X, Maximize2, Minimize2 } from 'lucide-react';
 import type { TaskMethodParams } from '@parley/protocol';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
@@ -55,8 +55,8 @@ export interface TaskPanelProps {
   files?: Pick<ParleyBridge['app'], 'chooseFiles'> | undefined;
   /** Работа проекта, во вкладках которой открывается документ. */
   workKey?: string | undefined;
-  /** Команда агентов: предложение и ход работы. */
-  team?: ReactNode;
+  /** Команда агентов: предложение и ход работы. `wide` — панель раскрыта на всю область. */
+  team?: ReactNode | ((wide: boolean) => ReactNode);
   onClose(): void;
 }
 
@@ -79,11 +79,15 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
   const [note, setNote] = useState<string | null>(null);
   const panel = useRef<HTMLElement | null>(null);
   const canCloseSession = useHostSupports('sessions.close');
+  const [wide, setWide] = useState(false);
+  // Раскрывать есть что только у задачи, отданной команде.
+  const teamWork = task.execution.flow !== undefined;
+  const full = wide && teamWork;
 
   // Открыли или сменили задачу: фокус в панели, прежние вопросы и ошибки не переезжают.
   useEffect(() => {
     panel.current?.focus();
-    setError(null); setConfirm(null); setNote(null); setLeaving(null);
+    setError(null); setConfirm(null); setNote(null); setLeaving(null); setWide(false);
   }, [task.id]);
 
   const close = (): void => {
@@ -129,17 +133,28 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
 
   return (
     <aside ref={panel} tabIndex={-1} aria-label={`${task.number} ${task.title}`} data-task-panel=""
-      className="flex h-full w-[400px] max-w-full shrink-0 flex-col gap-3 overflow-y-auto border-l border-border bg-background p-(--space-4) @max-[900px]:absolute @max-[900px]:inset-y-0 @max-[900px]:right-0 @max-[900px]:z-20 @max-[900px]:shadow-lg [&>*]:shrink-0"
+      data-task-panel-wide={full ? '' : undefined}
+      className={`flex h-full flex-col gap-3 overflow-y-auto bg-background p-(--space-4) [&>*]:shrink-0 ${full
+        ? 'absolute inset-0 z-30 w-full [&>*]:w-full [&>*]:max-w-[880px] [&>*]:self-center'
+        : 'w-[400px] max-w-full shrink-0 border-l border-border @max-[900px]:absolute @max-[900px]:inset-y-0 @max-[900px]:right-0 @max-[900px]:z-20 @max-[900px]:shadow-lg'}`}
       onKeyDown={event => {
         if (event.key !== 'Escape' || event.defaultPrevented) return;
         const element = event.target as HTMLElement;
         // Сначала из поля, потом из панели.
         if (element.matches('input, textarea, select')) { panel.current?.focus(); return; }
+        // Из полного вида — сначала в узкую панель.
+        if (full) { setWide(false); panel.current?.focus(); return; }
         close();
       }}>
       <header className="flex items-center gap-2">
         <span className="text-[12.5px] text-muted-foreground">{task.number}</span>
         <span className="flex-1" />
+        {teamWork && (
+          <button type="button" data-panel-wide="" aria-label={full ? S.flow.team.full.back : S.flow.team.full.open} title={full ? S.flow.team.full.back : S.flow.team.full.open}
+            aria-pressed={full} onClick={() => setWide(!full)} className="inline-flex size-8 items-center justify-center rounded-full hover:bg-foreground/10">
+            {full ? <Minimize2 className="size-4" aria-hidden="true" /> : <Maximize2 className="size-4" aria-hidden="true" />}
+          </button>
+        )}
         {(!busy || canTransfer) && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -238,7 +253,7 @@ export function TaskPanel({ bridge, board, projectId, projectPath, task, actions
           )}
         </>
       )}
-      {team}
+      {typeof team === 'function' ? team(full) : team}
       <TaskLabels key={`labels:${task.id}`} bridge={bridge} task={task} labels={labels} edit={edit} write={command} />
       {details !== null && (
         <>

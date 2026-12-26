@@ -136,6 +136,16 @@ test('вопрос на разборе, пауза с Continue, приёмка �
   await panel.locator('[data-flow-action="continue"]').click({ timeout: 40_000 });
   await expect(panel.getByRole('alert')).toHaveCount(0);
   const resumed = await attemptOf('develop');
+  // 7.7б: полный вид закрывает доску, в нём схема и журнал; Esc возвращает узкую панель, не закрывая её.
+  await panel.locator('[data-panel-wide]').click();
+  await expect(panel.locator('[data-task-work] [data-stage="develop"]')).toBeVisible();
+  await expect(panel.locator('[data-task-work]').getByText('You started the team')).toBeVisible();
+  const wide = (await panel.boundingBox())!;
+  await window.screenshot({ path: '/private/tmp/claude-501/s/276447833490/scratchpad/flow-full.png' });
+  expect(wide.width).toBeGreaterThan(700);
+  await panel.press('Escape');
+  await expect(panel.locator('[data-task-work]')).toHaveCount(0);
+  await expect(panel).toBeVisible();
   await writeFile(path.join(resumed.copyPath!, 'b.txt'), 'blue\n');
   await submitFlow(workDb(), command(actor(resumed)), { taskId: resumed.taskId, attemptId: resumed.id, criteriaVersion: resumed.criteriaVersion, summary: 'Painted it', artifacts: [] });
 

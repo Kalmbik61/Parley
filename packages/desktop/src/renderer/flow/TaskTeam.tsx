@@ -15,16 +15,19 @@ import { MoveDialog } from './MoveDialog.js';
 import { Proposal } from './Proposal.js';
 import { stopText } from './stop-text.js';
 import { Send, TaskFlow, type FlowStop, type TaskFlowActions } from './TaskFlow.js';
+import { TaskWork } from './TaskWork.js';
 import type { MoveQuestion } from './task-actions.js';
 import type { FlowTask } from './task-model.js';
 
 type Answer = { note: string; alternative?: boolean } | null;
 type Command = { projectId: string; commandId: string; taskId: string };
 
-export function TaskTeam({ bridge, projectPath, task, seq }: {
+export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
   bridge: ParleyBridge; projectPath: string; task: FlowTask;
   /** Позиция журнала проекта: движок двигает её, и состояние читается заново. */
   seq: number;
+  /** Панель раскрыта на всю область: схема этапов, помощники, круги и журнал. */
+  wide?: boolean | undefined;
 }): JSX.Element | null {
   const [view, setView] = useState<TaskFlowView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -199,10 +202,14 @@ export function TaskTeam({ bridge, projectPath, task, seq }: {
           onDismiss={() => { void guarded(() => apply(bridge.call('tasks.flow.dismiss', { ...command(), version: latest.current!.proposal!.version }))); }} />
       )}
       {/* Отпущенный после Stop или отказа запуск ничего не держит и ни о чём не говорит. */}
-      {run !== null && !(run.releasedAt !== null && run.state === 'stopping') && (
-        <TaskFlow run={run} criteriaVersion={view.criteriaVersion} attempts={view.attempts.filter(item => item.stage !== 'parse')} criteria={view.criteria}
-          checks={view.checks} questions={view.questions} result={view.result} returns={view.returns} agents={agents} actions={run.releasedAt === null ? actions : {}} />
-      )}
+      {run !== null && !(run.releasedAt !== null && run.state === 'stopping') && (() => {
+        const flow = (
+          <TaskFlow run={run} criteriaVersion={view.criteriaVersion} attempts={view.attempts.filter(item => item.stage !== 'parse')} criteria={view.criteria}
+            checks={view.checks} questions={view.questions} result={view.result} returns={view.returns} agents={agents} actions={run.releasedAt === null ? actions : {}}
+            full={wide} />
+        );
+        return wide ? <TaskWork bridge={bridge} projectPath={projectPath} task={taskRef.current} seq={seq} view={view} run={run} agents={agents}>{flow}</TaskWork> : flow;
+      })()}
       <FlowCopies bridge={bridge} projectId={projectId} taskId={taskId} copies={view.copies ?? []}
         onRemoved={() => { void guarded(() => apply(bridge.call('tasks.flow.get', { projectId, taskId }))); }} />
       {question !== null && <MoveDialog question={question} onAnswer={question.answer} />}
