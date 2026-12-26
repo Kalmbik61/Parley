@@ -42,6 +42,13 @@ describe('кто ведёт разбор', () => {
     ]);
   });
 
+  it('роль агента доходит до списка, а агент без роли в нём остаётся (2.2б)', async () => {
+    library = [agent('dev', 'one', { role: 'builder' }), agent('tester', 'two')];
+    const lead = await orchestrator.lead('/project', null);
+    expect('roster' in lead && lead.roster.map(({ id, role }) => [id, role])).toEqual([['dev', 'builder'], ['tester', undefined]]);
+    expect(await problems()).toEqual([]);
+  });
+
   it('названный агент ведёт со своей инструкцией; не готов — его причина, другого вместо него не берём', async () => {
     expect(await orchestrator.lead('/project', 'dev')).toMatchObject({ agent: { stem: 'dev', hash: 'hash-dev', instructions: 'Work as dev.' } });
     busy = { one: { reason: 'setup', text: 'Sign in first' } };

@@ -47,7 +47,8 @@ function serialized<T>(task: () => Promise<T>): Promise<T> {
 const summary = (agent: ParleyAgent): AgentSummary => ({
   stem: agent.stem, id: agent.id, name: agent.name, description: agent.description, tools: [...agent.tools],
   mode: agent.mode, color: agent.color, ...(agent.provider !== undefined ? { provider: agent.provider } : {}),
-  ...(agent.model !== undefined ? { model: agent.model } : {}), hash: agent.hash,
+  ...(agent.model !== undefined ? { model: agent.model } : {}),
+  ...(agent.role !== undefined ? { role: agent.role } : {}), hash: agent.hash,
 });
 
 /** Карточка запуска там, где проект хранит задачи. `remove` убирает её, если запуск не состоялся; тронутую человеком оставляет. */
@@ -422,7 +423,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
         const stem = nextFreeStem(params.name, taken);
         const result = await writeAgent({
           stem, name: params.name, description: params.description, tools: params.tools, instructions: params.instructions,
-          mode: params.mode, color: params.color, provider: params.provider, model: params.model, replace: false,
+          mode: params.mode, color: params.color, provider: params.provider, model: params.model, role: params.role, replace: false,
         });
         if (result.status === 'saved') {
           request.host.broadcast('agents.changed', { what: 'agents' });
@@ -439,9 +440,9 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     const description = params.description?.trim() ? params.description : descriptionFromInstructions(params.instructions);
     const input = {
       stem: params.stem, name: params.name, description, tools: params.tools, instructions: params.instructions,
-      mode: params.mode, color: params.color, provider: params.provider, model: params.model,
+      mode: params.mode, color: params.color, provider: params.provider, model: params.model, role: params.role,
     };
-    // Смена одной модели правит только её строку: расписания не встают на паузу.
+    // Смена одной модели или роли правит только её строку: расписания не встают на паузу.
     const before = params.replace ? await readFile(file, 'utf8').catch(() => null) : null;
     const text = (before === null ? null : agentFileUpdate(`${params.stem}.md`, before, input)) ?? agentFileText(input);
     // Файл должен пройти ту же проверку, что и при чтении каталога: иначе агент записался бы и не появился в списке.
@@ -513,7 +514,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
         const result = await writeAgent({
           stem, name, description: edit?.description ?? proposal.description,
           tools: edit?.tools ?? proposal.tools, instructions: edit?.instructions ?? proposal.instructions,
-          mode: edit?.mode ?? proposal.mode, color: edit?.color, provider, model, replace: false,
+          mode: edit?.mode ?? proposal.mode, color: edit?.color, provider, model, role: edit?.role, replace: false,
         });
         if (result.status === 'saved') {
           if (planned !== undefined) {

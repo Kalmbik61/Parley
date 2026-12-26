@@ -6,7 +6,7 @@
  */
 import { useEffect, useId, useRef, useState } from 'react';
 import { PARLEY_AGENT_TEMPLATES } from '@parley/core/parley-agent-templates';
-import type { AgentColor, AgentMode, AgentProposalView } from '@parley/protocol';
+import type { AgentColor, AgentMode, AgentProposalView, AgentRole } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { errorText, S } from '../../shared/strings.js';
@@ -44,6 +44,8 @@ const EMPTY: AgentInitialDraft = { name: '', description: '', tools: [], instruc
 const MODES: AgentMode[] = ['reads', 'session', 'own'];
 const COLORS: AgentColor[] = ['clay', 'olive', 'slate', 'plum', 'ochre', 'teal'];
 const TOOL_IDS = ['files', 'git'] as const;
+/** `Record` не даст забыть роль, появившуюся в протоколе. */
+const ROLES = Object.keys({ architect: 0, product: 0, builder: 0, tester: 0, reviewer: 0, analyst: 0 } satisfies Record<AgentRole, 0>) as AgentRole[];
 
 function problemText(problem: AgentProblem): string {
   const P = S.parleyAgents.form.problems;
@@ -118,7 +120,7 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
         if (current !== generation.current) return;
         if (result.agent === null) { setGone(true); return; }
         const { agent } = result;
-        setDraft(normalize({ stem: agent.stem, name: agent.name, description: agent.description, tools: agent.tools, instructions: agent.instructions, mode: agent.mode, color: agent.color, provider: agent.provider, model: agent.model }));
+        setDraft(normalize({ stem: agent.stem, name: agent.name, description: agent.description, tools: agent.tools, instructions: agent.instructions, mode: agent.mode, color: agent.color, provider: agent.provider, model: agent.model, role: agent.role }));
         setSavedName(agent.name);
         setLoaded(true);
       }).catch((err: unknown) => {
@@ -165,6 +167,7 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
     instructions: draft.instructions,
     mode: draft.mode!,
     color: draft.color!,
+    ...(draft.role !== undefined ? { role: draft.role } : {}),
     ...(draft.provider !== undefined && draft.provider !== '' ? { provider: draft.provider } : {}),
     // Модель принадлежит своему провайдеру: подставленный вместо неготового её не получает.
     ...(draft.model !== undefined && draft.model !== '' && (wantedProvider.current ?? draft.provider) === draft.provider ? { model: draft.model } : {}),
@@ -294,6 +297,17 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
                   />
                 ))}
               </div>
+            </div>
+          </div>
+          <div className="flex min-w-0 flex-col gap-1">
+            <span className="text-xs text-muted-foreground">{F.role}</span>
+            <div className="flex min-w-0 flex-wrap gap-1.5" role="group" aria-label={F.role}>
+              {[undefined, ...ROLES].map((role) => (
+                <Button key={role ?? ''} type="button" size="xs" variant={draft.role === role ? 'default' : 'outline'} aria-pressed={draft.role === role}
+                  data-agent-role={role ?? ''} disabled={locked} onClick={() => patch({ role })}>
+                  {role === undefined ? F.noRole : S.parleyAgents.roles[role]}
+                </Button>
+              ))}
             </div>
           </div>
           {showModeCards && (

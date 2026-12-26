@@ -163,7 +163,10 @@ export function createManageAgents(deps: {
         provider: agent.provider ?? session.provider, ...given, stem: id, projectPath: ref.projectPath, workId: ref.workId, accept: ['run', 'card'], seen: now,
       } };
     }
-    return { method: 'agents.save', objectId: id, before: { file: text }, params: { ...agentFields(agent), ...given, stem: id, replace: true, seen: now } };
+    return { method: 'agents.save', objectId: id, before: { file: text }, params: {
+      // Роли в полях инструмента нет: правка агентом сохраняет ту, что в файле.
+      ...agentFields(agent), ...(agent.role === undefined ? {} : { role: agent.role }), ...given, stem: id, replace: true, seen: now,
+    } };
   }
 
   /** Сессионный агент по таймеру работает только с полным доступом. */

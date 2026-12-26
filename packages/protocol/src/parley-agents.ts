@@ -9,6 +9,8 @@ import type { SessionRef } from './types.js';
 
 // Копия пределов `core/src/parley-agents/file.ts`; совпадение сверяет тест хоста.
 const AGENT_MODES = ['reads', 'session', 'own'] as const;
+/** Копия `AGENT_ROLES` из core: протокол от core не зависит. */
+const AGENT_ROLES = ['architect', 'product', 'builder', 'tester', 'reviewer', 'analyst'] as const;
 const AGENT_COLORS = ['clay', 'olive', 'slate', 'plum', 'ochre', 'teal'] as const;
 const AGENT_PROVIDER_MAX = 64;
 const AGENT_MODEL_MAX = 200;
@@ -18,6 +20,7 @@ const mode = z.enum(AGENT_MODES).optional();
 const color = z.enum(AGENT_COLORS).optional();
 const provider = z.string().min(1).max(AGENT_PROVIDER_MAX).optional();
 const model = z.string().min(1).max(AGENT_MODEL_MAX).optional();
+const role = z.enum(AGENT_ROLES).optional();
 /** Отпечаток записи, который видел вызывающий; `null` — записи ещё не было. С ним ответ несёт новый отпечаток. Окно его не шлёт. */
 const seen = z.string().max(64).nullable().optional();
 const activityState = z.enum(['queued', 'running', 'waits', 'done', 'nothing', 'failed', 'cancelled']);
@@ -41,6 +44,7 @@ export const parleyAgentsMethodSchemas = {
     color,
     provider,
     model,
+    role,
     tools: z.array(z.enum(['files', 'git'])).max(2),
     instructions: z.string().min(1).max(32768),
   }),
@@ -54,6 +58,7 @@ export const parleyAgentsMethodSchemas = {
     color,
     provider,
     model,
+    role,
     replace: z.boolean(),
     seen,
   }),
@@ -72,6 +77,7 @@ export const parleyAgentsMethodSchemas = {
       color,
       provider,
       model,
+      role,
     }).optional(),
     // Окно показало расписание предложения: без этого принять предложение с расписанием нельзя.
     schedule: z.literal(true).optional(),
@@ -134,6 +140,7 @@ export const parleyAgentsMethodSchemas = {
 
 export type AgentMode = (typeof AGENT_MODES)[number];
 export type AgentColor = (typeof AGENT_COLORS)[number];
+export type AgentRole = (typeof AGENT_ROLES)[number];
 
 export interface AgentSummary {
   stem: string;
@@ -146,7 +153,8 @@ export interface AgentSummary {
   color: AgentColor;
   provider?: string;
   model?: string;
-  /** sha256 (hex) текста файла без строки `model`. */
+  role?: AgentRole;
+  /** sha256 (hex) текста файла без строк `model` и `role`. */
   hash: string;
 }
 

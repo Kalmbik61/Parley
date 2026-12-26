@@ -391,6 +391,13 @@ describe('что видит человек', () => {
     expect(removed).toContainEqual({ field: 'instructions', before: 'Read the diff.\n', after: null });
   });
 
+  it('правка агентом не теряет роль, а задать её инструментом нельзя (2.2б)', async () => {
+    await putAgent('reviewer', { role: 'reviewer' });
+    await act({ do: 'edit', what: 'agent', id: 'reviewer', seen: await seenOf('agent', 'reviewer'), fields: { name: 'Second' } });
+    expect(await readFile(agentFile('reviewer'), 'utf8')).toContain('\nrole: reviewer\n');
+    await expect(act({ do: 'edit', what: 'agent', id: 'reviewer', seen: await seenOf('agent', 'reviewer'), fields: { role: 'tester' } })).rejects.toThrow();
+  });
+
   it('правка без изменений — отказ', async () => {
     await expect(act({ do: 'edit', what: 'agent', id: 'reviewer', seen: await seenOf('agent', 'reviewer'), fields: { name: 'Reviewer' } })).rejects.toThrow('Nothing changes');
   });
