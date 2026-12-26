@@ -155,7 +155,7 @@ export function usePlanRequest(
         const info = decodeIpcError(error);
         setFeedback(
           info.code === "conflict" ? P.changed
-            : info.code === "bad_request" && info.message.startsWith("autonomous-completion-needs-item:") ? info.message : P.failed,
+            : P.failed,
         );
       }
       return false;
@@ -169,13 +169,11 @@ export function usePlanRequest(
   return { methods, busy, succeeded, feedback, run, canMutate: workStatus === "active" && !archived };
 }
 export function canReturnPlanItem(plan: RoomPlan, item: PlanItem): boolean {
-  if (plan.mode === "autonomous")
-    return ["active", "completing", "completed"].includes(plan.status) && item.status === "verified";
   return plan.mode === "verified" && ["active", "completing"].includes(plan.status)
     && ["done", "verified"].includes(item.status);
 }
-/** Порядок режимов — от свободного обсуждения к автономному плану; «ниже» в нём означает понижение режима. */
-const MODE_ORDER: readonly RoomMode[] = ["discussion", "free", "checklist", "verified", "autonomous"];
+/** Порядок выбираемых режимов — от свободного обсуждения к плану с проверкой; «ниже» в нём означает понижение режима. */
+const MODE_ORDER: readonly Exclude<RoomMode, "autonomous">[] = ["discussion", "free", "checklist", "verified"];
 
 export function RoomModeControl({  entry,
   roomId,
@@ -190,27 +188,10 @@ export function RoomModeControl({  entry,
   const mode = room?.mode ?? "free";
   const plan = currentRoomPlan(entry, roomId);
   const activePlan = plan?.status === "active" || plan?.status === "completing";
-  const [selected, setSelected] = useState<RoomMode | null>(null);
+  const [selected, setSelected] = useState<Exclude<RoomMode, "autonomous"> | null>(null);
   const [reason, setReason] = useState("");
   const modeDraft = useRef("");
   modeDraft.current = JSON.stringify([selected, reason]);
-  // Autonomous требует, чтобы папка проекта сама была корнем Git: «неизвестно» (null, старый хост без gitRoot, сбой) — без подсказки.
-  const [gitRoot, setGitRoot] = useState<boolean | null>(null);
-  const autonomousChosen = (selected ?? mode) === "autonomous";
-  useEffect(() => {
-    setGitRoot(null);
-    if (!autonomousChosen) return;
-    let stale = false;
-    bridge
-      .call("worktrees.available", { projectPath: entry.projectPath })
-      .then((result) => {
-        if (!stale) setGitRoot(typeof result.gitRoot === "boolean" ? result.gitRoot : null);
-      })
-      .catch(() => {});
-    return () => {
-      stale = true;
-    };
-  }, [bridge, entry.projectPath, autonomousChosen]);
   const action = usePlanRequest(
     [
       entry.projectPath,
@@ -224,6 +205,14 @@ export function RoomModeControl({  entry,
     entry.map.work.status,
     archived,
   );
+  // Комнату снятого режима отсюда не переключают: единственный путь — «Продолжить как Lightweight» вместо поля ввода.
+  if (mode === "autonomous")
+    return (
+      <div data-room-mode="" className="flex flex-wrap items-center gap-2 text-xs">
+        <span>{P.mode} {P.modes.autonomous}</span>
+        <PlanHaltBadge plan={plan} />
+      </div>
+    );
   const canChange = action.methods.has("rooms.setMode");
   const lower =
     selected !== null && MODE_ORDER.indexOf(selected) < MODE_ORDER.indexOf(mode);
@@ -242,7 +231,7 @@ export function RoomModeControl({  entry,
             setSelected(
               event.target.value === mode
                 ? null
-                : (event.target.value as RoomMode),
+                : (event.target.value as Exclude<RoomMode, "autonomous">),
             );
             setReason("");
           }}
@@ -256,11 +245,6 @@ export function RoomModeControl({  entry,
         </select>
       </label>
       <span className="text-muted-foreground">{P.modeHelp[mode]}</span>
-      {autonomousChosen && gitRoot === false ? (
-        <span role="status" data-autonomous-needs-git="">
-          {P.autonomousNeedsGit}
-        </span>
-      ) : null}
       <PlanHaltBadge plan={plan} />
       {!canChange ? <span>{P.oldHost}</span> : null}
       {!action.canMutate ? <span>{archived ? P.roomArchived : P.workClosed}</span> : null}
@@ -750,7 +734,7 @@ export function PlanPanel({
     (form?.action === "submit"
       ? plan?.mode !== "autonomous" && plan?.status === "active" &&
         ["ready", "in_progress", "returned"].includes(currentItem.status)
-      : (plan?.mode === "verified" || (plan?.mode === "autonomous" && form?.action === "returned")) &&
+      : plan?.mode === "verified" &&
         (form?.action === "verified"
           ? plan.status === "active" && currentItem.status === "done"
           : canReturnPlanItem(plan, currentItem)));
@@ -860,7 +844,7 @@ export function PlanPanel({
           }}
         />
       ) : null}
-      {form === null || (plan?.mode === "autonomous" && form.action !== "returned") ? null : (
+      {form === null || plan?.mode === "autonomous" ? null : (
         <div className="space-y-2" data-plan-form="">
           <Textarea
             aria-label={
@@ -908,7 +892,7 @@ export function PlanPanel({
           </Button>
         </div>
       )}
-      {plan && ["active", "completing"].includes(plan.status) ? (
+      {plan && plan.mode !== "autonomous" && ["active", "completing"].includes(plan.status) ? (
         <div>
           {cancelling ? (
             <>

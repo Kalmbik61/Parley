@@ -424,7 +424,6 @@ export {
   discardWorktree,
   DirtyWorktreeError,
   isGitRepo,
-  isGitRoot,
   isBranchMerged,
   removeWorktreeCopy,
   baseBranchOf,
@@ -765,7 +764,7 @@ export {
   workSettingsJson,
   writeWorkSettings,
 } from './work/settings-file.js';
-export { isOwnSession, ownDenyRules, ownToolAllowed, OWN_SESSION_TOOLS, OWN_TOOL_REFUSED } from './work/own-session.js';
+export { isEngineSession, isOwnSession, ownDenyRules, ownToolAllowed, OWN_SESSION_TOOLS, OWN_TOOL_REFUSED } from './work/own-session.js';
 export { isGuestSession, isSandboxedGuest, isTrustedGuest, guestLaunchShapeOk, guestProviderGate, guestProviderProblem, guestResumedRelaunch, guestRoleProblem, guestLaunchRole } from './work/guest-session.js';
 export {
   OWN_SANDBOX_PREFLIGHT_EXIT,
@@ -958,7 +957,7 @@ export type { BacklogSuggestionInput, BacklogSuggestionResult, SuggestionOptions
 export { readProjectPreferences, setBacklogFile, setBacklogRule, setStoredBacklogRule } from './work/project-preferences.js';
 export type { BacklogRule, ProjectPreferences } from './work/project-preferences.js';
 
-export { PLAN_ITEM_MAX, PLAN_TEXT_MAX, PLAN_SUBMISSIONS_MAX, PLAN_OLD_EVIDENCE_MAX, PlanConflictError, validateAutonomousDraft, activeRoomPlan, planItemSatisfied, planItemsComplete, cancelRoomPlan, reconcileRoomPlans, savePlanCheckpoint, setRoomMode, submitPlanItem, updatePlanItem, verifyPlanItem } from './work/plans.js';
+export { PLAN_ITEM_MAX, PLAN_TEXT_MAX, PLAN_SUBMISSIONS_MAX, PLAN_OLD_EVIDENCE_MAX, PlanConflictError, activeRoomPlan, planItemSatisfied, planItemsComplete, cancelRoomPlan, closeRetiredPlan, openRetiredPlan, retiredPlanSessions, reconcileRoomPlans, savePlanCheckpoint, setRoomMode, submitPlanItem, updatePlanItem, verifyPlanItem } from './work/plans.js';
 export { planItemDuties, planSubmission } from './work/plan-state.js';
 export type { PlanDuty, PlanDutyAction, PlanDutyRole, PlanWaitingFor } from './work/plan-state.js';
 export { PLAN_TASKS_MAX_BYTES, planTasksNext, planTasksView } from './work/plan-tasks.js';
@@ -974,11 +973,6 @@ export type {
   PlanTasksQuery,
   PlanTasksView,
 } from './work/plan-tasks.js';
-export {
-  intendOp, settleOp, startAttempt, normalizeAttemptSubmission, submitAttempt, receipt, recordCheck, coverageVerdict,
-  returnAttempt, enqueue, integrate, suspend, supersedeByAmendment, lateDefect, halt,
-  reconcileAfterRestart, resume, reserve, release, failureSignature,
-} from './work/autonomous.js';
 export { capturePlanSnapshot, flushPlanSnapshots, PlanSnapshotError } from './work/plan-snapshots.js';
 export type { PlanSnapshotFlushResult } from './work/plan-snapshots.js';
 export { proposeCompletion } from './work/proposals.js';
@@ -992,7 +986,7 @@ export type { TrialSegments, TrialSegmentSource } from './work/trial-trace.js';
 export type { TrialLedgerIo } from './work/trial-ledger.js';
 export { appendTrialLedger, parseTrialLedger, readTrialLedger, trialLedgerFile, unresolvedIntents, withTrialAssignment } from './work/trial-ledger.js';
 export type { TrialCancelLine, TrialConfirmLine, TrialIntentLine, TrialLedger, TrialLedgerLine, TrialTarget, TrialProtocolOptions, UnresolvedIntent } from './work/trial-ledger.js';
-export type { AutonomousDraft, AttemptChannelRequest, AutonomousPlan, PlanAttempt, HandoffManifest, HandoffManifestInput, Receipt, CheckSpec, CheckResult, Integration, AutonomousBudget, AutonomousOp } from './work/types.js';
+export type { AutonomousPlan, PlanAttempt, HandoffManifest, Receipt, CheckSpec, CheckResult, Integration, AutonomousBudget, AutonomousOp } from './work/types.js';
 
 export { parseProjectMemory, readProjectMemory, addProjectMemory, updateProjectMemory, removeProjectMemory, undoProjectMemory } from './work/project-memory.js';
 export type { MemoryKind, MemoryProvenance, MemoryItem, MemoryDocument, MemoryInput, MemoryPatch, MemoryWriteOptions, MemoryWriteResult, MemorySuggestion } from './work/project-memory.js';

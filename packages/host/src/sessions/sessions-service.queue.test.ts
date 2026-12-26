@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { addSession, agentFileText, agentsDir, BOARD_START_DELAY_MS, compareQueued, createWork, DEFAULT_RESOURCE_LIMITS, ENGINE,
+import { addSession, agentFileText, agentsDir, BOARD_START_DELAY_MS, compareQueued, createWork, DEFAULT_RESOURCE_LIMITS,
   grantTrust, openMemoryDb, readMap, readParleyAgent, readStoredMap, revokeTrust, saveConfig, updateMap } from '@parley/core';
 import type { BoardItem, LaunchClass, MachineTicket, WorkSession } from '@parley/core';
 import type { EventData, EventName, SessionRef } from '@parley/protocol';
@@ -610,9 +610,9 @@ describe('launch(): резерв машины снимается на любом
 });
 
 describe('launch(): класс запуска', () => {
-  it('из by: нет by — человек, wake — письмо, id сессии — агент, engine — движок', async () => {
-    const { ref } = await workWith(5);
-    const { capacity, admit, state } = fakeCapacity(QUEUE);
+  it('из by: нет by — человек, wake — письмо, id сессии — агент', async () => {
+    const { ref } = await workWith(4);
+    const { capacity, admit } = fakeCapacity(QUEUE);
     const { sessions } = rig(capacity);
     const classOf = (n: number): LaunchClass | undefined => admit.mock.calls.find(([request]) => request.ref.sessionId === ref(n).sessionId)?.[0].launchClass;
 
@@ -620,11 +620,7 @@ describe('launch(): класс запуска', () => {
     await sessions.launch(ref(2), 'launch', { by: 'human' });
     await sessions.launch(ref(3), 'resume', { by: 'wake' });
     await sessions.launch(ref(4), 'launch', { by: 's-01' });
-    // Движок в очередь не встаёт: допуск отвечает ему `start`.
-    state.ticket = START;
-    await sessions.launch(ref(5), 'launch', { by: ENGINE });
-
-    expect([1, 2, 3, 4, 5].map(classOf)).toEqual(['human', 'human', 'mail', 'agent', 'engine']);
+    expect([1, 2, 3, 4].map(classOf)).toEqual(['human', 'human', 'mail', 'agent']);
     expect((await sessionOf(ref(3))).queued).toMatchObject({ class: 'mail', mode: 'resume', by: 'wake' });
   });
 

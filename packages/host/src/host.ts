@@ -6,7 +6,6 @@ import { AGENT_SWITCH_PATH, createSwitchEndpoint } from './agent/switch-endpoint
 import { AGENT_RECIPES_PATH, createRecipeEndpoint } from './agent/recipe-endpoint.js';
 import { createRecipeStarter } from './recipes/start-recipe.js';
 import { AGENT_SWARMS_PATH, createSwarmEndpoint } from './agent/swarm-endpoint.js';
-import { AGENT_ATTEMPTS_PATH, createAttemptsEndpoint } from './agent/attempts-endpoint.js';
 import { createAgentChangeMethods, createManageAgents } from './agent/manage-agents.js';
 import type { AgentRestore } from './methods/parley-agents.js';
 import { createHumanRequests } from './agent/human-request.js';
@@ -172,7 +171,6 @@ import { createTaskTransitions, type TaskTransitionStep } from './backlog/task-t
 import { dropUnfinishedCopies } from './backlog/task-attachments.js';
 import { aliveDispatches, createTaskGate, gatedDispatchStore, gatedPty } from './backlog/task-migration.js';
 import { createPlanEffectsService } from './rooms/plan-effects.js';
-import { autonomousEngineIO, createAutonomousEngine } from './rooms/autonomous-engine.js';
 import { swarmMemberOf } from './swarms/spawn.js';
 import { createSwarmsService } from './swarms/swarms-service.js';
 import { createHistoryService } from './rooms/history-service.js';
@@ -841,16 +839,6 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     create: (input) => sessionsService.create(input),
     memberOf: swarmMemberOf,
   });
-  const autonomousEngine = createAutonomousEngine(autonomousEngineIO({
-    create: input => sessionsService.create(input),
-    launch: (ref, mode, choice) => sessionsService.launch(ref, mode, choice),
-    stop: ref => sessionsService.stop(ref),
-    close: ref => sessionsService.close(ref),
-  }), { provider: 'codex', verifier: { provider: 'claude', model: 'sonnet' }, works: worksService,
-    onFailure: error => log.error('autonomous engine failed', { error: String(error) }),
-  });
-  handle.context.onShutdown(() => autonomousEngine.stop());
-  const attemptsEndpoint = createAttemptsEndpoint({ authenticate: req => browserEndpoint.authenticate(req), engine: autonomousEngine });
   // Строки провайдеров для агента (спека подписок 5.8, К7): тот же `providers.list`, что у окна, без ключа и проверок.
   // Обработчик собирается ниже, когда готовы службы проверки ключей, поэтому привязка поздняя.
   let listProviders: (() => Promise<Result<'providers.list'>>) | undefined;
@@ -888,7 +876,6 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       onWorksChange: mapChangeSignal(worksService),
       roleCatalog: (cwd) => roleCatalog(cwd, { codex: true }),
       lettersDelivered: (ref, request) => (request === undefined ? humanRequests.foreign(ref) : humanRequests.asked(ref, request)),
-      attempts: (ref, request) => attemptsEndpoint.perform(ref, request, () => browserEndpoint.isRegistered(ref)),
       // Собирается ниже, вместе с обработчиками методов.
       manage: (ref, request) => manageAgents(ref, request),
       flow: createFlowEndpoint(workDb, log, () => flowEngine!),
@@ -1050,7 +1037,6 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     guarded: { [PACKET_PATH]: (request) => packetEndpoint.handle(request) },
     getRoutes: { [MCP_OAUTH_CALLBACK_PATH]: (req, res) => mcpOAuth.handleCallback(req, res) },
     routes: {
-      [AGENT_ATTEMPTS_PATH]: refuseOwnSessions((req, res) => attemptsEndpoint.handle(req, res), ownGuard),
       [AGENT_SESSIONS_PATH]: refuseOwnSessions((req, res) => sessionEndpoint.handle(req, res), ownGuard),
       [AGENT_SWITCH_PATH]: refuseOwnSessions((req, res) => switchEndpoint.handle(req, res), ownGuard),
       [AGENT_SWARMS_PATH]: refuseOwnSessions((req, res) => swarmEndpoint.handle(req, res), ownGuard),
@@ -2152,7 +2138,6 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       log: (line) => log.info(line),
     },
     planEffects,
-    autonomousEngine,
     history,
     worksReady,
     providerVersions,
@@ -2520,7 +2505,6 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
   await activityService.start();
   if (worksFailure === null) flowEngine.start();
   planEffects.start();
-  autonomousEngine.start();
   swarmsService.start();
   history.start();
   // Датчик начинает читать раньше будильника и сна, очередь стартует после них: уже первый проход насоса может и

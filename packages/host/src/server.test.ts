@@ -1856,7 +1856,7 @@ describe('роль remote: запуск с телефона (A2b, спека м�
           projectPath: p.dir, workId: 'w-99', title: 'x', members: p.sessions,
         })).error).toMatchObject({ code: 'bad_request', message: 'unknown project or work' });
 
-        // Комната ушла в автономный режим: письмо с телефона в неё не уходит, у окна — уходит.
+        // Комната снятого режима Autonomous только читается: письмо в неё не уходит ни с телефона, ни из окна.
         await updateMap(p.dir, p.workId, (current) => {
           const target = current.rooms.find((entry) => entry.id === roomId);
           if (target) target.mode = 'autonomous';
@@ -1873,7 +1873,7 @@ describe('роль remote: запуск с телефона (A2b, спека м�
         const desktop = await connectAs(home, token, 'desktop');
         expect((await answer(desktop.client, 290, 'rooms.send', {
           projectPath: p.dir, workId: p.workId, roomId, to: [], text: 'from the window', kind: 'note',
-        })).error).toBeUndefined();
+        })).error).toMatchObject({ code: 'bad_request', message: expect.stringContaining('read-only') });
         expect((await answer(desktop.client, 205, 'works.setStatus', { projectPath: p.dir, workId: p.workId, status: 'archived' })).error).toBeUndefined();
         const deadline = Date.now() + 10_000;
         for (let id = 300; ; id++) {

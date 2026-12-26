@@ -104,8 +104,8 @@ export interface LaunchOptions {
   grokAcp?: true;
   /**
    * Сессия `own` идёт под общей песочницей Parley (задача 12.4 плана этапа 12): у провайдера есть адаптер
-   * (`ownSandboxAdapter`), решает хост. Файл настроек — без командных хуков и строки статуса (`sharedSandbox`). Нет — путь
-   * этапа 11 побайтно.
+   * (`ownSandboxAdapter`), решает хост. Файл настроек — без командных хуков и строки статуса (`WorkSettingsOptions.own`).
+   * Без этого признака сессия с назначенной папкой не запускается.
    */
   ownSandbox?: true;
   /** Codex под общей песочницей: эта версия CLI прямых инструментов не умеет, их зовут из `exec` (`OWN_CODEX_DEFERRED_TOOLS`). */
@@ -427,31 +427,30 @@ async function plan(
   if (scheduledCodex && (options.trust?.project !== await realpath(projectPath) || options.trust?.cwd !== await realpath(cwd))) {
     throw new Error('Trust the project folder in Parley before starting a scheduled Codex session.');
   }
-  // Read-only Codex ограничивает запись, но не чтение вне cwd; чтение только артефактов — правило брифа, не граница изоляции чтения.
-  const workspace = trustedGuest ? undefined : session.workspace;
-  // Claude с адресом (GLM, свой провайдер) — только `own` и только под общей песочницей: на границе этапа 11 он не проверялся.
-  const address = shared && ownCopyKind(entry) === 'address';
-  // Codex, Kimi и Qwen в `own` — только под общей песочницей (12.7–12.9): дом, доверие, вход и режим одобрений даёт адаптер.
-  const sharedOwn = shared && ownCopyKind(entry) === 'shared';
-  const sharedCodex = sharedOwn && entry.id === 'codex';
-  const sharedKimi = sharedOwn && entry.id === 'kimi';
-  const sharedQwen = sharedOwn && entry.id === 'qwen';
-  if (workspace && !address && !sharedKimi && !sharedQwen && !['codex', 'claude'].includes(session.provider)) throw new Error('confinement-unavailable: unsupported autonomous provider');
-  if (workspace) {
-    const trusted = address ? PROVIDERS.glm.runner : sharedKimi ? PROVIDERS.kimi.runner : sharedQwen ? PROVIDERS.qwen.runner : entry.id === 'codex' ? PROVIDERS.codex.runner : PROVIDERS.claude.runner;
-    if ((['args', 'resumeArgs'] as const).some(key => JSON.stringify(entry.runner[key] ?? []) !== JSON.stringify(trusted[key] ?? [])))
-      throw new Error('confinement-unavailable: autonomous runner arguments must match the built-in policy');
-    entry = { ...entry, runner: { ...entry.runner, args: [...(trusted.args ?? [])], resumeArgs: [...(trusted.resumeArgs ?? [])] } };
-  }
   // Сессия `own` (задача 11.2 плана agents v2): только запуск, без продолжения и пробуждения, и только допущенный провайдер.
   const own = isOwnSession(session);
   if (own && mode !== 'launch') throw new Error('own-session-no-resume: a session that works in its own copy is never continued');
-  if (own && !address && !sharedOwn && ownCopyKind(entry) !== 'subscription') throw new Error('confinement-unavailable: unsupported own-copy provider');
+  // Назначенная папка — граница записи, и держит её только общая песочница: без неё не запускается никто, в том числе
+  // сессия снятого режима Autonomous. Доверенный гость работает в копии с правами человека, его это не касается.
+  if (!trustedGuest && session.workspace != null && !shared) throw new Error('confinement-unavailable: a session with an assigned folder runs only in the shared sandbox');
+  const kind = own ? ownCopyKind(entry) : null;
+  if (own && kind === null) throw new Error('confinement-unavailable: unsupported own-copy provider');
+  // У Codex, Kimi и Qwen (12.7–12.9) дом, доверие, вход и режим одобрений даёт адаптер.
+  const sharedOwn = kind === 'shared';
+  const sharedCodex = sharedOwn && entry.id === 'codex';
+  const sharedKimi = sharedOwn && entry.id === 'kimi';
+  const sharedQwen = sharedOwn && entry.id === 'qwen';
+  if (own) {
+    const trusted: ProviderEntry['runner'] = kind === 'address' ? PROVIDERS.glm.runner : sharedKimi ? PROVIDERS.kimi.runner : sharedQwen ? PROVIDERS.qwen.runner : sharedCodex ? PROVIDERS.codex.runner : PROVIDERS.claude.runner;
+    if ((['args', 'resumeArgs'] as const).some(key => JSON.stringify(entry.runner[key] ?? []) !== JSON.stringify(trusted[key] ?? [])))
+      throw new Error('confinement-unavailable: runner arguments must match the built-in policy');
+    entry = { ...entry, runner: { ...entry.runner, args: [...(trusted.args ?? [])], resumeArgs: [...(trusted.resumeArgs ?? [])] } };
+  }
 
   const role = await prepareSessionRole(cwd, entry, { roleId: roleId(sessionRole(session)), provider: session.provider, mode: 'existing',
     ...(options.model === undefined && session.model === undefined ? {} : { model: options.model === undefined ? session.model! : options.model }),
     ...(options.effort === undefined && session.effort === undefined ? {} : { effort: options.effort === undefined ? session.effort! : options.effort }),
-    ...(!workspace && options.requiredPermissions ? { requiredPermissions: options.requiredPermissions } : {}),
+    ...(!own && options.requiredPermissions ? { requiredPermissions: options.requiredPermissions } : {}),
   }, options.roleCatalog);
   // A trusted guest works without permission prompts, except under a read-only role: that role keeps the planned-session limits.
   const trustedWrite = trustedGuest && !role.readOnly;
@@ -465,7 +464,7 @@ async function plan(
   )) {
     throw new Error('The scheduled Parley role can no longer be verified.');
   }
-  if (workspace && role.nativeAgent !== null) throw new Error('confinement-unavailable: autonomous roles must be delivered as text');
+  if (own && role.nativeAgent !== null) throw new Error('confinement-unavailable: own-copy roles must be delivered as text');
 
   const scheduledPositionalPrompt = scheduledCodex || scheduledClaude;
   if (scheduledPositionalPrompt) assertScheduledPromptPosition(entry, role);
@@ -521,7 +520,7 @@ async function plan(
   }
 
   // Нативная роль Claude берёт список инструментов у себя: Skill и `find_skill` ей не гарантированы (спека, 6.1).
-  const nativeClaudeRole = !workspace && (role.nativeAgent !== null || (isClaudeCode(entry) && options.layer?.nativeClaudeRole === true));
+  const nativeClaudeRole = !own && (role.nativeAgent !== null || (isClaudeCode(entry) && options.layer?.nativeClaudeRole === true));
   // Сервер `parley`, а с ним `find_skill`, доходит до агента по виду маршрута: файл конфига и `-c` Codex — шаблоном с
   // `{mcpConfig}`, системный файл настроек Qwen Code — окружением процесса, без подстановки.
   const opencode = entry.runner.mcpConfig === 'opencode-server';
@@ -664,22 +663,20 @@ async function plan(
   // агента читать нечего.
   if (role.nativeAgent !== null) subs.agent = role.nativeAgent;
   // Под общей песочницей родной песочницы Codex нет: режим целиком задаёт аргумент адаптера.
-  if (!sharedCodex && !trustedWrite && (workspace || role.sandboxMode !== null)) subs.sandbox = `sandbox_mode=${JSON.stringify(workspace ? workspace.kind === 'clone' ? 'workspace-write' : 'read-only' : role.sandboxMode)}`;
+  if (!own && !trustedWrite && role.sandboxMode !== null) subs.sandbox = `sandbox_mode=${JSON.stringify(role.sandboxMode)}`;
   if (scheduledCodex) subs.sandbox = `sandbox_mode=${JSON.stringify(role.readOnly ? 'read-only' : 'danger-full-access')}`;
   if (flow) subs.sandbox = `sandbox_mode=${JSON.stringify(flowMode === 'auto' ? 'danger-full-access' : 'workspace-write')}`;
   // Политика одобрений Codex — по роли и режиму, одинаково при запуске и `resume` (спека 2026-10-21, 5.1); доверие — как выдал хост.
   if (entry.id === 'codex' && !sharedCodex) {
     subs.approvals = scheduledCodex || flowMode === 'auto' ? ['-c', 'approval_policy="never"']
       : flow ? await codexAskArgs(cwd) ?? refuseFlow('settings')
-      : workspace ? ['-c', 'approval_policy="never"', ...(workspace.kind === 'clone'
-      ? ['-c', 'sandbox_workspace_write.exclude_slash_tmp=true', '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true'] : [])]
       : trustedWrite ? [...TRUSTED_GUEST_CODEX_ARGS]
       : codexPolicyArgs(role, writeApprovals);
     if (trust !== undefined) subs.trust = trust;
   }
-  if ((workspace ? workspace.kind === 'artifacts' : role.readOnly) && isClaudeCode(entry)) subs.disallowedTools = workspace?.kind === 'artifacts' ? 'Edit,Write,NotebookEdit,Bash' : 'Edit,Write,NotebookEdit';
+  if (!own && role.readOnly && isClaudeCode(entry)) subs.disallowedTools = 'Edit,Write,NotebookEdit';
   assertRoleDelivery(entry, role, [template]);
-  if (entry.id === 'codex' && !scheduledCodex && flowMode !== 'auto' && !workspace && !role.readOnly && role.sandboxMode === 'workspace-write' && session.worktree && template.includes('{approvals}')) {
+  if (entry.id === 'codex' && !scheduledCodex && flowMode !== 'auto' && !own && !role.readOnly && role.sandboxMode === 'workspace-write' && session.worktree && template.includes('{approvals}')) {
     const roots = await prepareWorktreeGitWrites(projectPath, workId, session.id, session.worktree);
     subs.approvals = [...(subs.approvals ?? []), '-c', `sandbox_workspace_write.writable_roots=${JSON.stringify(roots)}`];
   }
@@ -695,12 +692,11 @@ async function plan(
     subs.settingsFile = await writeWorkSettings(projectPath, workId, {
       ...(options.hookUrl === undefined ? {} : { hookUrl: options.hookUrl }),
       // Файл с мостом пакета — свой у сессии: общий файл работы отдал бы мост сессиям, которым он не положен.
-      ...(skillNavigator || lean || scheduledClaude || flow || workspace || trustedGuest || hasProjectMcp || packetBridge !== undefined ? { sessionId: session.id } : {}),
+      ...(skillNavigator || lean || scheduledClaude || flow || own || trustedGuest || hasProjectMcp || packetBridge !== undefined ? { sessionId: session.id } : {}),
       // Сессия `own` не берёт серверы `.mcp.json`: у неё один сервер Parley и `--strict-mcp-config`.
       ...(hasProjectMcp && !own ? { projectMcp: options.projectMcp } : {}),
       // Только провайдер `claude`: GLM и прочие аккаунты на том же CLI срез не затрагивает.
       ...(packetBridge === undefined ? {} : { packetBridge: packetBridgeCommand(packetBridge.launcher, packetBridge.url, 'PARLEY_HOOK_TOKEN') }),
-      ...(workspace ? { autonomous: true } : {}),
       ...(trustedGuest && isClaudeCode(entry) ? { trusted: { readOnly: role.readOnly } } : {}),
       ...(scheduledClaude ? { scheduled: {
         readOnly: role.readOnly,
@@ -711,8 +707,7 @@ async function plan(
         ? { auto: true as const, ...(options.scheduledClaudeMcpServers === undefined ? {} : { mcpServers: options.scheduledClaudeMcpServers }) }
         : { ask: await blanketAllows([path.join(claudeConfigDir, 'settings.json'),
           ...[cwd, projectPath].flatMap(folder => ['settings.json', 'settings.local.json'].map(name => path.join(folder, '.claude', name)))]) } }),
-      ...(own ? { own: { deny: await ownDenyRules(workspace!.path) } } : {}),
-      ...(shared ? { sharedSandbox: true } : {}),
+      ...(own ? { own: { deny: await ownDenyRules(session.workspace!.path) } } : {}),
       ...(disablePlugins.length > 0 ? { disablePlugins } : {}),
       // Инструменты `browser_*` у сессии есть, только когда канал агента лёг в конфиг MCP (спека браузера, 5.1).
       ...(options.agent !== undefined && mcpRoute ? { allowBrowser: true } : {}),
@@ -760,7 +755,7 @@ async function plan(
   // Codex остановил бы старт экраном ревью, а в `auto` хук `PermissionRequest` шёл бы раньше авторевьюера.
   if (
     entry.id === 'codex' &&
-    !scheduled && !workspace && writeApprovals === 'parley' &&
+    !scheduled && !own && writeApprovals === 'parley' &&
     options.hookUrl !== undefined &&
     options.codexHookCommand !== undefined
   ) {
@@ -846,7 +841,7 @@ async function plan(
       // забылось бы. Несут их лишь раннеры с `{systemPrompt}`/`{developerInstructions}`; у остальных блока нет
       // (известное ограничение), и задание доходит письмом и чтением `plan_tasks`.
       assignments: assignmentsBlock(map, session.id),
-      bridge: [entry.id === 'codex' && !scheduledCodex && !workspace ? CODEX_APPROVAL_GUIDANCE : '', entry.id === 'codex' && !own ? CODEX_TOOL_EXAMPLES : '', sharedCodex && options.ownToolsDeferred === true ? OWN_CODEX_DEFERRED_TOOLS : '', opencode ? OPENCODE_TOOL_EXAMPLES : '', bridge].filter(Boolean).join('\n\n'),
+      bridge: [entry.id === 'codex' && !scheduledCodex && !own ? CODEX_APPROVAL_GUIDANCE : '', entry.id === 'codex' && !own ? CODEX_TOOL_EXAMPLES : '', sharedCodex && options.ownToolsDeferred === true ? OWN_CODEX_DEFERRED_TOOLS : '', opencode ? OPENCODE_TOOL_EXAMPLES : '', bridge].filter(Boolean).join('\n\n'),
       links,
       // Правило — только там, где у агента есть `browser_open`: канал выдан и сервер MCP доходит шаблоном с `{mcpConfig}`.
       ...(options.agent !== undefined && mcpRoute && !own ? { browser: BROWSER_PRIORITY_RULE } : {}),
@@ -990,7 +985,6 @@ async function plan(
     args.splice(at + 2, 0, '--fork-session', '--session-id', providerSessionId);
   }
   // Под общей песочницей режим одобрений даёт адаптер (12.11).
-  if (workspace && entry.id === 'claude' && !shared) args.unshift('--permission-mode', 'auto');
   // `own`: только настройки Parley (ни пользовательских, ни проектных), один сервер MCP и явный список встроенных инструментов.
   if (own && !sharedOwn) args.unshift('--setting-sources', '', '--tools', OWN_CLAUDE_TOOLS.join(','), ...(args.includes('--strict-mcp-config') ? [] : ['--strict-mcp-config']));
   if (scheduledClaude) args.unshift('--permission-mode', 'dontAsk');
@@ -1039,7 +1033,7 @@ async function plan(
       // Значение, уже заданное человеком в окружении хоста, остаётся: процесс его унаследует.
       ...(isClaudeCode(entry) && process.env['CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS'] === undefined
         ? { CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: String(CLAUDE_MCP_AUTO_BACKGROUND_MS) } : {}),
-      ...(workspace ? { TMPDIR: path.join(workspace.path, '.parley-tmp') } : {}),
+      ...(own ? { TMPDIR: path.join(session.workspace!.path, '.parley-tmp') } : {}),
       ...(qwenSettingsFile === undefined ? {} : { [QWEN_SYSTEM_SETTINGS_ENV]: qwenSettingsFile }),
       ...(kimi && !resuming && subs.effort !== undefined ? { KIMI_MODEL_THINKING_EFFORT: subs.effort } : {}),
     },

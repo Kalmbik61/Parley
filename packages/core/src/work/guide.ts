@@ -67,27 +67,9 @@ a blocker requires intervention, agreements change or another room depends on th
 Do not forward routine steps, individual tests, repeated status or acknowledgements.
 Urgent blockers and required decisions go immediately; do not delay them for a batch.
 
-Room mode is discussion, free, checklist, verified or autonomous. Free keeps the existing conversation
+Room mode is discussion, free, checklist or verified. Free keeps the existing conversation
 workflow; discussion takes no decision card (see the rooms topic).
 The live lead may raise it with set_room_mode(room, mode, reason); only the human lowers it.
-In autonomous, the engine alone drives the plan and creates and closes room sessions.
-This is the stage 1 exception to the explicit human consent rule for session closure;
-agents do not create or close autonomous workers/verifiers themselves.
-The lead decomposes the goal into items with criteria and check specifications, assigns
-ENGINE (engine) as every owner and verifier, and proposes the plan and budget through
-propose_decision(room, text, plan). plan.autonomous contains budget limits,
-checks (id, item, argv, cwd, env, input paths, timeoutMs; a check runs at most 30 minutes), and coverage. Give every criterion
-nonempty coverage with that item's check IDs and/or verifier. Retry with the same draft and decision text;
-core derives the idempotency key automatically. For an amendment,
-include the current plan id and rev (or top-level planId/rev); the host preserves execution
-state until human acceptance. The host pins git facts and frozen inputs in the proposal;
-human acceptance is Go. Do not write code as the autonomous lead. Read manifests and cards,
-not transcripts. Use attempt_status (it only reads the map) to read cards and paged full manifests.
-Autonomous workers: Submit a truthful handoff manifest without sha via attempt_submit(attemptId, manifest). The host computes manifest.hash and submissionKey; omit both and retry with the same manifest. The response returns the assigned submissionKey. Explicit hashes are checked. Read attempt_status before retrying a lost response. Only the engine captures the commit.
-Assigned verifiers use attempt_verify(attemptId, sha, criterion, verdict, note) on the exact SHA;
-criterion is zero-based, verdict is pass, fail, error or not_verified. The host rechecks
-assignments, state and revisions. plan_update, plan_submit and plan_verify are refused
-for autonomous plans. Read attempt_status after an uncertain channel result before retrying.
 In checklist and verified, the live lead calls propose_decision(room, text, plan).
 The plan contains mode, goal, numbered items (title, owner, scope, after), optional
 backlog IDs, and in verified mode criteria and an independent verifier. For an
@@ -130,7 +112,7 @@ host startup. Standalone CLI auto-wake is not provided by these tools. Snapshot
 exports and linked backlog closures are captured separately from the map transaction;
 a disk/conflict failure stays pending. Human Retry retries the original captured intent,
 never overwrites an edited/reopened backlog row or an immutable foreign snapshot.
-On a revision conflict in checklist and verified, call plan_tasks and use the current revision; in autonomous, refresh with get_map.`,
+On a revision conflict in checklist and verified, call plan_tasks and use the current revision.`,
   },
   {
     topic: 'overview',
@@ -169,8 +151,7 @@ the result is handed in, and you are still reachable and answer new messages. It
 close you: only \`close_session\` closes, and for your own session it should be called only
 after the human's explicit consent — for example, the words "wrap up". Sessions you created with
 \`create_session\`, and the sessions they created in turn, you may close yourself once their work is
-accepted or no longer needed. Exception: in stage 1 autonomous
-rooms, the engine creates and closes room sessions as part of the accepted plan.
+accepted or no longer needed.
 
 If the human lets agents close finished sessions (\`get_map\` shows \`closeFinished: true\` in \`work\`), that is the human's explicit consent: do not wait for "wrap up". Nobody sends an acceptance, silence means accepted: call \`report(done)\` first and \`close_session\` on yourself as your last call, unless the room lead or the session that created you asked you to stay open. A lead or creator that will need a session after its report says so when it hands out the part. A room lead also closes the members of its room whose \`result\` is \`done\` and that are still open, and closes itself after the human accepts the room's completion and it has handed in its own report. Sessions the human started directly, without a room or a creator, still wait for "wrap up".`,
   },
@@ -418,7 +399,7 @@ delivered to the owner; the lead's \`report(done/failed)\` is, as a letter. Lead
 The human may change ownership. Only the live room lead invites existing sessions through
 \`add_to_room(room, session)\` (topic \`lead\`). Use \`create_session\` for a new peer in this workspace; it does not join a room automatically.
 
-start_recipe starts a recipe in checklist, verified or autonomous mode as a room you own: the host creates its sessions, makes the recipe's lead the room lead and sends it your goal. The lead proposes a room plan; the human accepts it before work starts. Recipes in free or discussion mode are started by the human from the window. Only a session the human started may call it, and not with the built-in executor, verifier, researcher, reviewer, critic or debugger role; a session created by another session, a recipe, a swarm, the engine or the assistant may not, nor a member of a recipe room. Limits: 3 recipe starts per workspace per hour and the usual session and launch limits. Calling it again with the same recipe and goal returns the same room or continues an unfinished start.
+start_recipe starts a recipe in checklist or verified mode as a room you own: the host creates its sessions, makes the recipe's lead the room lead and sends it your goal. The lead proposes a room plan; the human accepts it before work starts. Recipes in free or discussion mode are started by the human from the window. Only a session the human started may call it, and not with the built-in executor, verifier, researcher, reviewer, critic or debugger role; a session created by another session, a recipe, a swarm, the engine or the assistant may not, nor a member of a recipe room. Limits: 3 recipe starts per workspace per hour and the usual session and launch limits. Calling it again with the same recipe and goal returns the same room or continues an unfinished start.
 
 Archive your own finished room with \`archive_room(room)\`: both its immutable \`creator\` and
 current \`ownerId\` must be you. Membership and lead rights are not required. An active or
@@ -847,8 +828,7 @@ your permission settings yourself.`,
   The one exception: when \`get_map\` shows \`closeFinished\` in \`work\`, the live lead of a room closes its finished
   members (topic \`lifecycle\`).
   \`report(done)\` is no reason to close; you stay reachable and
-  answer new messages. The stage 1 exception is autonomous rooms: only the engine creates
-  and closes their worker/verifier sessions under the human-accepted plan.`,
+  answer new messages.`,
   },
 ];
 

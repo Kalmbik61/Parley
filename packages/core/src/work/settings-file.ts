@@ -96,11 +96,11 @@ export interface StatusLineSetting {
 
 export interface SettingsFile {
   autoMemoryEnabled?: false;
-  /** `enabled: false` — только у запуска общей песочницы (`WorkSettingsOptions.sharedSandbox`). */
-  sandbox?: { enabled: true; failIfUnavailable: true; allowUnsandboxedCommands: false; autoAllowBashIfSandboxed: true } | { enabled: false } | { autoAllowBashIfSandboxed: false };
+  /** `enabled: false` — только у запуска общей песочницы (`WorkSettingsOptions.own`). */
+  sandbox?: { enabled: false } | { autoAllowBashIfSandboxed: false };
   model?: string;
   hooks: Record<string, HookMatcher[]>;
-  /** Нет только у запуска общей песочницы (`WorkSettingsOptions.sharedSandbox`): скрипт строки статуса пишет файлы вне двух папок. */
+  /** Нет только у запуска общей песочницы (`WorkSettingsOptions.own`): скрипт строки статуса пишет файлы вне двух папок. */
   statusLine?: StatusLineSetting;
   /** Только `false`: плагины, выключенные в этой сессии (мод jev при сокращённом списке скиллов). */
   enabledPlugins?: Record<string, false>;
@@ -181,11 +181,15 @@ export interface WorkSettingsOptions {
   flow?: { ask: readonly string[] } | { auto: true; mcpServers?: readonly string[] };
   /** A trusted guest: no permission prompts, or the planned-session limits under a read-only role. */
   trusted?: { readOnly: boolean };
-  autonomous?: boolean;
   /**
-   * Сессия `own` (задача 11.2 плана agents v2): песочница, как у `autonomous`, плюс `blockWritesOutsideWorkingDirectories`,
-   * запреты `deny` (правила `Edit(//путь/**)` вне копии; по документации CLI они действуют и на `Write`, `NotebookEdit`) и
-   * разрешённые без вопроса только `OWN_PARLEY_TOOLS`. Инструменты браузера и `.mcp.json` такой файл не получает.
+   * Сессия `own`: запуск под общей песочницей Parley (Р8 спеки `2026-12-11-own-sandbox-design.md`, задача 12.4). Ни одной
+   * команды, которая пишет файлы вне копии и `state`: нет журнального `cat >>`, моста пакета и строки статуса. События идут
+   * только HTTP-хуками на приёмник хоста (`hookUrl` обязателен), а хост сам дописывает их в журнал сессии — свёртка
+   * активности (вопрос, конец хода) читает тот же журнал. Родная песочница CLI выключена (`sandbox.enabled: false`): под
+   * общей она не стартует (Р1). `allow` — закрытый список `OWN_CLAUDE_TOOLS` и `OWN_PARLEY_TOOLS`: запуск идёт в режиме
+   * `dontAsk`, где всё, чего в `allow` нет, отклоняется без вопроса (12.5). Второй рубеж — `blockWritesOutsideWorkingDirectories`
+   * и запреты `deny` (правила `Edit(//путь/**)` вне копии; по документации CLI они действуют и на `Write`, `NotebookEdit`).
+   * Инструменты браузера и `.mcp.json` такой файл не получает.
    */
   own?: { deny: readonly string[] };
   /** Optional session-local file; omitted keeps the legacy work settings path. */
@@ -228,15 +232,6 @@ export interface WorkSettingsOptions {
    * Нет поля — файл побайтно прежний.
    */
   packetBridge?: string;
-  /**
-   * Запуск под общей песочницей Parley (Р8 спеки `2026-12-11-own-sandbox-design.md`, задача 12.4): ни одной команды,
-   * которая пишет файлы вне копии и `state`, — нет журнального `cat >>`, моста пакета и строки статуса. События идут только
-   * HTTP-хуками на приёмник хоста (`hookUrl` обязателен), а хост сам дописывает их в журнал сессии — свёртка активности
-   * (вопрос, конец хода) читает тот же журнал. Родная песочница CLI выключена (`sandbox.enabled: false`): под общей она не
-   * стартует (Р1). `allow` — закрытый список `OWN_CLAUDE_TOOLS` и `OWN_PARLEY_TOOLS`: запуск идёт в режиме `dontAsk`, где всё,
-   * чего в `allow` нет, отклоняется без вопроса (12.5).
-   */
-  sharedSandbox?: boolean;
 }
 
 /** Предел командного хука моста пакета: опоздавший ответ стоит сессии весь предел (стенд: около 10 с при пределе 10). */
@@ -284,11 +279,9 @@ export function workSettings({
   hookEvents = FEED_HOOK_EVENTS,
   disablePlugins = [],
   allowBrowser = false,
-  autonomous = false,
   own,
   projectMcp,
   packetBridge,
-  sharedSandbox = false,
   scheduled,
   flow,
   trusted,
@@ -306,7 +299,7 @@ export function workSettings({
     return { ...settings, autoMemoryEnabled: false,
       permissions: { allow: [], deny: guest.readOnly ? ['Edit', 'Write', 'NotebookEdit'] : [], blockWritesOutsideWorkingDirectories: true } };
   }
-  if (sharedSandbox) return sharedSandboxSettings({ hookUrl, hookEvents, hookTokenEnv, model, disablePlugins, own });
+  if (own !== undefined) return sharedSandboxSettings({ hookUrl, hookEvents, hookTokenEnv, model, disablePlugins, own });
   const hooks: Record<string, HookMatcher[]> = {};
   for (const event of HOOK_EVENTS) {
     // Приёмник проверяет эти события до записи, чтобы запрос не попал в активность раньше отказа.
@@ -335,14 +328,8 @@ export function workSettings({
   if (packetBridge !== undefined && hookUrl !== undefined) {
     hooks['SessionStart']?.[0]?.hooks.splice(1, 0, { type: 'command', command: packetBridge, timeout: PACKET_BRIDGE_TIMEOUT_SEC });
   }
-  const allow = own !== undefined ? [...OWN_PARLEY_TOOLS] : [
-    ...(autonomous ? [`mcp__${MCP_SERVER_NAME}`] : []),
-    ...(allowBrowser ? [...BROWSER_PERMISSIONS, CLOSE_SESSION_PERMISSION] : []),
-  ];
-  const sandboxed = autonomous || own !== undefined;
-  const permissions = own !== undefined
-    ? { blockWritesOutsideWorkingDirectories: true as const, allow, deny: [...own.deny] }
-    : scheduled !== undefined ? scheduledPermissions(
+  const allow = allowBrowser ? [...BROWSER_PERMISSIONS, CLOSE_SESSION_PERMISSION] : [];
+  const permissions = scheduled !== undefined ? scheduledPermissions(
       scheduled.readOnly,
       [...(scheduled.mcpServers ?? []), ...(projectMcp?.enabled ?? [])],
       [...(projectMcp?.disabled ?? []), ...settingsArray(scheduled.base?.disabledMcpjsonServers)],
@@ -353,14 +340,13 @@ export function workSettings({
     : allow.length > 0 ? { allow } : undefined;
   return {
     hooks,
-    ...(sandboxed ? { sandbox: { enabled: true as const, failIfUnavailable: true as const, allowUnsandboxedCommands: false as const, autoAllowBashIfSandboxed: true as const } } : {}),
     ...(flow !== undefined && 'ask' in flow ? { sandbox: { autoAllowBashIfSandboxed: false as const } } : {}),
     statusLine: { type: 'command', command: statusLineCommand() },
     ...(model === undefined ? {} : { model }),
     ...(permissions === undefined ? {} : { permissions }),
     ...(trusted !== undefined && !trusted.readOnly ? { skipDangerousModePermissionPrompt: true as const } : {}),
     ...(disablePlugins.length === 0 ? {} : { enabledPlugins: Object.fromEntries(disablePlugins.map((id) => [id, false as const])) }),
-    ...(own !== undefined || projectMcp === undefined || (projectMcp.enabled.length === 0 && projectMcp.disabled.length === 0)
+    ...(projectMcp === undefined || (projectMcp.enabled.length === 0 && projectMcp.disabled.length === 0)
       ? {}
       : { enabledMcpjsonServers: [...new Set(projectMcp.enabled)], disabledMcpjsonServers: [...new Set(projectMcp.disabled)] }),
   };
@@ -385,7 +371,7 @@ function scheduledPermissions(readOnly: boolean, servers: readonly string[], dis
   };
 }
 
-/** Файл настроек запуска общей песочницы: только HTTP-хуки, без строки статуса, родная песочница выключена (`sharedSandbox`). */
+/** Файл настроек запуска общей песочницы: только HTTP-хуки, без строки статуса, родная песочница выключена (`WorkSettingsOptions.own`). */
 function sharedSandboxSettings({ hookUrl, hookEvents, hookTokenEnv, model, disablePlugins, own }: {
   hookUrl: string | undefined; hookEvents: readonly string[]; hookTokenEnv: string; model: string | undefined;
   disablePlugins: readonly string[]; own: { deny: readonly string[] } | undefined;

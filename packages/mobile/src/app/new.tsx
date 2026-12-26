@@ -18,7 +18,6 @@ import { selectLaunchCapabilities } from '@parley/remote-client';
 import { useCanAct, useRemoteState } from '../hooks/use-remote';
 import { Card, Divider, Label, MenuRow, Segmented, choose } from '../launch/form-parts';
 import {
-  AUTONOMOUS_NOTE,
   TRUST_OFF_NOTE,
   TRUST_ON_NOTE,
   LETTER_PLACEHOLDER,
@@ -377,7 +376,7 @@ export default function NewScreen() {
                   <Label>Mode</Label>
                   <Segmented<RoomMode> label="Mode" value={mode} onChange={setMode} options={ROOM_MODES.map((m) => ({ value: m.mode, label: m.title }))} />
                   <Text allowFontScaling style={[typography.footnote, styles.note, { color: c.label2 }]}>
-                    {ROOM_MODES.find((m) => m.mode === mode)?.hint}. {AUTONOMOUS_NOTE}.
+                    {ROOM_MODES.find((m) => m.mode === mode)?.hint}.
                   </Text>
                   <Label>Members · ★ lead</Label>
                   <Card>

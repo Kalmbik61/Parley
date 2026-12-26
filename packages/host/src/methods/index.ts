@@ -105,7 +105,6 @@ import {
   roomsRename,
   roomsReopen,
   roomsResolveProposal,
-  plansResumeAutonomous,
   roomsSend,
   roomsSetLead,
   roomsSetOwner,
@@ -165,7 +164,6 @@ export interface MethodDeps {
   boardDispatch?: BoardDispatchMethodDeps & { dispatcher: Pick<import('../board/dispatcher.js').BoardDispatcher, 'cardChanged' | 'createTask' | 'moveTask' | 'moveTasks' | 'undoMove' | 'undoMoves'> };
   /** One host authority for durable plan delivery and export retries. */
   planEffects?: PlanEffectsService;
-  autonomousEngine?: Pick<import('../rooms/autonomous-engine.js').AutonomousEngine, 'cancel'>;
   /** Selected-checkout derivative history; shared publication stays explicit. */
   history?: HistoryService;
   /** Первое чтение работ хостом и сбор прерванных (их ждут WORKS_GATED_*); без него — сразу. */
@@ -358,8 +356,7 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
     ...createJournalHandlers(deps.works),
     ...createMemoryHandlers(),
     ...createHistoryHandlers(),
-    ...(deps.planEffects ? createPlanHandlers(deps.planEffects, deps.autonomousEngine) : {}),
-    'plans.resumeAutonomous': plansResumeAutonomous as AnyHandler,
+    ...(deps.planEffects ? createPlanHandlers(deps.planEffects, deps.sessions) : {}),
     ...(deps.assistant === undefined ? {} : createAssistantHandlers(deps.assistant, deps.assistantJobs)),
     ...createVoiceHandlers(deps.assistantJobs, deps.voice),
     ...createRequestHandlers(deps.assistantRequests),

@@ -586,14 +586,6 @@ it("does not settle a verification after the same work is archived", async () =>
   expect(screen.queryByText("Saved.")).toBeNull();
 });
 
-it('offers autonomous fourth and treats verified as a downgrade', () => {
-  const entry = entryOf(planOf({ mode: 'autonomous', autonomous: autonomousPlan() }));
-  render(<RoomModeControl entry={entry} roomId="r-01" bridge={createFakeBridge()} />);
-  expect(Array.from((screen.getByLabelText('Room mode') as HTMLSelectElement).options).map(o => o.value)).toEqual(['discussion', 'free', 'checklist', 'verified', 'autonomous']);
-  expect(MODES).toEqual(['discussion', 'free', 'checklist', 'verified', 'autonomous']);
-  fireEvent.change(screen.getByLabelText('Room mode'), { target: { value: 'verified' } });
-  expect(screen.getByText('Lowering the mode removes verification requirements.')).toBeTruthy();
-});
 it('shows the latest autonomous attempt and check, hiding agent forms', () => {
   const plan = planOf({ mode: 'autonomous', autonomous: autonomousPlan() });
   plan.items[0]!.status = 'ready';
@@ -603,16 +595,14 @@ it('shows the latest autonomous attempt and check, hiding agent forms', () => {
   expect(screen.queryByText('Verify item')).toBeNull();
   expect(screen.queryByText('Return item')).toBeNull();
 });
-it('allows human return of an autonomous verified item after completion', async () => {
-  const plan = planOf({ mode: 'autonomous', status: 'completed', autonomous: autonomousPlan() });
-  plan.items[0]!.status = 'verified';
-  const bridge = createFakeBridge(); bridge.setHandler('plans.verify', () => result);
-  render(<PlanPanel entry={entryOf(plan)} roomId="r-01" bridge={bridge} />);
-  expect(screen.queryByText('Verify item')).toBeNull();
-  fireEvent.click(screen.getByText('Return item'));
-  fireEvent.change(screen.getByLabelText('Verification note'), { target: { value: 'Late defect' } });
-  fireEvent.click(screen.getByText('Confirm return'));
-  await waitFor(() => expect(bridge.calls.at(-1)).toMatchObject({ method: 'plans.verify', params: { planId: plan.id, rev: plan.rev, item: 1, verdict: 'returned', note: 'Late defect' } }));
+it('never offers Autonomous and shows a retired room as a label, not a switch; its open plan has no item or cancel buttons', () => {
+  expect(MODES).toEqual(['discussion', 'free', 'checklist', 'verified']);
+  const entry = entryOf(planOf({ mode: 'autonomous', autonomous: autonomousPlan() }));
+  entry.map.rooms[0]!.mode = 'autonomous';
+  render(<><RoomModeControl entry={entry} roomId="r-01" bridge={createFakeBridge()} /><PlanPanel entry={entry} roomId="r-01" bridge={createFakeBridge()} /></>);
+  expect(screen.queryByLabelText('Room mode')).toBeNull();
+  expect(screen.queryByText('Return item')).toBeNull();
+  expect(screen.queryByText('Cancel plan…')).toBeNull();
 });
 
 it('hides a previously open agent form when the plan becomes autonomous', () => {
@@ -636,55 +626,6 @@ it('selects the highest attempt number and latest check without showing an older
   expect(line.textContent).not.toContain('Restart still fails');
 });
 
-const NEEDS_GIT = /^Autonomous mode needs a Git repository at the project root\./;
-it('autonomous room in a non-git project shows the git hint; git project and other modes do not', async () => {
-  const bridge = createFakeBridge(); bridge.setHandler('worktrees.available', () => ({ available: false, gitRoot: false }));
-  const view = render(<RoomModeControl entry={entryOf(planOf({ mode: 'autonomous', autonomous: autonomousPlan() }))} roomId="r-01" bridge={bridge} />);
-  expect(await screen.findByText(NEEDS_GIT)).toBeTruthy();
-  expect(bridge.calls).toEqual([{ method: 'worktrees.available', params: { projectPath: '/tmp/one' } }]);
-  view.unmount();
-
-  const git = createFakeBridge(); git.setHandler('worktrees.available', () => ({ available: true, gitRoot: true }));
-  render(<RoomModeControl entry={entryOf(planOf({ mode: 'autonomous', autonomous: autonomousPlan() }))} roomId="r-01" bridge={git} />);
-  await waitFor(() => expect(git.calls).toHaveLength(1));
-  await act(async () => {});
-  expect(screen.queryByText(NEEDS_GIT)).toBeNull();
-  cleanup();
-
-  const other = createFakeBridge(); other.setHandler('worktrees.available', () => ({ available: false, gitRoot: false }));
-  render(<RoomModeControl entry={entryOf()} roomId="r-01" bridge={other} />);
-  await act(async () => {});
-  expect(other.calls).toHaveLength(0);
-  expect(screen.queryByText(NEEDS_GIT)).toBeNull();
-});
-it('picking Autonomous in the selector asks about git once and shows the hint for a non-git project', async () => {
-  const bridge = createFakeBridge(); bridge.setHandler('worktrees.available', () => ({ available: false, gitRoot: false }));
-  render(<RoomModeControl entry={entryOf()} roomId="r-01" bridge={bridge} />);
-  fireEvent.change(screen.getByLabelText('Room mode'), { target: { value: 'autonomous' } });
-  expect(await screen.findByText(NEEDS_GIT)).toBeTruthy();
-  expect(bridge.calls.filter((call) => call.method === 'worktrees.available')).toHaveLength(1);
-  fireEvent.change(screen.getByLabelText('Room mode'), { target: { value: 'checklist' } });
-  expect(screen.queryByText(NEEDS_GIT)).toBeNull();
-});
-it('autonomous room in a subfolder of a git repository shows the git hint', async () => {
-  const bridge = createFakeBridge(); bridge.setHandler('worktrees.available', () => ({ available: true, gitRoot: false }));
-  render(<RoomModeControl entry={entryOf(planOf({ mode: 'autonomous', autonomous: autonomousPlan() }))} roomId="r-01" bridge={bridge} />);
-  expect(await screen.findByText(NEEDS_GIT)).toBeTruthy();
-});
-it('autonomous room at a git root shows no hint', async () => {
-  const bridge = createFakeBridge(); bridge.setHandler('worktrees.available', () => ({ available: true, gitRoot: true }));
-  render(<RoomModeControl entry={entryOf(planOf({ mode: 'autonomous', autonomous: autonomousPlan() }))} roomId="r-01" bridge={bridge} />);
-  await waitFor(() => expect(bridge.calls).toHaveLength(1));
-  await act(async () => {});
-  expect(screen.queryByText(NEEDS_GIT)).toBeNull();
-});
-it('an old host without gitRoot is unknown: no hint', async () => {
-  const bridge = createFakeBridge(); bridge.setHandler('worktrees.available', () => ({ available: false }));
-  render(<RoomModeControl entry={entryOf(planOf({ mode: 'autonomous', autonomous: autonomousPlan() }))} roomId="r-01" bridge={bridge} />);
-  await waitFor(() => expect(bridge.calls).toHaveLength(1));
-  await act(async () => {});
-  expect(screen.queryByText(NEEDS_GIT)).toBeNull();
-});
 
 // Кто должен действовать, почему пункт ждёт и последние позиции участников (план 2026-10-19, P5).
 const itemWith = (

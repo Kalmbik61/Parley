@@ -17,7 +17,6 @@ import { startHost } from '../host.js';
 import type { RunningHost } from '../host.js';
 import { hostText } from '../host-text.js';
 import { hostPaths } from '../paths.js';
-import { AGENT_ATTEMPTS_PATH } from './attempts-endpoint.js';
 import { AGENT_BROWSER_PATH } from './browser-endpoint.js';
 import { AGENT_PROVIDERS_PATH } from './providers-endpoint.js';
 import { AGENT_RECIPES_PATH } from './recipe-endpoint.js';
@@ -27,7 +26,7 @@ import { AGENT_SWITCH_PATH } from './switch-endpoint.js';
 
 const STUB = fileURLToPath(new URL('../../test/stub-agent.mjs', import.meta.url));
 const GUARDED = [
-  AGENT_ATTEMPTS_PATH, AGENT_SESSIONS_PATH, AGENT_SWITCH_PATH, AGENT_SWARMS_PATH, AGENT_RECIPES_PATH, AGENT_PROVIDERS_PATH, AGENT_BROWSER_PATH,
+  AGENT_SESSIONS_PATH, AGENT_SWITCH_PATH, AGENT_SWARMS_PATH, AGENT_RECIPES_PATH, AGENT_PROVIDERS_PATH, AGENT_BROWSER_PATH,
 ];
 const REFUSED = { ok: false, error: { code: 'forbidden', message: hostText('ownSessionToolRefused').english } };
 

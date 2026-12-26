@@ -7,7 +7,7 @@ import type { Room, RoomMode, SessionRole, WorkMap, WorkSession } from '../work/
 /** Запусков рецепта на работу за скользящий час (спека 5.3). */
 export const RECIPE_STARTS_PER_HOUR = 3;
 /** Режимы, где работа назначается только после приёмки плана человеком (спека 5.2). */
-export const RECIPE_STARTABLE_MODES: readonly RoomMode[] = ['checklist', 'verified', 'autonomous'];
+export const RECIPE_STARTABLE_MODES: readonly RoomMode[] = ['checklist', 'verified'];
 /** Встроенные роли, которым запуск рецепта закрыт даже в сессии человека (спека 5.1). */
 export const RECIPE_REFUSED_BUILTIN_ROLES: readonly string[] = ['executor', 'verifier', 'researcher', 'reviewer', 'critic', 'debugger'];
 

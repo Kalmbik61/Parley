@@ -5,6 +5,8 @@
  * Развёрнутость: правило 2.6 (вкладка комнаты или участника показана в активной работе) и ручной шеврон поверх него.
  */
 
+import { autonomousRoomPlan } from '../test-utils/autonomous-plan.js';
+import { useWorksStore } from '../store/works.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { Message, Proposal, Room, WindowWorkEntry, WorkSession } from '@parley/core';
@@ -890,6 +892,25 @@ describe('RoomRow — меню строки: Rename и Make lead участни�
     expect(renames().slice(before)).toEqual([{ projectPath: PROJECT, workId: WORK, roomId: 'r-01', title: 'Платежи' }]);
     // Поле закрылось; название — из снимка, его обновит `works.changed`.
     expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  it('комната снятого режима: без Make lead; с незакрытым планом Archive… и Delete… выключены с причиной', () => {
+    const entry = fourAgents();
+    entry.map.rooms[0]!.mode = 'autonomous';
+    entry.map.plans = [autonomousRoomPlan()];
+    const before = useWorksStore.getState().entries;
+    useWorksStore.setState({ entries: [entry] });
+    useHostStore.setState({ status: { state: 'connected', hostVersion: '0.0.0-test', methods: ['rooms.delete', 'rooms.archive', 'rooms.setLead'] } });
+    act(() => useUiStore.getState().setRoomExpanded(roomKey(KEY, 'r-01'), true));
+    renderRow(entry);
+    fireEvent.contextMenu(memberRows().find((element) => element.dataset['sessionId'] === 's-02') as HTMLElement);
+    expect(screen.queryByText('Make lead')).toBeNull();
+    cleanup();
+    renderRow(entry);
+    fireEvent.contextMenu(header());
+    for (const name of ['Archive…', 'Delete…']) expect(screen.getByText(name).closest('[role="menuitem"]')!.hasAttribute('data-disabled')).toBe(true);
+    expect(screen.getByText('Close the plan first')).toBeTruthy();
+    useWorksStore.setState({ entries: before });
   });
 
   it('пустое название хосту не уходит, остаётся прежнее', () => {

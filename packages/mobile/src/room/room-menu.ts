@@ -53,7 +53,7 @@ export interface RoomMenuItem {
   disabled?: boolean;
 }
 
-export const AUTONOMOUS_REASON = 'Run by the autonomous engine — manage it on your Mac';
+export const AUTONOMOUS_REASON = 'Autonomous mode is gone — manage this room on your Mac';
 export const NO_RUNNING = 'No running agents';
 export const NO_SLEEPING = 'No sleeping agents';
 export const OFFLINE_REASON = 'Not connected — reconnecting';

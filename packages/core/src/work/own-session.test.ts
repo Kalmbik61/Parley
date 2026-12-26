@@ -3,8 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { isOwnSession, ownDenyRules } from './own-session.js';
-import { OWN_PARLEY_TOOLS, workSettings } from './settings-file.js';
+import { isEngineSession, isOwnSession, ownDenyRules } from './own-session.js';
 
 let root = '';
 beforeEach(async () => { root = await realpath(await mkdtemp(path.join(tmpdir(), 'parley-own-'))); });
@@ -72,23 +71,16 @@ describe('isOwnSession', () => {
     expect(isOwnSession({ origin: 'board', workspace: { kind: 'artifacts', path: '/a' } })).toBe(false);
     expect(isOwnSession({ origin: 'board' })).toBe(false);
   });
-});
 
-describe('workSettings own', () => {
-  it('песочница, общий запрет вне рабочего каталога, запреты и три инструмента Parley; без .mcp.json и браузера', () => {
-    const settings = workSettings({
-      own: { deny: ['Edit(//tmp/**)'] }, autonomous: true, allowBrowser: true,
-      projectMcp: { enabled: ['project-server'], disabled: ['other'] },
-    });
-    expect(settings.sandbox).toEqual({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true });
-    expect(settings.permissions).toEqual({ blockWritesOutsideWorkingDirectories: true, allow: [...OWN_PARLEY_TOOLS], deny: ['Edit(//tmp/**)'] });
-    expect(OWN_PARLEY_TOOLS).toEqual(['mcp__parley__report', 'mcp__parley__check_inbox', 'mcp__parley__wait_for']);
-    expect(settings).not.toHaveProperty('enabledMcpjsonServers');
-    expect(settings).not.toHaveProperty('disabledMcpjsonServers');
-  });
-
-  it('без own файл прежний', () => {
-    expect(workSettings({ autonomous: true }).permissions).toEqual({ allow: ['mcp__parley'] });
-    expect(workSettings({ projectMcp: { enabled: ['a'], disabled: [] } }).enabledMcpjsonServers).toEqual(['a']);
+  it('сессия снятого режима: папку дал движок, в том числе у старой записи без origin; доска, гость и обычная — нет', () => {
+    for (const workspace of [clone, { kind: 'artifacts' as const, path: '/a' }]) {
+      expect(isEngineSession({ workspace })).toBe(true);
+      expect(isEngineSession({ origin: 'engine', workspace })).toBe(true);
+    }
+    expect(isEngineSession({ origin: 'board', workspace: clone })).toBe(false);
+    expect(isEngineSession({ workspace: clone, guest: {} as never })).toBe(false);
+    expect(isEngineSession({ workspace: clone, guestLaunch: {} as never })).toBe(false);
+    expect(isEngineSession({ workspace: null })).toBe(false);
+    expect(isEngineSession({})).toBe(false);
   });
 });

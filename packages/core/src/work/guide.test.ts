@@ -326,7 +326,7 @@ describe('ссылки между темами гида', () => {
 
   it('«Комнаты» объясняют start_recipe: режимы, лимит и приёмку плана человеком', () => {
     const rooms = flat('rooms');
-    expect(rooms).toContain('start_recipe starts a recipe in checklist, verified or autonomous mode');
+    expect(rooms).toContain('start_recipe starts a recipe in checklist or verified mode');
     expect(rooms).toContain('3 recipe starts per workspace per hour');
     expect(rooms).toContain('the human accepts it before work starts');
   });
@@ -469,7 +469,7 @@ describe('the plans topic: assignments, checkpoints and amendments', () => {
     expect(text).toContain('the human sees only unfinished items');
   });
 
-  it('a revision conflict sends checklist and verified to plan_tasks and autonomous to get_map', () => {
-    expect(plans()).toContain('call plan_tasks and use the current revision; in autonomous, refresh with get_map');
+  it('a revision conflict sends checklist and verified to plan_tasks', () => {
+    expect(plans()).toContain('call plan_tasks and use the current revision.');
   });
 });

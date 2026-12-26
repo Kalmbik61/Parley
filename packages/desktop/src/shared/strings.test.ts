@@ -566,7 +566,7 @@ it('recipe labels are English, name every parse diagnostic and the template play
     R.roleMissing('claude:x'), R.exists('x'), R.saved('X'), R.savedNotOpened('X'), R.chip('X'), R.playbookFor('X'), R.playbookTemplate, ...Object.values(R.reason)];
   for (const label of labels) { expect(label).not.toMatch(/[А-Яа-яЁё]/); expect(label.length).toBeGreaterThan(0); }
   // Каждый код разбора рецепта (`RecipeCode` core) имеет свою причину в списке рецептов.
-  for (const code of ['invalid-id', 'missing-frontmatter', 'invalid-yaml', 'invalid-schema', 'invalid-role', 'invalid-count', 'invalid-lead', 'too-few-agents', 'invalid-utf8', 'file-too-large', 'unreadable', 'discovery-limit'])
+  for (const code of ['invalid-id', 'missing-frontmatter', 'invalid-yaml', 'invalid-schema', 'retired-mode', 'invalid-role', 'invalid-count', 'invalid-lead', 'too-few-agents', 'invalid-utf8', 'file-too-large', 'unreadable', 'discovery-limit'])
     expect(R.reason[code], code).toBeTruthy();
   expect(R.playbookTemplate.split('\n').length).toBeLessThanOrEqual(30);
   expect(R.invalidOption('broken.md', R.reason['invalid-yaml'] as string)).toBe('broken.md · Not valid YAML');
@@ -585,8 +585,7 @@ describe('пометка данных страницы', () => {
 
 it('provides autonomous labels and counts verified progress', () => {
   expect(S.plans.modes.autonomous).toBe('Autonomous');
-  expect(S.plans.modeHelp.autonomous).toBe('The engine runs attempts after Go; the human accepts the result');
+  expect(S.plans.modeHelp.autonomous).toBe(S.plans.retiredNote);
   expect(S.plans.progress('autonomous', 1, 2, 0)).toBe('1/2 verified');
   expect(S.plans.halted).toBe('Execution stopped');
-  expect(S.plans.continue).toBe('Continue');
 });

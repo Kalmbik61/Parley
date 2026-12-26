@@ -87,12 +87,13 @@ import { RoomPendingMessage } from './RoomPendingMessage.js';
 import { Composer, type ComposerSubmission } from './Composer.js';
 import { useHostStore } from '../../store/host.js';
 import { currentRoomPlan, PlanPanel, RoomModeControl } from './PlanPanel.js';
+import { RetiredPlanCard, RetiredRoomNote } from './RetiredRoom.js';
+import { isRetiredRoom, openRetiredPlan } from '../../lib/retired-mode.js';
 import { RoomBoard } from './board/RoomBoard.js';
 import { RoomBoardItemSheet } from './board/RoomBoardItemSheet.js';
 import { participantItemTags } from './board/room-board-activity.js';
 import { boardItemAgent, roomBoardAvailable } from './board/room-board-model.js';
 import { RoomViewSwitch } from './board/RoomViewSwitch.js';
-import { HaltCard } from './HaltCard.js';
 import { CompletionCard } from './CompletionCard.js';
 import { DecisionCard } from './DecisionCard.js';
 import { buildRoomModel, type ParticipantModel } from './feed-model.js';
@@ -138,7 +139,6 @@ export function RoomPanel({ entry, roomId, providers, activity, bridge, active, 
   // Оригиналы цитат, которых окно не держит, подгружаются по id (`context.letter`, спека rooms.mail 6.9) и приходят в модель.
   const quoted = useRoomPagesStore((state) => quotesOf(state, entry));
   const model = buildRoomModel({ entry, roomId, providers, activity, ...(quoted === undefined ? {} : { quoted }) });
-  const halted = model?.plan?.mode === 'autonomous' ? model.plan.autonomous?.halted : null;
   const roomRecord = entry.map.rooms.find((room) => room.id === roomId);
   const recipe = roomRecord?.recipe;
   const archived = roomRecord !== undefined && isRoomArchived(roomRecord);
@@ -156,7 +156,12 @@ export function RoomPanel({ entry, roomId, providers, activity, bridge, active, 
   // Под доской лента остаётся в дереве, но письма в ней не читаются: как у неактивной работы.
   const markRead = useMarkRead({ bridge, projectPath: entry.projectPath, workId: entry.map.work.id, active: active && !boardOpen });
   const now = useNow(NOW_PERIOD_MS);
-  const canResolve = useHostSupports('rooms.resolveProposal') && entry.map.work.status === 'active' && !archived;
+  // Комната снятого режима только читается; принять план или его завершение нельзя и в комнате, чей режим уже сменили.
+  const retired = isRetiredRoom(roomRecord);
+  const retiredPlan = openRetiredPlan(entry.map, roomId);
+  const retiredProposal = retired || model?.proposal?.plan?.mode === 'autonomous' || (model?.proposal?.kind === 'completion' && model.plan?.mode === 'autonomous');
+  const readOnly = archived || retired;
+  const canResolve = useHostSupports('rooms.resolveProposal') && entry.map.work.status === 'active' && !archived && !retiredProposal;
   const canReopen = useHostSupports('rooms.reopen');
   const canListGrokActions = useHostSupports('grok.roomActions');
   const canDecideGrokAction = useHostSupports('grok.decideRoomAction');
@@ -543,10 +548,9 @@ export function RoomPanel({ entry, roomId, providers, activity, bridge, active, 
       return resolveMounted.current && captured === currentResolve.current && currentBridge.current === bridge;
     } catch (error) {
       if (!resolveMounted.current || captured !== currentResolve.current || currentBridge.current !== bridge) return false;
-      const { code, message } = decodeIpcError(error);
+      const { code } = decodeIpcError(error);
       // `conflict`: карточку успели принять, вернуть или заменить — она остаётся, кнопки снова доступны.
-      toast(code === 'bad_request' && message.startsWith('autonomous-completion-needs-item:') ? message
-        : code === 'conflict' ? S.rooms.decisionChanged : errorText(code, S.rooms.resolveAction));
+      toast(code === 'conflict' ? S.rooms.decisionChanged : errorText(code, S.rooms.resolveAction));
       return false;
     }
   };
@@ -556,8 +560,8 @@ export function RoomPanel({ entry, roomId, providers, activity, bridge, active, 
     if (!dragHasFiles(event.dataTransfer)) return;
     event.preventDefault();
     // В архивную комнату вложения не принимаются (поля ввода нет): ни подсветки, ни копирования.
-    event.dataTransfer.dropEffect = archived ? 'none' : 'copy';
-    if (!archived) setDropping(true);
+    event.dataTransfer.dropEffect = readOnly ? 'none' : 'copy';
+    if (!readOnly) setDropping(true);
   };
   const onDragLeave = (event: DragEvent<HTMLDivElement>): void => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false);
@@ -566,7 +570,7 @@ export function RoomPanel({ entry, roomId, providers, activity, bridge, active, 
     setDropping(false);
     if (!dragHasFiles(event.dataTransfer)) return;
     event.preventDefault();
-    if (archived) return;
+    if (readOnly) return;
     // Пустой путь — у `File` нет места на диске (синтетический): пропускаем.
     const paths = Array.from(event.dataTransfer.files)
       .map((file) => bridge.app.pathForFile(file))
@@ -649,7 +653,7 @@ export function RoomPanel({ entry, roomId, providers, activity, bridge, active, 
               {earlierLoading ? S.rooms.earlierLoading : S.rooms.earlier(earlier)}
             </button>
           ) : null}
-          {model.empty && !loadingOpen ? <p className="m-0 text-sm text-muted-foreground">{S.rooms.emptyFeed}</p> : null}
+          {model.empty && !loadingOpen && !retired ? <p className="m-0 text-sm text-muted-foreground">{S.rooms.emptyFeed}</p> : null}
           {model.messages.map((message) => (
             <RoomMessage
               key={message.id}
@@ -659,7 +663,7 @@ export function RoomPanel({ entry, roomId, providers, activity, bridge, active, 
               onOpenExternal={onOpenExternal}
               onJumpTo={jumpTo}
               observeRef={markRead(message.id, message.needsRead)}
-              {...(archived ? {} : { onReply: (target: ReplyTarget) => setReplyTo({ draftKey, ...target }) })}
+              {...(readOnly ? {} : { onReply: (target: ReplyTarget) => setReplyTo({ draftKey, ...target }) })}
             />
           ))}
           {shownPending.map((item) => (
@@ -673,14 +677,7 @@ export function RoomPanel({ entry, roomId, providers, activity, bridge, active, 
               onRemove={() => roomOutbox.remove(draftKey, item.id)}
             />
           ))}
-          {model.plan && halted ? (
-            <>
-              {model.messages.some(message => message.sender.kind === 'system' && message.at >= halted.at && message.text.includes(halted.detail)) ? null : (
-                <p data-halt-notice="" className="max-w-[680px] whitespace-pre-wrap text-xs text-muted-foreground">{S.plans.haltNotice(halted.detail)}</p>
-              )}
-              <HaltCard plan={model.plan} entry={entry} bridge={bridge} />
-            </>
-          ) : null}
+          {retiredPlan === null ? null : <RetiredPlanCard key={retiredPlan.id} plan={retiredPlan} entry={entry} bridge={bridge} />}
           {model.proposal === null ? null : (
             <CompletionOrDecision
               plan={model.plan}
@@ -694,7 +691,7 @@ export function RoomPanel({ entry, roomId, providers, activity, bridge, active, 
               onOpenExternal={onOpenExternal}
               canResolve={canResolve}
               hostReady={hostReady}
-              {...(entry.map.work.status !== 'active' ? {unavailableReason:S.plans.workClosed} : {})}
+              {...(entry.map.work.status !== 'active' ? {unavailableReason:S.plans.workClosed} : retiredProposal ? {unavailableReason:S.plans.retiredNote} : {})}
               onResolve={handleResolve}
               onLayout={keepAtBottom}
             />
@@ -741,7 +738,9 @@ export function RoomPanel({ entry, roomId, providers, activity, bridge, active, 
             </Button>
           ) : null}
         </div>
-      ) : boardOpen ? null : (
+      ) : boardOpen ? null : retired ? (
+        <RetiredRoomNote key={draftKey} entry={entry} roomId={roomId} bridge={bridge} canContinue={retiredPlan === null} />
+      ) : (
         <>
           {reply === null ? null : (
             <ReplyPlate

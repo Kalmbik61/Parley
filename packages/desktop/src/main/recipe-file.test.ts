@@ -153,13 +153,10 @@ describe('Save as recipe: .gitignore каталога состояния', () =>
   });
 });
 
-it('reads and writes an autonomous recipe and rejects unknown modes', async () => {
-  const input = request({ mode: 'autonomous' });
-  expect(parseRecipeSaveRequest(input)?.mode).toBe('autonomous');
+it('режим autonomous удалён: запрос окна не принимается, файл не пишется', () => {
+  const input = request({ mode: 'autonomous' as never });
+  expect(parseRecipeSaveRequest(input)).toBeNull();
   expect(parseRecipeSaveRequest({ ...input, mode: 'unknown' })).toBeNull();
-  expect(await writeProjectRecipe(input)).toMatchObject({ status: 'saved' });
-  const parsed = parseProjectRecipe('payments-change.md', await readFile(path.join(recipesDir(), 'payments-change.md'), 'utf8'));
-  expect(parsed).toMatchObject({ status: 'valid', recipe: { mode: 'autonomous' } });
 });
 
 it('читает и пишет рецепт Discussion: режим проходит запрос, файл и обратную загрузку с неизменным составом', async () => {

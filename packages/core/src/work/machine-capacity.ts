@@ -5,7 +5,7 @@
  */
 
 import type { MachineConcurrent } from '../config.js';
-import { ENGINE, HUMAN, type LaunchClass, type MemoryPressure, type QueueReason, type QueuedLaunch } from './types.js';
+import { HUMAN, type LaunchClass, type MemoryPressure, type QueueReason, type QueuedLaunch } from './types.js';
 
 /** Сколько живых сессий, запущенных человеком, могут стоять сверх потолка (спека 4.2, «Классы запусков»). */
 export const HUMAN_OVERFLOW = 2;
@@ -13,7 +13,7 @@ export const HUMAN_OVERFLOW = 2;
 /** Доля памяти машины под потолок `auto`: `round(RAM_ГиБ × 0.75)`. */
 export const AUTO_MACHINE_SHARE = 0.75;
 
-/** Место класса в очереди: меньше — раньше. Движок в очередь не встаёт. */
+/** Место класса в очереди: меньше — раньше. */
 export const QUEUE_ORDER: Readonly<Record<QueuedLaunch['class'], number>> = { human: 0, mail: 1, agent: 2 };
 
 /**
@@ -26,11 +26,10 @@ export function machineLimit(setting: MachineConcurrent, totalMemBytes: number):
   return setting;
 }
 
-/** Класс запуска по `LaunchChoice.by`: нет значения — человек, `wake` — письмо, `engine` — движок, id сессии — агент. */
+/** Класс запуска по `LaunchChoice.by`: нет значения — человек, `wake` — письмо, id сессии — агент. */
 export function launchClassOf(by: string | undefined): LaunchClass {
   if (by === undefined || by === HUMAN) return 'human';
   if (by === 'wake') return 'mail';
-  if (by === ENGINE) return 'engine';
   return 'agent';
 }
 
@@ -92,18 +91,16 @@ export type Admission =
 
 /**
  * Решение допуска (спека 4.2, «Допуск запуска»). Правила идут по порядку, первое сработавшее и есть ответ:
- * 1. движок — старт: очередь его не касается;
- * 2. потолок выключен — старт: выключенный потолок отключает весь допуск, давление тоже;
- * 3. слот свободен (занято меньше потолка, давление не `critical`): впереди в очереди никого — старт, иначе очередь
+ * 1. потолок выключен — старт: выключенный потолок отключает весь допуск, давление тоже;
+ * 2. слот свободен (занято меньше потолка, давление не `critical`): впереди в очереди никого — старт, иначе очередь
  *    с причиной `machine-limit`, любому классу и человеку тоже: кто встал раньше, идёт первым, а этот запуск стартует
  *    следом;
- * 4. слота нет; причина: `critical` — `memory-critical`, иначе `machine-limit`;
- * 5. слота нет, запуск человека и сверх потолка живо меньше `HUMAN_OVERFLOW` — старт сверх потолка с этой причиной;
- * 6. иначе — очередь с этой причиной.
+ * 3. слота нет; причина: `critical` — `memory-critical`, иначе `machine-limit`;
+ * 4. слота нет, запуск человека и сверх потолка живо меньше `HUMAN_OVERFLOW` — старт сверх потолка с этой причиной;
+ * 5. иначе — очередь с этой причиной.
  * Сон ради слота (спека, «Допуск запуска», пункт 2) в функцию не входит: ему нужны часы и остановка процесса, то есть хост.
  */
 export function machineAdmission(input: AdmissionInput): Admission {
-  if (input.launchClass === 'engine') return { kind: 'start' };
   if (input.limit === null) return { kind: 'start' };
   const slotFree = input.occupied < input.limit && input.pressure !== 'critical';
   if (slotFree && input.ahead === 0) return { kind: 'start' };

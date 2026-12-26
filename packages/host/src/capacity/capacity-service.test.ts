@@ -442,24 +442,6 @@ describe('сервис ёмкости: допуск', () => {
     });
   });
 
-  it('движок стартует всегда, даже при полном потолке и critical', async () => {
-    level = 'critical';
-    machineConcurrent = 2;
-    startLive(5);
-    const service = boot();
-
-    expect(await service.admit({ ref: fresh(1), launchClass: 'engine' })).toEqual({ kind: 'start', live: 5, limit: 2 });
-  });
-
-  it('движок сам считается в потолке: его резерв отнимает место у агентов', async () => {
-    machineConcurrent = 2;
-    const service = boot();
-
-    expect(await service.admit({ ref: fresh(1), launchClass: 'engine' })).toMatchObject({ kind: 'start' });
-    expect(await service.admit({ ref: fresh(2), launchClass: 'agent' })).toMatchObject({ kind: 'start' });
-    expect(await service.admit({ ref: fresh(3), launchClass: 'agent' })).toMatchObject({ kind: 'queue' });
-  });
-
   it('потолок off: допуска нет, давление тоже', async () => {
     machineConcurrent = 'off';
     level = 'critical';

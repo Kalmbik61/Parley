@@ -235,19 +235,15 @@ export function createCapacityService(host: HostContext, deps: CapacityDeps): Ca
     const own = entries.find((entry) => entry.key === key);
     const at = own?.queued.at ?? new Date(now()).toISOString();
     const pumped = inFlight.has(key);
-    // Движок в очередь не встаёт: впереди него не ждёт никто.
-    const ahead =
-      launchClass === 'engine'
-        ? 0
-        : queuedAhead(
-            entries.filter(
-              (entry) =>
-                entry.standing === 'waiting' ||
-                entry.standing === 'bounced' ||
-                (entry.standing === 'in-flight' && !pumped),
-            ),
-            { key, class: launchClass, at },
-          );
+    const ahead = queuedAhead(
+      entries.filter(
+        (entry) =>
+          entry.standing === 'waiting' ||
+          entry.standing === 'bounced' ||
+          (entry.standing === 'in-flight' && !pumped),
+      ),
+      { key, class: launchClass, at },
+    );
     const taken = occupiedKeys();
     return {
       launchClass,

@@ -2,7 +2,14 @@ import { mkdtemp, mkdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import {
+  createTask,
   createWork,
+  openTaskProject,
+  readOpenRun,
+  readTaskByNumber,
+  releaseTask,
+  takeTask,
+  workDb,
   updateMap,
   readStoredMap,
   addSession,
@@ -19,6 +26,7 @@ import {
 } from "@parley/core";
 import type { RequestInfo } from "../context.js";
 import { createPlanHandlers } from "./rooms.js";
+import { createPlanEffectsService } from "../rooms/plan-effects.js";
 import { resolveRoomProposal } from "../rooms/rooms-service.js";
 let root: string;
 let project: string;
@@ -80,7 +88,7 @@ function handlers(fail = false) {
     if (fail) throw new Error("PRIVATE IO");
     return summarizePlanEffects(readStoredMap(project, workId));
   });
-  return { flush, all: createPlanHandlers({ start() {}, stop() {}, flush }) };
+  return { flush, all: createPlanHandlers({ start() {}, stop() {}, flush }, { close: async () => {} }) };
 }
 describe("host-owned human plan actions", () => {
   it("submits as human, preserves exact revision and retries captured effects without another mutation", async () => {
@@ -227,5 +235,72 @@ describe("host-owned human plan actions", () => {
     )!;
     expect(letter.from).toBe(PARLEY);
     expect(letter.to).toEqual(["s-01"]);
+  });
+});
+
+describe("карточки плана в базе", () => {
+  /** Проект с карточками в базе и ждущее человека решение с планом, который их берёт. */
+  async function proposed(titles: string[]) {
+    const db = workDb();
+    const { id: projectId } = await openTaskProject(db, project);
+    db.prepare("UPDATE task_projects SET mode = 'db', generation = 1 WHERE id = ?").run(projectId);
+    let key = 0;
+    const command = () => ({ projectId, commandId: `c-${++key}`, actor: HUMAN, generation: 1 });
+    const cards: string[] = [];
+    for (const title of titles) cards.push((await createTask(db, command(), { title })).task.number);
+    await updateMap(project, workId, (map) => {
+      setProposal(map, "r-01", "s-01", "Plan", undefined, {
+        plan: {
+          mode: "verified",
+          goal: "Done",
+          items: [{ id: 1, title: "Work", owner: "s-02", scope: "src", criteria: ["Measured"], verifier: "s-03" }],
+          backlog: cards,
+        },
+      });
+    });
+    const { id: proposalId, rev } = readStoredMap(project, workId).rooms[0]!.proposal!;
+    const input = { projectPath: project, workId, roomId: "r-01", proposalId, rev, planId: "pl-01", planRev: 0, action: "accept" as const };
+    const task = (number: string) => readTaskByNumber(db, projectId, number)!;
+    return { db, cards, input, task, command, run: (number: string) => readOpenRun(db, task(number).id) };
+  }
+
+  it("одна занятая карточка отклоняет весь набор: план не принят, свободная не взята", async () => {
+    const { db, cards: [free, busy], input, task, command, run } = await proposed(["Free", "Busy"]);
+    await takeTask(db, command(), task(busy!).id, { projectPath: project, workId, sessionId: "s-01" });
+    const before = JSON.stringify(readStoredMap(project, workId));
+    await expect(resolveRoomProposal(input)).rejects.toMatchObject({
+      code: "conflict", data: { code: "task-conflict" }, message: expect.stringContaining(`card ${busy} already belongs to ${workId}/s-01`),
+    });
+    expect(JSON.stringify(readStoredMap(project, workId))).toBe(before);
+    expect([run(free!), task(free!).column]).toEqual([null, "backlog"]);
+
+    await releaseTask(db, command(), run(busy!)!);
+    await resolveRoomProposal(input);
+    expect(readStoredMap(project, workId).plans![0]).toMatchObject({ status: "active", backlog: [free, busy] });
+    for (const number of [free!, busy!]) expect(run(number)).toMatchObject({ kind: "plan", initiator: "pl-01", owner: `${workId}/r-01` });
+  });
+
+  it("возврат решения карточек не берёт", async () => {
+    const { cards: [card], input, run, task } = await proposed(["Card"]);
+    await resolveRoomProposal({ ...input, action: "return", note: "Rework" });
+    expect([run(card!), task(card!).column]).toEqual([null, "backlog"]);
+  });
+
+  it("служба эффектов закрывает карточку после принятого завершения", async () => {
+    const { cards: [card], input, run, task } = await proposed(["Card"]);
+    await resolveRoomProposal(input);
+    let completion: { proposalId: string; rev: number } | undefined;
+    await updateMap(project, workId, (map, letters) => {
+      submitPlanItem(map, letters, "pl-01", 0, 1, "s-02", { text: "Evidence", artifacts: [] });
+      verifyPlanItem(map, letters, "pl-01", 0, 1, "s-03", "verified", "Checked");
+      completion = proposeCompletion(map, "r-01", "s-01", "pl-01", 0, "Done");
+    });
+    await resolveRoomProposal({ ...input, proposalId: completion!.proposalId, rev: completion!.rev });
+    const entry = { projectPath: project, map: readStoredMap(project, workId) };
+    const service = createPlanEffectsService({ snapshot: () => ({ entries: [entry], damaged: [] }), entry: () => entry, onChange: () => () => {} } as never);
+    expect((await service.flush(project, workId)).pendingBacklog).toBe(0);
+    service.stop();
+    expect(task(card!)).toMatchObject({ column: "done", closed: { kind: "accepted" } });
+    expect(run(card!)).toBeNull();
   });
 });

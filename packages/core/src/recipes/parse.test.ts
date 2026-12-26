@@ -34,9 +34,8 @@ it('rejects path traversal IDs while keeping native names as exact data',()=>{
  expect(parseProjectRecipe('native.md',document().replace('builtin:executor','"codex:\uFEFF security:审计"'))).toMatchObject({status:'valid',recipe:{agents:[{role:'builtin:planner'},{role:'codex:\uFEFF security:审计'}]}});
 });
 
-it('accepts autonomous project recipes while keeping unknown modes invalid', () => {
- const result = parseProjectRecipe('autonomous.md', document(undefined, 'autonomous'));
- expect(result).toMatchObject({ status: 'valid', recipe: { mode: 'autonomous', playbook: 'Keep the human requirements.\n' } });
+it('names the removed autonomous mode while keeping unknown modes invalid', () => {
+ expect(parseProjectRecipe('autonomous.md', document(undefined, 'autonomous'))).toMatchObject({ status: 'invalid', diagnostic: { code: 'retired-mode' } });
  expect(parseProjectRecipe('unknown.md', document(undefined, 'unknown'))).toMatchObject({ status: 'invalid', diagnostic: { code: 'invalid-schema' } });
 });
 
