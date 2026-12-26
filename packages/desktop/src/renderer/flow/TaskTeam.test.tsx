@@ -93,6 +93,19 @@ describe('анализ (7.9б)', () => {
     expect(above()).toBe(false);
   });
 
+  it('полный вид: пока ждут человека, первыми план с «Утвердить», под ним выводы и только потом схема', async () => {
+    const stages = [...talkers, { ...talkers[0]!, stage: 'plan' as const }, { ...talkers[0]!, stage: 'develop' as const }];
+    const shown = view({ run: { ...analysis, route: 'analysis-change', stages, state: 'waiting', waits: [{ reason: 'question', questionId: 'q-1' }] }, discussion: done,
+      questions: [{ id: 'q-1', attemptId: 'a-plan', text: 'The plan', state: 'open', answer: null, approval: true }] } as never);
+    const call = vi.fn((method: string) => Promise.resolve(method === 'tasks.history' ? { events: [], nextAfter: null } : shown));
+    render(<TaskTeam bridge={{ call } as never} projectPath="/p" task={makeTask(1, { column: 'in-progress' })} seq={1} wide />);
+    const findings = await screen.findByText('Take one');
+    const follows = (first: Node, next: Node): boolean => (first.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    expect(follows(screen.getByRole('button', { name: S.flow.team.approve }), findings)).toBe(true);
+    expect(follows(findings, document.querySelector('[data-pipeline]')!)).toBe(true);
+    expect(screen.getAllByText('Take one')).toHaveLength(1);
+  });
+
   it('из закрытого анализа «Implement» доступен, а у идущего изменения выводы только читают', async () => {
     show(view({ run: { ...analysis, state: 'review', releasedAt: '2026-01-02T00:00:00.000Z' }, discussion: done }), undefined, makeTask(1, { column: 'done' }));
     expect(await screen.findByRole('button', { name: D.implement })).toBeTruthy();

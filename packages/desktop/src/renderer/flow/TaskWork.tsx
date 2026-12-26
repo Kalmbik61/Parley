@@ -98,11 +98,13 @@ function HelperCard({ helper, sessionRef }: { helper: Helper; sessionRef: Sessio
   );
 }
 
-export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, change, children }: {
+export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, change, first = false, children }: {
   bridge: ParleyBridge; projectPath: string; task: FlowTask; seq: number; view: TaskFlowView; run: Run;
   agents: readonly TaskFlowAgent[];
   /** «Change the team» — в шапке схемы. */
-  change?: ReactNode; children: ReactNode;
+  change?: ReactNode;
+  /** От человека чего-то ждут: дочерний узел с решением — выше схемы. */
+  first?: boolean | undefined; children: ReactNode;
 }): JSX.Element {
   const W = S.flow.team.full;
   const { work, attemptOf, stageState } = stageProgress(view.attempts);
@@ -147,6 +149,7 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
 
   return (
     <div className="flex min-w-0 flex-col gap-3" data-task-work="">
+      {first && children}
       {!analysis && <section className="flex min-w-0 flex-col gap-2 rounded-2xl border border-border p-3" aria-label={W.scheme} data-pipeline="">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Heading>{W.who}</Heading>
@@ -212,7 +215,7 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
         </section>
       )}
 
-      {children}
+      {!first && children}
 
       <div role="tablist" className="flex gap-1">
         {(['rounds', 'log'] as const).map(item => (

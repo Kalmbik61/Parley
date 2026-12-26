@@ -68,6 +68,8 @@ export interface TaskFlowProps {
   scope?: string | undefined;
   /** Полный вид сам рисует этапы схемой, а причины возврата — в кругах. */
   full?: boolean | undefined;
+  /** Что показать сразу под решениями, выше всего остального. */
+  under?: ReactNode;
 }
 
 type Action = 'answer' | 'continue' | 'ask-again' | 'start-over' | 'hint' | 'allow-rework' | 'open-session' | 'stop-process';
@@ -166,7 +168,7 @@ export function stageProgress<T extends Pick<FlowAttempt, 'stage' | 'state'>>(at
   return { work, attemptOf, stageState };
 }
 
-export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, questions, result, returns = [], agents, actions = {}, full = false, scope = '' }: TaskFlowProps): JSX.Element {
+export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, questions, result, returns = [], agents, actions = {}, full = false, scope = '', under }: TaskFlowProps): JSX.Element {
   const F = S.flow.team;
   /** Участников, реплики и выводы, у анализа и перед планом, показывает `Discussion`. */
   const analysis = run.route === 'analysis';
@@ -401,6 +403,8 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
         </div>
       )}
 
+      {under}
+
       {run.branch !== null && <p className={note} data-flow-branch>{F.branch}: <code>{run.branch}</code>{run.branchSha === null ? '' : ` · ${run.branchSha.slice(0, 8)}`}</p>}
 
       {!full && !analysis && <div className="flex min-w-0 flex-col gap-1">
@@ -412,7 +416,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
             return (
               <li key={stage} data-stage={stage} data-stage-state={state} {...(state === 'now' ? { 'aria-current': 'step' as const } : {})}
                 className="flex min-w-0 flex-wrap items-baseline gap-x-2 border-t border-border py-1.5 text-sm">
-                <span className="w-24 shrink-0 font-medium">{stageName(stage)}</span>
+                <span className="w-28 shrink-0 font-medium">{stageName(stage)}</span>
                 <span className="min-w-0 flex-1 basis-40 [overflow-wrap:anywhere]">{agentLine(attempt?.agent ?? agent, attempt?.model)}</span>
                 <span className="text-xs text-muted-foreground">{F.stageState[state]}</span>
               </li>

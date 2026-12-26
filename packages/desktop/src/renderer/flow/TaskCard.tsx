@@ -73,6 +73,14 @@ export function selectionProps(task: FlowTask, onSelect: TaskCardActions['onSele
   };
 }
 
+/** Щелчок мимо своих кнопок и полей открывает задачу. Меню рисуется порталом вне карточки, а выделенный мышью текст читают. */
+function cardClick(event: React.MouseEvent<HTMLElement>): boolean {
+  const target = event.target as Element;
+  const selection = window.getSelection();
+  return !event.defaultPrevented && event.currentTarget.contains(target) && target.closest('button, a, input, textarea, select, summary') === null
+    && (selection === null || selection.isCollapsed || !event.currentTarget.contains(selection.anchorNode));
+}
+
 export interface TaskCardProps {
   selected?: boolean | undefined;
   bridge: BoardBridge;
@@ -180,8 +188,8 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
   const showTarget = inWork && !byHand && !ownedByAgent && (target !== null || task.taken !== undefined) && !(gone && ownSessionEnded);
   return (
     <article ref={node as unknown as React.RefObject<HTMLElement>} tabIndex={-1} data-task={task.number} aria-label={`${task.number} ${task.title}`}
-      className="group flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card p-2.5 text-sm data-[attention]:border-primary/30 data-[attention]:bg-primary/10 data-[selected]:ring-2 data-[selected]:ring-ring"
-      {...selectionProps(task, actions.onSelect)} data-selected={selected === true ? '' : undefined}
+      className={`group flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card p-2.5 text-sm ${actions.onOpen === undefined ? '' : 'cursor-pointer'} data-[attention]:border-primary/30 data-[attention]:bg-primary/10 data-[selected]:ring-2 data-[selected]:ring-ring`}
+      {...selectionProps(task, actions.onSelect)} onClick={actions.onOpen === undefined ? undefined : event => { if (cardClick(event)) actions.onOpen?.(task); }} data-selected={selected === true ? '' : undefined}
       data-blocked={blocked ? '' : undefined}
       data-attention={task.execution.flow?.waitReason != null || alive?.state === 'needs-you' || targetLost || returnFailed !== null || (state === 'review' && !capturing) ? '' : undefined}>
       <div className="flex min-h-6 min-w-0 items-center gap-1.5 text-xs text-muted-foreground">

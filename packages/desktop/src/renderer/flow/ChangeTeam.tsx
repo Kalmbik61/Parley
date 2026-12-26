@@ -93,7 +93,7 @@ export function ChangeTeam({ run, attempts, agents, onStages, onResume }: {
           <p className="m-0 text-xs text-muted-foreground">{C.hint}</p>
           {offered.map(stage => (
             <label key={stage} className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
-              <span className="w-24 shrink-0 font-medium">{S.flow.proposal.stage[stage]}</span>
+              <span className="w-28 shrink-0 font-medium">{S.flow.proposal.stage[stage]}</span>
               <select className={`${control} flex-1`} value={form.pick[stage] ?? ''} disabled={locked(stage)} data-change-stage={stage}
                 onChange={event => setForm({ ...form, pick: { ...form.pick, [stage]: event.target.value === '' ? null : event.target.value } })}>
                 {/* Без разработки команды нет. */}

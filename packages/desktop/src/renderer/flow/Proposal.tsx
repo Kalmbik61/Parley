@@ -135,7 +135,7 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
         <ol className="m-0 flex min-w-0 list-none flex-col p-0">
           {!analysis && (talkers.length > 0 || quiet.current !== null) && (
             <li data-stage="discuss" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-border py-1.5 text-sm">
-              <span className="flex w-24 shrink-0 items-center gap-1.5">
+              <span className="flex w-28 shrink-0 items-center gap-1.5">
                 {editable && <input type="checkbox" aria-label={P.include(S.flow.team.stageName.discuss)} checked={talkers.length > 0} onChange={event => setDiscussed(event.target.checked)} />}
                 {S.flow.team.stageName.discuss}
               </span>
@@ -147,7 +147,7 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
             const label = P.talker(at + 1);
             return (
               <li key={at} data-talker={at + 1} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-border py-1.5 text-sm">
-                <span className="w-24 shrink-0">{label}</span>
+                <span className="w-28 shrink-0">{label}</span>
                 <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
                   {editable ? (
                     <select aria-label={P.agentOf(label)} value={agent === undefined ? '' : stage.agent}
@@ -170,7 +170,7 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
             const agent = agents.find(item => item.id === stage?.agent);
             return (
               <li key={kind} data-stage={kind} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-border py-1.5 text-sm">
-                <span className="flex w-24 shrink-0 items-center gap-1.5">
+                <span className="flex w-28 shrink-0 items-center gap-1.5">
                   {editable && kind !== 'develop' && (
                     <input type="checkbox" aria-label={P.include(P.stage[kind])} checked={stage !== undefined}
                       onChange={event => {
@@ -198,7 +198,7 @@ export function Proposal({ proposal, agents, conflict = false, onChange, onStart
               </li>
             );
           })}
-          <li className="flex min-w-0 gap-2 border-t border-border py-1.5 text-sm"><span className="w-24 shrink-0">{analysis ? P.outcome : P.acceptance}</span><span className="min-w-0 text-muted-foreground">{analysis ? P.youRead : P.youAccept}</span></li>
+          <li className="flex min-w-0 gap-2 border-t border-border py-1.5 text-sm"><span className="w-28 shrink-0">{analysis ? P.outcome : P.acceptance}</span><span className="min-w-0 text-muted-foreground">{analysis ? P.youRead : P.youAccept}</span></li>
         </ol>
         {talkers.length > 0 && editable && talkers.length < TALKERS.max && agents[0] !== undefined && (
           <Button type="button" size="sm" variant="outline" className="self-start" data-add-talker

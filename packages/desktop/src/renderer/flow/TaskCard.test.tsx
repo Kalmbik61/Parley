@@ -240,6 +240,26 @@ describe('TaskCard', () => {
     expect(bridge.call).toHaveBeenCalledWith('board.dispatch.retry', { rowId: refused.id });
   });
 
+  it('щелчок в любом месте карточки открывает задачу; свои кнопки и выделение — нет', () => {
+    const onOpen = vi.fn();
+    const task = makeTask(1, { column: 'review' });
+    show(task, [], { actions: { ...actions, onOpen } });
+    const article = document.querySelector<HTMLElement>('article[data-task]')!;
+    fireEvent.click(button('accept')!);
+    expect(onOpen).not.toHaveBeenCalled();
+    fireEvent.click(article);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    const range = document.createRange();
+    range.selectNodeContents(article);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    expect(window.getSelection()!.isCollapsed).toBe(false);
+    fireEvent.click(article);
+    window.getSelection()!.removeAllRanges();
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(article.getAttribute('role')).toBeNull();
+  });
+
   it('без действий вызывающего нет ни кнопок, ни меню', () => {
     show(makeTask(1, { column: 'review', taken: 'w-01/s-01' }), [], { actions: {} });
     expect(button('accept')).toBeNull();

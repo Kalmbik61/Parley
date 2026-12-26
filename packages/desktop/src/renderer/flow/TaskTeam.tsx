@@ -217,6 +217,10 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
   const live = ['running', 'submitted', 'unknown'].includes(proposal?.attempt?.state ?? '');
   const halted = proposal?.reason != null && proposal.reason !== 'question';
 
+  // Чего ждут от человека — вопрос, запрос, план, результат на приёмке, — в полном виде стоит первым, выводы сразу под ним.
+  const demands = run !== null && run.releasedAt === null && (run.waits.length > 0 || run.state === 'paused' || (run.state === 'review' && !analysis));
+  const first = wide && demands;
+
   return (
     <div className="flex min-w-0 flex-col gap-2" data-task-team="">
       {/* Остановленную команду прежде всего продолжают. */}
@@ -272,16 +276,16 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
           onDismiss={() => { void guarded(() => apply(bridge.call('tasks.flow.dismiss', { ...command(), version: latest.current!.proposal!.version }))); }} />
       )}
       {/* Отпущенный после Stop или отказа запуск ничего не держит и ни о чём не говорит. */}
-      {(analysis || discusses) && talk}
+      {(analysis || discusses) && !first && talk}
       {run !== null && (wide || !(run.releasedAt !== null && run.state === 'stopping')) && (() => {
         // Остановленный запуск решений не ждёт: в узкой панели его нет, в полном виде остаётся ход работы.
         // Остановленный или прочитанный анализ целиком показывает `talk`.
         const flow = (analysis ? run.releasedAt !== null : run.releasedAt !== null && run.state === 'stopping') ? null : (
           <TaskFlow run={run} criteriaVersion={view.criteriaVersion} attempts={view.attempts.filter(item => item.stage !== 'parse')} criteria={view.criteria}
             checks={view.checks} questions={view.questions} result={view.result} returns={view.returns} agents={agents} actions={run.releasedAt === null ? actions : {}}
-            scope={taskId} full={wide} />
+            scope={taskId} full={wide} under={first && (analysis || discusses) ? talk : null} />
         );
-        return wide ? <TaskWork bridge={bridge} projectPath={projectPath} task={taskRef.current} seq={seq} view={view} run={run} agents={agents} change={run.canResume === true ? null : change_}>{flow}</TaskWork>
+        return wide ? <TaskWork bridge={bridge} projectPath={projectPath} task={taskRef.current} seq={seq} view={view} run={run} agents={agents} change={run.canResume === true ? null : change_} first={first}>{flow}</TaskWork>
           : <>{flow}{run.canResume !== true && change_}</>;
       })()}
       {!analysis && !discusses && talk}
