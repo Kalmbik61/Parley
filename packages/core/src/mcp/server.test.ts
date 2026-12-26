@@ -3767,6 +3767,15 @@ describe('карточки доски в MCP', () => {
     expect(item.sent).toBeDefined();
   });
 
+  it('backlog_take сессии этапа команды — отказ с причиной, карточка свободна', async () => {
+    await addBacklogItem(project, { title: 'Card' });
+    await updateMap(project, workId, map => { Object.assign(map.sessions.find(row => row.id === 's-01')!, { origin: 'flow', flowAttempt: 'a-1' }); });
+    const response = await call(await connect('s-01'), 'backlog_take', { id: 'b-001' });
+    expect(response.isError).toBe(true);
+    expect(response.text).toMatch(/^A session of a team stage cannot take cards/);
+    expect(await stateOf('b-001')).toBe('backlog');
+  });
+
   it('backlog_take чужой взятой карточки — backlog-conflict', async () => {
     await addBacklogItem(project, { title: 'Card' });
     await boardTake(project, 'b-001', `${workId}/s-02`);

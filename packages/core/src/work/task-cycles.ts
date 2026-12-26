@@ -23,8 +23,11 @@ export function requireOpenCycle(db: DatabaseSync, projectId: string, cycleId: s
   if (state === 'closed') throw new TaskStoreError('task-conflict');
 }
 
+export const goalExists = (db: DatabaseSync, projectId: string, goalId: string): boolean =>
+  sql(db, 'SELECT 1 FROM goals WHERE project_id = ? AND id = ?').get(projectId, goalId) !== undefined;
+
 export function requireGoal(db: DatabaseSync, projectId: string, goalId: string): void {
-  if (!sql(db, 'SELECT 1 FROM goals WHERE project_id = ? AND id = ?').get(projectId, goalId)) throw new TaskStoreError('task-not-found');
+  if (!goalExists(db, projectId, goalId)) throw new TaskStoreError('task-not-found');
 }
 
 /**

@@ -277,6 +277,16 @@ describe('методы', () => {
     expect(await columns()).toEqual([['Two', 'done', 'high'], ['One', 'done', 'high']]);
     await call('tasks.undoBulk', { ...command(id), moveCommandId: 'bulk-1' });
     expect(await columns()).toEqual([['Two', 'backlog', 'high'], ['One', 'backlog', 'high']]);
+
+    // Возвращать нечего: отказ называет, что удалили.
+    const label = async (name: string) => (await call('tasks.label.create', { ...command(id), name, color: 'teal' })).labels.find((one) => one.name === name)!;
+    const old = await label('Old');
+    const [{ id: taskId, version }] = (await call('tasks.list', { projectPath: project })).tasks as [{ id: string; version: number }];
+    const labelled = (await call('tasks.bulk', { ...command(id), tasks: [{ taskId, version }], patch: { addLabelIds: [old.id] } })).tasks[0]!;
+    await call('tasks.bulk', { projectId: id, commandId: 'bulk-2', tasks: [{ taskId, version: labelled.version }], patch: { removeLabelIds: [old.id] } });
+    await call('tasks.label.remove', { ...command(id), labelId: old.id, version: old.version });
+    expect((await send('tasks.undoBulk', { ...command(id), moveCommandId: 'bulk-2' })).error)
+      .toMatchObject({ code: 'conflict', message: expect.stringContaining('label'), data: { code: 'task-conflict', gone: 'label' } });
   });
 
   it('вид и лимит одного окна видны другому вместе с событием; чужая правка вида — конфликт', async () => {

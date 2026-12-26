@@ -157,6 +157,33 @@ describe('измерение', () => {
     expect((await measure()).find(({ agent }) => agent === 'dev')).toMatchObject(dev(1));
   });
 
+  it('взяла на ходу, а процесс пропал без записи: время до нового старта остаётся за ней', async () => {
+    take(at(7, 10), 'b-001');
+    start(at(7, 13), 'b-001', 'a-1');
+    logs['log-1'] = [answer('before', at(7, 9), 1000), answer('one', at(7, 11), 1), answer('two', at(7, 14), 10)];
+    expect(await measure()).toMatchObject([dev(11)]);
+  });
+
+  it('другой агент внутри долгого отрезка: время после него — снова прежнего; ответ на стыке — один раз, у начавшего', async () => {
+    await session({ role: null });
+    start(at(7, 9), 'b-001', 'a-1');
+    take(at(7, 10), 'b-002');
+    leave(at(7, 10, 30), 'b-002');
+    end(at(7, 12), 'b-001', 'a-1');
+    logs['log-1'] = [answer('one', at(7, 9, 30), 1), answer('in', at(7, 9, 59, 59), 5), answer('in', at(7, 10, 0, 1), 5), answer('two', at(7, 10, 15), 10),
+      answer('out', at(7, 10, 29, 59), 50), answer('out', at(7, 10, 30, 1), 50), answer('three', at(7, 11), 100)];
+    expect(await measure()).toMatchObject([dev(106), { agent: null, vendor: 'claude', input: 60, completeness: 'complete' }]);
+  });
+
+  it('роль сессии уточнили после расчёта: расход переходит к ней, а не удваивается', async () => {
+    await session({ role: null });
+    take(at(7, 10), 'b-001');
+    logs['log-1'] = [answer('one', at(7, 11), 1)];
+    expect(await measure(Date.parse(at(7, 12)))).toMatchObject([{ vendor: 'claude', input: 1 }]);
+    await session({ role: { source: 'parley', name: 'dev' } });
+    expect(await measure(Date.parse(at(7, 13)))).toMatchObject([dev(1)]);
+  });
+
   it('смена агента: каждому свой лог, копии прежних ответов и зазор между процессами не считаются', async () => {
     const before: AgentBinding = { provider: 'claude', model: null, effort: null, providerSessionId: 'log-0', startedAt: null, endedAt: at(7, 12, 0, 1), reason: 'manual', requestedBy: 'human',
       carried: 'transcript', role: { source: 'parley', name: 'lead' } };
@@ -207,6 +234,13 @@ describe('неизвестное — не ноль', () => {
     expect(rows()).toHaveLength(1);
   });
 
+  it('процесс пропал сразу после смены разговора: расход прежнего разговора не теряется', async () => {
+    await session({ lifecycle: 'sleeping', pid: null, previousConversations: [{ provider: 'claude', providerSessionId: 'log-0', model: null, endedAt: at(7, 12), boundary: 'rotation' }] });
+    start(at(7, 9), 'b-001', 'a-1');
+    logs['log-0'] = [answer('one', at(7, 10), 1)];
+    expect(await measure()).toMatchObject([dev(1, { completeness: 'partial' })]);
+  });
+
   it('спящей сессии дали карточку: расхода нет и строки нет', async () => {
     await session({ lifecycle: 'sleeping', pid: null });
     take(at(7, 10), 'b-001');
@@ -230,6 +264,12 @@ describe('повторный расчёт', () => {
     // Посчитанное посреди дня закрытым не считается.
     logs['log-1']!.push(answer('three', at(8, 20), 100));
     expect(await measure(Date.parse(at(9, 1)))).toMatchObject([dev(111)]);
+  });
+
+  it('строка дня пришла в лог сразу после полуночи: день ещё не закрыт', async () => {
+    await measure(Date.parse(at(7, 0, 0, 1)));
+    logs['log-1']!.push(answer('late', at(6, 23, 59, 58), 100));
+    expect(await measure()).toMatchObject([dev(111)]);
   });
 
   it('лог пропал или сессию удалили: сосчитанное остаётся с пометкой', async () => {

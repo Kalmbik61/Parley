@@ -14,7 +14,9 @@ import {
   createTask, moveTask, moveTasks, readTaskMoveStates, submitTask, takeTask, undoTaskMove, undoTaskMoves, updateTask, updateTasks,
   type TaskBulkMove, type TaskCommand,
 } from './task-commands.js';
+import { createCycle, finishCycle, removeCycle, startCycle } from './task-cycle-commands.js';
 import { createLabel, removeLabel, setTaskLabels } from './task-extras.js';
+import { createGoal, removeGoal } from './task-goals.js';
 import type { Task, TaskColumn } from './task-model.js';
 import { openTaskProject, readTask, readTaskList } from './task-store.js';
 
@@ -199,6 +201,8 @@ describe('отмена набора', () => {
 
 describe('метки в общих действиях', () => {
   const label = async (name: string): Promise<string> => (await createLabel(db, command(), { name, color: 'teal' })).labels.find((item) => item.name === name)!.id;
+  const cycle = async (name: string) => (await createCycle(db, command(), { name, startDate: day(0), endDate: day(7) })).cycles.find((one) => one.name === name)!;
+  const day = (offset: number): string => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
   const labelsOf = (task: Task): string[] => (db.prepare('SELECT label_id FROM task_labels WHERE task_id = ? ORDER BY label_id').all(task.id) as { label_id: string }[]).map((row) => row.label_id);
   const edit = (tasks: readonly Task[], patch: Parameters<typeof updateTasks>[3], by = command()) => updateTasks(db, by, tasks.map(change), patch);
 
@@ -258,6 +262,48 @@ describe('метки в общих действиях', () => {
     await removeLabel(db, command(), { labelId: bug, version: 1 });
     await expect(undo(again.commandId)).rejects.toMatchObject(conflict);
     expect([labelsOf(first), labelsOf(second)]).toEqual([[], []]);
+  });
+
+  it('цикл и цель вместе с меткой: отмена возвращает и их; у кого метка уже была — только их', async () => {
+    const [first, second] = await fill('backlog', 'A', 'B') as [Task, Task];
+    const bug = await label('Bug');
+    await setTaskLabels(db, command(), change(second), [bug]);
+    const [from, to] = [await cycle('From'), await cycle('To')];
+    const aim = (await createGoal(db, command(), { name: 'Aim', result: 'r', dueDate: '2030-01-01' })).goals[0]!;
+    await updateTask(db, command(), change(first), { cycleId: from.id });
+    const entered = now(first).cycleEnteredAt;
+    const by = command();
+    await edit([first, second], { addLabelIds: [bug], cycleId: to.id, goalId: aim.id }, by);
+    expect([now(first).cycleId, now(second).cycleId]).toEqual([to.id, to.id]);
+    await undo(by.commandId);
+    expect([now(first), now(second)]).toMatchObject([{ cycleId: from.id, cycleEnteredAt: entered, goalId: null }, { cycleId: null, cycleEnteredAt: null, goalId: null }]);
+    expect([labelsOf(first), labelsOf(second)]).toEqual([[], [bug]]);
+  });
+
+  it('прежние цель, цикл или метку удалили, цикл завершили — отказ целиком и с причиной', async () => {
+    const [first, second] = await fill('backlog', 'A', 'B') as [Task, Task];
+    const [bug, old] = [await label('Bug'), await label('Old')];
+    const aim = (await createGoal(db, command(), { name: 'Aim', result: 'r', dueDate: '2030-01-01' })).goals[0]!;
+    const [dropped, finished] = [await cycle('Dropped'), await cycle('Finished')];
+    /** Правка снимает прежнее у второй карточки, потом прежнее исчезает: обе карточки остаются какими были. */
+    const refused = async (patch: Parameters<typeof updateTasks>[3], away: () => Promise<unknown>, error: object): Promise<void> => {
+      const by = command();
+      await edit([first, second], { addLabelIds: [bug], ...patch }, by);
+      await away();
+      const before = dump();
+      await expect(undo(by.commandId)).rejects.toMatchObject({ ...conflict, number: second.number, ...error });
+      expect(dump()).toEqual(before);
+      await edit([first, second], { removeLabelIds: [bug] });
+    };
+    await updateTask(db, command(), change(second), { goalId: aim.id });
+    await refused({ goalId: null }, () => removeGoal(db, command(), { goalId: aim.id, version: 1 }), { gone: 'goal' });
+    await updateTask(db, command(), change(second), { cycleId: dropped.id });
+    await refused({ cycleId: null }, () => removeCycle(db, command(), { cycleId: dropped.id, version: 1 }), { gone: 'cycle' });
+    await setTaskLabels(db, command(), change(second), [old]);
+    await refused({ removeLabelIds: [old] }, () => removeLabel(db, command(), { labelId: old, version: 1 }), { gone: 'label' });
+    await updateTask(db, command(), change(second), { cycleId: finished.id });
+    const started = (await startCycle(db, command(), { cycleId: finished.id, version: 1 })).cycle;
+    await refused({ cycleId: null }, () => finishCycle(db, command(), { cycleId: finished.id, version: started.version, tasks: [], next: null }), { gone: undefined });
   });
 
   it('200 карточек одной командой и отменой', async () => {

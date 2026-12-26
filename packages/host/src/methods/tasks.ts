@@ -40,6 +40,10 @@ const CATEGORIES: Record<TaskErrorCode, ErrorCode> = {
 };
 /** Код ошибки задач — в `data.code`; путь, текст карточки и сообщение базы наружу не идут. `owner` — кто держит карточку, null — очередь; `number` — какая карточка отменила весь набор. */
 export function taskHostError(error: TaskStoreError): HostError {
+  if (error.gone !== undefined) {
+    const text = hostText(({ goal: 'undoGoalGone', cycle: 'undoCycleGone', label: 'undoLabelGone' } as const)[error.gone], { number: error.number ?? '' });
+    return new HostError(CATEGORIES[error.code], text, { code: error.code, number: error.number, gone: error.gone });
+  }
   return refusal(error.code, { ...(error.owner === undefined ? {} : { owner: error.owner }), ...(error.number === undefined ? {} : { number: error.number }) });
 }
 const refusal = (code: TaskErrorCode, data: Record<string, unknown> = {}): HostError =>

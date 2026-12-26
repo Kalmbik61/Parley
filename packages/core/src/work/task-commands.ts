@@ -15,7 +15,7 @@ import { sql } from './sql-statements.js';
 import { isRoomArchived, isRoomClosed } from './rooms.js';
 import { SharedStateError, WorkNotFoundError, readTransaction, viewMap, writeLocked } from './store.js';
 import { appendTaskEvent, readSubmittedAt, taskProjectPath, type TaskEventInput } from './task-events.js';
-import { changeCycle, leaveClosedCycle, requireGoal, requireOpenCycle } from './task-cycles.js';
+import { changeCycle, goalExists, leaveClosedCycle, requireGoal, requireOpenCycle } from './task-cycles.js';
 import { TASK_COLUMNS, TASK_PRIORITIES, newTask, type Task, type TaskColumn } from './task-model.js';
 import { decideTaskMove, placeTask, type TaskMoveDecision, type TaskMoveRequirement, type TaskPlacement } from './task-move.js';
 import {
@@ -280,7 +280,7 @@ function eachTask<T extends TaskChange>(db: DatabaseSync, tx: TaskCommandTx, cha
       return { id: task.id, number: task.number, version: task.version, from: before.column };
     } catch (error) {
       if (!(error instanceof TaskStoreError)) throw error;
-      throw new TaskStoreError(error.code, error.projectPath, error.owner, readTask(db, tx.project.id, change.taskId)?.number);
+      throw new TaskStoreError(error.code, error.projectPath, error.owner, readTask(db, tx.project.id, change.taskId)?.number, error.gone);
     }
   });
   return { projectId: tx.project.id, seq, tasks };
@@ -969,19 +969,31 @@ export async function undoTaskMove(db: DatabaseSync, command: TaskCommand, moveC
   });
 }
 
-/** Отмена правки меток `updateTasks`: прежние поля и метки каждой карточки, которую правка тронула. */
-function undoEdit(db: DatabaseSync, tx: TaskCommandTx, editId: string, change: TaskChange, task: Task): TaskResult {
+/** Отмена правки меток `updateTasks`: прежние поля, метки и цикл карточки, которую правка тронула. */
+function undoEdit(db: DatabaseSync, tx: TaskCommandTx, editId: string, task: Task): TaskResult {
   const projectId = tx.project.id;
-  const event = sql(db, 'SELECT seq, data_json FROM task_events WHERE project_id = ? AND command_id = ? AND task_id = ?').get(projectId, editId, task.id)!;
-  const { before, after } = JSON.parse(String(event['data_json'])) as { before: Defined<TaskPatch> & { labelIds?: string[] }; after: { labelIds?: string[] } };
-  const { labelIds, ...fields } = before;
-  // Метку с тех пор удалили: вернуть карточке прежнее уже нельзя.
-  if (labelIds !== undefined && labelIds.some((id) => !readLabels(db, projectId).some((label) => label.id === id))) throw conflict();
-  const next: Task = { ...task, ...fields, version: task.version + 1, updatedAt: tx.at };
+  const events = sql(db, 'SELECT seq, kind, cycle_id, data_json FROM task_events WHERE project_id = ? AND command_id = ? AND task_id = ?').all(projectId, editId, task.id)
+    .map((row) => ({ seq: Number(row['seq']), kind: row['kind'], cycleId: row['cycle_id'] as string | null, data: JSON.parse(String(row['data_json'])) as Record<string, unknown> }));
+  // У смены цикла свои события, и других правка могла не оставить.
+  const [edit, left, entered] = ['updated', 'cycle-left', 'cycle-entered'].map((kind) => events.find((event) => event.kind === kind));
+  const { labelIds, ...fields } = (edit?.data['before'] ?? {}) as Defined<TaskPatch> & { labelIds?: string[] };
+  // Прежнее с тех пор удалили: вернуть его карточке уже нельзя.
+  const gone = (what: TaskStoreError['gone']): TaskStoreError => new TaskStoreError('task-conflict', undefined, undefined, undefined, what);
+  if (labelIds !== undefined && labelIds.some((id) => !readLabels(db, projectId).some((label) => label.id === id))) throw gone('label');
+  if (fields.goalId != null && !goalExists(db, projectId, fields.goalId)) throw gone('goal');
+  if (left) {
+    const cycle = sql(db, 'SELECT finished_seq FROM cycles WHERE project_id = ? AND id = ?').get(projectId, left.cycleId);
+    if (!cycle) throw gone('cycle');
+    // Цикл завершили уже без этой карточки: в закрытый отчёт её не вписать.
+    if (Number(cycle['finished_seq'] ?? 0) > left.seq) throw conflict();
+  }
+  let next: Task = { ...task, ...fields, version: task.version + 1, updatedAt: tx.at };
+  if (left) next = { ...changeCycle(tx, next, left.cycleId, 'undo'), cycleEnteredAt: left.data['enteredAt'] as string | null };
+  else if (entered) next = changeCycle(tx, next, null, 'undo');
   saveTask(db, next);
   if (labelIds !== undefined) writeTaskLabelIds(db, projectId, task.id, labelIds);
-  const data = { undo: Number(event['seq']), before: after, after: before };
-  return { projectId, seq: tx.event({ kind: 'updated', taskId: change.taskId, data }), task: next };
+  if (edit) tx.event({ kind: 'updated', taskId: task.id, data: { undo: edit.seq, before: edit.data['after'], after: edit.data['before'] } });
+  return { projectId, seq: readTaskProject(db, projectId).seq, task: next };
 }
 
 /** Та же отмена для `moveTasks` и `updateTasks`: возвращаются все тронутые или никто. */
@@ -999,7 +1011,7 @@ export async function undoTaskMoves(db: DatabaseSync, command: TaskCommand, move
     // Отменяется только правка, что трогала метки: прочие поля человек возвращает той же общей правкой.
     if (events.some((row) => row['relabelled'] === 1)) {
       const changed = rows.filter((task) => edited.has(task.id));
-      return eachTask(db, tx, changed.map((task) => ({ taskId: task.id, version: task.version })), (change, task) => undoEdit(db, tx, id, change, task));
+      return eachTask(db, tx, changed.map((task) => ({ taskId: task.id, version: task.version })), (_, task) => undoEdit(db, tx, id, task));
     }
     const moved = rows.filter((task) => touched.has(task.id));
     if (moved.length === 0) throw conflict();

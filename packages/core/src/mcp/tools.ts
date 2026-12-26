@@ -1906,6 +1906,7 @@ async function closeSession(
 const NO_SESSION =
   'no session is set (PARLEY_SESSION_ID is empty): only get_map and read_guide are available. Create a session through Parley or `parley-core work session new` — then the other tools work.';
 
+const STAGE_TAKES_NOTHING = 'A session of a team stage cannot take cards: its only work is the stage it was started for. The human decides who takes this card.';
 const HOST_TASKS_ONLY = 'The tasks of this project change only through the Parley host: ask the human to restart this session from Parley.';
 
 /**
@@ -1950,6 +1951,7 @@ async function backlogTool(context: McpContext, name: string, args: Record<strin
     }
     if (name === 'backlog_take') {
       if (caller.lifecycle === 'closed' || map.work.status !== 'active') throw new Error('A live launched session is required to take backlog work.');
+      if (caller.origin === 'flow' || caller.flowAttempt !== undefined) throw new Error(STAGE_TAKES_NOTHING);
       if (typeof args.id !== 'string' || !/^b-\d{3,}$/.test(args.id)) throw new SharedStateError('backlog-invalid');
       if (stored) {
         const command = hostCommand(stored, actor, callId);
@@ -1992,7 +1994,7 @@ async function backlogTool(context: McpContext, name: string, args: Record<strin
     }
     // Never return parser/filesystem/raw-input errors through the generic MCP error handler.
     const safe = error instanceof Error && ['Backlog tools require a known launched session.',
-      'A live launched session is required to suggest backlog work.', 'A live launched session is required to take backlog work.', 'The backlog snapshot is too large.', HOST_TASKS_ONLY].includes(error.message);
+      'A live launched session is required to suggest backlog work.', 'A live launched session is required to take backlog work.', 'The backlog snapshot is too large.', HOST_TASKS_ONLY, STAGE_TAKES_NOTHING].includes(error.message);
     throw new Error(safe ? (error as Error).message : 'Backlog operation could not be completed.');
   }
 }
