@@ -27,7 +27,7 @@ import type { PtyManager } from '../pty/pty-manager.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
 import { duSize } from '../worktrees/worktree-sweeper.js';
 import type { FlowEngine } from './actions.js';
-import { FlowGitError, copyLeftovers, discardFlowCopy, inspectCopy, isAncestor, issueBranch, mergePart, moveFlowHead, readCommit, readFlowHead, readProjectHead, readSnapshotCommit, removeFlowCopy, removeUnclaimedCopy, sessionBranches, takeSnapshot } from './git.js';
+import { FlowGitError, copyLeftovers, discardFlowCopy, inspectCopy, isAncestor, issueBranch, mergePart, moveFlowHead, readCommit, readFlowHead, readIndexTree, readProjectHead, readSnapshotCommit, removeFlowCopy, removeUnclaimedCopy, sessionBranches, takeSnapshot } from './git.js';
 import type { FlowLaunches } from './launch.js';
 import { createFlowOrchestrator, english, type FlowAgent } from './orchestrator.js';
 import { closeFlowProcess, closeLostProcess, copyProcesses } from './processes.js';
@@ -211,8 +211,23 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
   const mayFinish = (run: FlowRun, attempt: FlowAttempt): boolean => run.state === 'working'
     || (flowRunsBeside(attempt) && run.state !== 'stopping' && !run.waits.some((one) => ('attemptId' in one && one.attemptId === attempt.id) || (one.reason === 'setup' && one.saving === attempt.id)));
 
-  /** С какого времени не удаётся сохранить работу попытки. */
-  const unsaved = new Map<string, number>();
+  /** С какого времени не удаётся один и тот же шаг: конец этапа попытки или следующий шаг запуска. */
+  const failing = new Map<string, number>();
+  /** Мимолётный сбой пройдёт на следующем проходе; повторившийся сам не пройдёт, и человек должен его увидеть. */
+  async function orStop(id: string, act: () => Promise<void>, stop: (error: unknown) => Promise<unknown>): Promise<void> {
+    try {
+      await act();
+      failing.delete(id);
+    } catch (error) {
+      const since = failing.get(id) ?? Date.now();
+      failing.set(id, since);
+      if (Date.now() - since >= RESEND_MS) {
+        failing.delete(id);
+        await stop(error);
+      }
+      throw error;
+    }
+  }
 
   /** Голову сдвинула работа другой сданной попытки, а записать это не успели: сначала закончат её. */
   async function moved(projectPath: string, run: FlowRun, except?: string): Promise<boolean> {
@@ -239,17 +254,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
         copyBytes = await duSize(path.resolve(projectPath, attempt.copyPath!));
         const message = `${readTask(db(), attempt.projectId, attempt.taskId)!.number}: merge ${part.title}`;
         return { key: taken.key, ...await mergePart(projectPath, { head: run!.headSha!, sha: taken.sha, author: AUTHOR, date: taken.at, message }) };
-      }).catch(async (error: unknown) => {
-        // Мимолётный сбой пройдёт на следующем проходе; повторившийся сам не пройдёт, и человек должен его увидеть.
-        const since = unsaved.get(attempt.id) ?? Date.now();
-        unsaved.set(attempt.id, since);
-        if (Date.now() - since >= RESEND_MS) {
-          unsaved.delete(attempt.id);
-          await wait(attempt, { reason: 'setup', stage: attempt.stage, agent: attempt.agent, detail: hostText('flowSaveFailed', { error: saidBy(error) }).english, saving: attempt.id });
-        }
-        throw error;
       });
-      unsaved.delete(attempt.id);
       if ('conflicts' in saved) {
         if (!mayFinish(readFlowRun(db(), run!.id)!, attempt)) return;
         await redoFlowPart(db(), commandOf(attempt.projectId), attempt.id, saved.conflicts);
@@ -378,7 +383,8 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       if (live && !turnOver(ref, attempt, now)) return;
       // Без ручки ждать нечего: работа сдана, а агент остался без терминала.
       if (!(live ? await halt(ref, attempt) : await gone(ref, attempt, true))) return void await record(attempt, 'lose', { reason: 'the process did not stop' });
-      return complete(projectPath, attempt);
+      return orStop(id, () => complete(projectPath, attempt), (error) =>
+        wait(attempt, { reason: 'setup', stage: attempt.stage, agent: attempt.agent, detail: hostText('flowSaveFailed', { error: saidBy(error) }).english, saving: id }));
     }
     if (attempt.state !== 'running') return;
     const asked = readFlowQuestions(db(), attempt.taskId).some((question) => question.attemptId === id && question.state === 'open');
@@ -533,7 +539,14 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     return head;
   }
 
-  async function advance(projectPath: string, runId: string): Promise<void> {
+  const advance = (projectPath: string, runId: string): Promise<void> => orStop(runId, () => proceed(projectPath, runId), async (error) => {
+    const [run, step] = [readFlowRun(db(), runId)!, readFlowStep(db(), runId)];
+    // Ветку выдают после последнего этапа: своего у неё нет.
+    const at = step?.kind === 'stage' ? flowStagePlan(run, step.stage, step.part) : step?.kind === 'publish' ? run.stages.at(-1) : null;
+    if (at) await waitFlow(db(), commandOf(run.projectId), { taskId: run.taskId, runId }, { reason: 'setup', stage: at.stage, agent: at.agent, detail: hostText('flowStepFailed', { error: saidBy(error) }).english });
+  });
+
+  async function proceed(projectPath: string, runId: string): Promise<void> {
     const run = readFlowRun(db(), runId)!;
     const step = readFlowStep(db(), runId);
     if (step === null || (step.kind !== 'stage' && step.kind !== 'publish')) return;
@@ -606,6 +619,8 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     if (working === null) throw new HostError('conflict', hostText('flowCopyUnchecked', { path: folder }));
     if (working.length > 0) throw new HostError('conflict', hostText('flowCopyBusy', { pid: working.join(', '), path: folder }));
     try {
+      // Индекс читаем до списка: сменится между ними — согласие спросим ещё раз.
+      const index = await readIndexTree(projectPath, copy);
       const files = await copyLeftovers(projectPath, copy, snapshotOf(attempt));
       // Правка уже показанного файла тоже просит согласия заново.
       const states = await Promise.all(files.map(async (name) => {
@@ -614,7 +629,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
         if (seen !== null && now?.isDirectory()) await access(path.join(folder, name), constants.R_OK | constants.W_OK | constants.X_OK);
         return [name, now && now.size, now && now.mtimeMs];
       }));
-      const now = createHash('sha256').update(JSON.stringify(states)).digest('hex');
+      const now = createHash('sha256').update(JSON.stringify([index, states])).digest('hex');
       if (seen !== now) return { removed: false, path: folder, files: files.slice(0, SHOWN_FILES), total: files.length, bytes: await duSize(folder), seen: now };
       await discardFlowCopy(projectPath, copy, { runId: attempt.runId ?? attempt.id, attemptId });
     } catch (error) {
