@@ -20,6 +20,7 @@ import { taskCard } from './task-activity.js';
 import { isOverdue, type FlowTask } from './task-model.js';
 import { selectionProps, type TaskCardActions } from './TaskCard.js';
 import { TaskMenu } from './TaskMenu.js';
+import { laidOut } from './laid-out.js';
 
 export interface FlowTableProps {
   bridge: BoardBridge;
@@ -84,6 +85,7 @@ export function FlowTable({ bridge, projectPath, tasks, today, empty, actions = 
     count: tasks.length,
     getScrollElement: () => scroller,
     estimateSize: () => ROW_PX,
+    measureElement: laidOut(ROW_PX),
     getItemKey: index => tasks[index]?.id ?? index,
     initialRect: { width: 800, height: 640 },
     overscan: 6,

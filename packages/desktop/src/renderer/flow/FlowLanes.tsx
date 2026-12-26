@@ -14,6 +14,7 @@ import type { FlowLane } from './filters.js';
 import { FLOW_COLUMNS, type FlowTask, type TasksByColumn } from './task-model.js';
 import { useKeptFocus } from './use-kept-focus.js';
 import type { FlowColumnDrop } from './FlowDrag.js';
+import { laidOut } from './laid-out.js';
 
 const ESTIMATE_PX = 104;
 const GAP_PX = 8;
@@ -47,6 +48,7 @@ function LaneCell({ id, scroller, offset, tasks, label, renderCard, drop, dragge
     count: tasks.length,
     getScrollElement: () => scroller,
     estimateSize: () => ESTIMATE_PX,
+    measureElement: laidOut(ESTIMATE_PX),
     getItemKey: index => tasks[index]?.id ?? index,
     initialRect: { width: 264, height: FALLBACK_HEIGHT },
     scrollMargin: margin,

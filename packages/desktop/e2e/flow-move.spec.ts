@@ -146,6 +146,8 @@ test('500 задач: пять переносов подряд', async () => {
     const tick = (at: number): void => { frames.push(at - previous); previous = at; requestAnimationFrame(tick); };
     requestAnimationFrame(tick);
   });
+  // Колонка открывается с начала: прокрученная на карточку, она отдаёт первый жест тому, что лежит над ней.
+  await expect.poll(() => column(window, 0).evaluate(node => node.scrollTop)).toBe(0);
   const started = Date.now();
   for (let i = 1; i <= 5; i += 1) {
     // Верхние карточки колонки: новые сверху.
