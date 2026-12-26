@@ -43,6 +43,12 @@ it('порядок макета 2: в первой строке по приме�
   expect(PARLEY_AGENT_TEMPLATES.slice(0, 3).map((template) => template.mode)).toEqual(['reads', 'session', 'own']);
 });
 
+it('роль Flow есть только у ревьюера и искателя пробелов в тестах', () => {
+  expect(PARLEY_AGENT_TEMPLATES.flatMap((template) => ('role' in template ? [[template.id, template.role]] : []))).toEqual([
+    ['code-reviewer', 'reviewer'], ['test-gap-finder', 'tester'],
+  ]);
+});
+
 it('инструкции на английском и непустые', () => {
   for (const template of PARLEY_AGENT_TEMPLATES) {
     expect(template.instructions.trim().length, template.id).toBeGreaterThan(0);

@@ -294,5 +294,5 @@ it('показывает только последнюю активность к
 it('карточка подписывает роль; без роли подписи нет (2.2б)', () => {
   mount({ agents: [agent('a', { role: 'product' }), agent('b')] });
   expect(document.querySelectorAll('[data-agent-role]')).toHaveLength(1);
-  expect(document.querySelector('[data-agent-role]')!.textContent).toBe(S.parleyAgents.roles.product);
+  expect(document.querySelector('[data-agent-role]')!.textContent).toBe(S.parleyAgents.flowRole(S.parleyAgents.roles.product));
 });

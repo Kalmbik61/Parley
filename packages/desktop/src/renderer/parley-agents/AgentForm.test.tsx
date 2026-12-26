@@ -514,8 +514,13 @@ it('новый агент: «Start from» заполняет форму прим
   const name = (): string => (screen.getByLabelText(S.parleyAgents.form.name) as HTMLInputElement).value;
   fireEvent.click(screen.getByRole('button', { name: 'Commit watcher' }));
   expect(name()).toBe('Commit watcher');
+  const pressed = (): string | null => document.querySelector('[data-agent-role][aria-pressed="true"]')!.getAttribute('data-agent-role');
+  expect(pressed()).toBe('');
+  fireEvent.click(screen.getByRole('button', { name: 'Code reviewer' }));
+  expect(pressed()).toBe('reviewer');
   fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.form.blank }));
   expect(name()).toBe('');
+  expect(pressed()).toBe('');
   expect(bridge.calls.map(call => call.method)).not.toContain('sessions.create');
 });
 

@@ -153,7 +153,7 @@ export function AgentForm({ bridge, stem, proposal, initial, onClose, onOpenTryR
     const found = templates.find((item) => item.id === id);
     setTemplate(id);
     setDraft(normalize(found === undefined ? blank()
-      : { name: found.name, description: found.description, mode: found.mode, color: found.color, tools: [...found.tools], instructions: found.instructions }));
+      : { name: found.name, description: found.description, mode: found.mode, color: found.color, role: 'role' in found ? found.role : undefined, tools: [...found.tools], instructions: found.instructions }));
   };
 
   const problem = draftProblem(draft);

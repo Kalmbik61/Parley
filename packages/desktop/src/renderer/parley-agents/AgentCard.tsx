@@ -113,7 +113,7 @@ export function AgentCard({ agent, providerId, scheduleLines, activityState, tim
             <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{modeLabel}</span>
             <AgentProvider provider={providerId} />
             {agent.role !== undefined && (
-              <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground" data-agent-role={agent.role}>{S.parleyAgents.roles[agent.role]}</span>
+              <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground" data-agent-role={agent.role}>{S.parleyAgents.flowRole(S.parleyAgents.roles[agent.role])}</span>
             )}
             {agent.model !== undefined && agent.provider === providerId && (
               <span className="max-w-full truncate rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground" title={agent.model} data-agent-model="">{agent.model}</span>
