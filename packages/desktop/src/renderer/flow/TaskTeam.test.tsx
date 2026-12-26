@@ -113,6 +113,22 @@ describe('анализ (7.9б)', () => {
     expect(call.mock.lastCall![1]).toMatchObject({ content: { route: 'change', criteria: [{ text: 'Works', author: 'human' }], stages: [{ stage: 'develop' }, { stage: 'test' }, { stage: 'review' }] } });
   });
 
+  it('пока идёт новый разбор, прежнего предложения со Start нет', async () => {
+    show(view({ proposal: { ...proposal!, state: 'parsing' } }));
+    expect(await screen.findByText(S.flow.team.parsing)).toBeTruthy();
+    expect(document.querySelector('[data-proposal-start]')).toBeNull();
+  });
+
+  it('двойной щелчок по «Close the task» уходит одной командой и ошибки не оставляет', async () => {
+    const shown = view({ run: { ...analysis, state: 'review' }, discussion: done });
+    const call = show(shown, async () => shown, inReview);
+    const close = await screen.findByRole('button', { name: S.flow.needs.close });
+    fireEvent.click(close);
+    fireEvent.click(close);
+    await act(async () => {});
+    expect(call.mock.calls.filter(([method]) => method === 'tasks.flow.closeFindings')).toHaveLength(1);
+  });
+
   it('вопрос нового разбора виден и поверх закрытого анализа', async () => {
     show(view({
       run: { ...analysis, state: 'review', releasedAt: '2026-01-02T00:00:00.000Z' }, discussion: done,
@@ -124,6 +140,26 @@ describe('анализ (7.9б)', () => {
 });
 
 describe('TaskTeam', () => {
+  it('разбор на лимите: открыть и остановить агента, заново — после остановки; отказаться можно всегда', async () => {
+    const attempt = { id: 'attempt-9', stage: 'parse', part: '', state: 'running', agent: 'builtin:developer', model: null, copyPath: null, workId: 'w-1', sessionId: 's-1', reason: 'Out of quota.', resetUnknown: true } as never;
+    const limited = { ...proposal!, state: 'parsing' as const, content: null, reason: 'limit' as const, action: 'continue' as const, attempt };
+    const call = show(view({ proposal: limited }));
+    expect(await screen.findByText(S.flow.team.resetUnknown)).toBeTruthy();
+    expect(screen.getByText(S.flow.team.vendorSaid('Out of quota.'))).toBeTruthy();
+    expect(screen.getByRole('button', { name: S.flow.team.openSession })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: S.flow.team.startOver })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: S.flow.team.stopProcess }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.stopProcess', expect.objectContaining({ attemptId: 'attempt-9' })));
+    fireEvent.click(screen.getByRole('button', { name: S.flow.proposal.dismiss }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.dismiss', expect.objectContaining({ version: proposal!.version })));
+  });
+
+  it('вопрос на разборе не предлагает начать заново', async () => {
+    show(view({ proposal: { ...proposal!, state: 'parsing', content: null, reason: 'question', action: 'answer', attempt: { id: 'attempt-9', state: 'interrupted' } as never } }));
+    expect(await screen.findByRole('button', { name: S.flow.proposal.dismiss })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: S.flow.team.startOver })).toBeNull();
+  });
+
   it('без предложения и запуска раздела нет', async () => {
     const call = show(view({}));
     await act(async () => {});

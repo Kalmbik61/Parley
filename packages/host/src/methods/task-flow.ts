@@ -12,7 +12,7 @@ import type { BoardDispatcher } from '../board/dispatcher.js';
 import { requestLocale } from '../context.js';
 import type { RequestInfo } from '../context.js';
 import { HostError } from '../errors.js';
-import type { FlowCandidate, FlowEngine } from '../flow/actions.js';
+import { RESET_UNKNOWN, type FlowCandidate, type FlowEngine } from '../flow/actions.js';
 import { inspectCopy } from '../flow/git.js';
 import { hostText, type HostText } from '../host-text.js';
 import { guardTaskHandlers, storedProject, taskHostError } from './tasks.js';
@@ -35,8 +35,11 @@ function explained(error: unknown): unknown {
 /** Процесс есть или мог остаться: его и просят остановить. */
 const STOPPABLE: readonly FlowAttemptState[] = ['running', 'submitted', 'unknown'];
 
-const attemptView = ({ id, stage, part, state, agent, model, copyPath, workId, sessionId, reason }: FlowAttempt): TaskFlowAttemptView =>
-  ({ id, stage, part, state, agent, model, copyPath, workId, sessionId, reason });
+const attemptView = ({ id, stage, part, state, agent, model, copyPath, workId, sessionId, reason }: FlowAttempt): TaskFlowAttemptView => {
+  const unknown = reason?.endsWith(RESET_UNKNOWN) === true;
+  return { id, stage, part, state, agent, model, copyPath, workId, sessionId,
+    reason: unknown ? reason!.slice(0, -RESET_UNKNOWN.length).trim() || null : reason, ...(unknown ? { resetUnknown: true as const } : {}) };
+};
 
 async function agentViews(candidates: readonly FlowCandidate[], attempts: readonly FlowAttempt[]): Promise<TaskFlowAgentView[]> {
   const registry = await loadProviders();

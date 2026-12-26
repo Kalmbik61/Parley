@@ -113,7 +113,9 @@ export interface TaskFlowAgentView {
   /** Показывает ли вендор помощников агента. */
   reportsHelpers: boolean;
 }
-export type TaskFlowAttemptView = Pick<FlowAttempt, 'id' | 'stage' | 'part' | 'state' | 'agent' | 'model' | 'copyPath' | 'workId' | 'sessionId' | 'reason'>;
+export type TaskFlowAttemptView = Pick<FlowAttempt, 'id' | 'stage' | 'part' | 'state' | 'agent' | 'model' | 'copyPath' | 'workId' | 'sessionId' | 'reason'>
+  /** У разбора, вставшего на лимите, срок сброса вендор не назвал. */
+  & { resetUnknown?: true | undefined };
 /** Обсуждение анализа по последним условиям: чьих реплик ещё нет, тех здесь нет. */
 export interface TaskFlowDiscussion {
   runId: string;

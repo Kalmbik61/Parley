@@ -3,6 +3,9 @@ import type { FlowChoice, FlowLaunch, FlowPermissionMode, FlowStage, FlowStagePl
 import type { TaskFlowCopyRemoval } from '@parley/protocol';
 import type { HostText } from '../host-text.js';
 
+/** Хвост слов вендора у разбора без срока; панель отрезает его и говорит об этом на языке окна. */
+export const RESET_UNKNOWN = 'The reset time is unknown.';
+
 export interface FlowCandidate { id: string; name: string; provider: string; model: string | null; permissionMode: FlowPermissionMode }
 
 export interface FlowEngine {

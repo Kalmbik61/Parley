@@ -4,6 +4,7 @@
  * проход продолжает с записанного места, а где исход не доказан, останавливается. Проект идёт одним проходом за раз, в
  * порядке Start: копию второй задачи не готовят, пока готовится копия первой.
  */
+import { RESET_UNKNOWN } from './actions.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { access, constants, lstat, statfs } from 'node:fs/promises';
@@ -321,7 +322,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       // Слова вендора остаются у попытки: карточка показывает их под причиной остановки.
       // У разбора нет своей причины ожидания со сроком, поэтому неизвестный срок сказан тут же.
       const said = need?.kind === 'limit' && !draft ? need.detail : null;
-      if (said !== null) await record(attempt, null, { reason: run === null && need!.resetsAt === null ? `${said} The reset time is unknown.` : said });
+      if (said !== null) await record(attempt, null, { reason: run === null && need!.resetsAt === null ? `${said} ${RESET_UNKNOWN}` : said });
       await wait(attempt, wanted);
     }
   }
