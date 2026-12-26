@@ -1171,7 +1171,7 @@ describe('конец хода', () => {
   it('лимит и запрос разрешения ждут, не закрывая сессию, и проходят сами; разбор ждёт так же', async () => {
     const runId = await start([plan('develop')]);
     const attempt = await stageOf(runId, 'develop');
-    const need = (kind: 'limit' | 'approval') => ({ kind, since: new Date().toISOString(), detail: null, resetsAt: kind === 'limit' ? '2027-01-01T00:00:00.000Z' : null, window: null, account: null });
+    const need = (kind: 'limit' | 'approval' | 'startup') => ({ kind, since: new Date().toISOString(), detail: null, resetsAt: kind === 'limit' ? '2027-01-01T00:00:00.000Z' : null, window: null, account: null });
     await turn(attempt, { need: need('limit') });
     expect(runOf(runId).waits).toEqual([{ reason: 'limit', attemptId: attempt.id, resetAt: '2027-01-01T00:00:00.000Z' }]);
     await signal(attempt, { activity: 'blocked', turnEndedAt: null, need: need('approval') });
@@ -1184,10 +1184,35 @@ describe('конец хода', () => {
     await requestFlow(db(), command(), { taskId: task.id, version: task.version }, launch, baseSha);
     engine.wake(project);
     const parse = await running(() => readFlowAttempts(db(), task.id)[0]!);
-    await signal(parse, { activity: 'blocked', need: need('approval') });
-    expect(readFlowProposal(db(), task.id)).toMatchObject({ state: 'parsing', reason: 'permission' });
-    await signal(parse, { activity: 'working', need: null });
-    expect(readFlowProposal(db(), task.id)).toMatchObject({ state: 'parsing', reason: null });
+    // Экран старта (доверие к папке) ждёт человека так же, как запрос разрешения.
+    for (const kind of ['startup', 'approval'] as const) {
+      await signal(parse, { activity: 'blocked', need: need(kind) });
+      expect(readFlowProposal(db(), task.id)).toMatchObject({ state: 'parsing', reason: 'permission' });
+      await signal(parse, { activity: 'working', need: null });
+      expect(readFlowProposal(db(), task.id)).toMatchObject({ state: 'parsing', reason: null });
+    }
+  });
+
+  it('живой агент за минуту не начал ход: и этап, и разбор зовут человека к его экрану, а начатый ход ожидание снимает', async () => {
+    const runId = await start([plan('develop')]);
+    const { task } = await createTask(db(), command(), { title: 'Second' });
+    const { launch, baseSha } = await engine.planParse(project, task.id, null, { criteria: [], wishes: '' });
+    await requestFlow(db(), command(), { taskId: task.id, version: task.version }, launch, baseSha);
+    engine.wake(project);
+    const attempts = [await running(() => last(runId)), await running(() => readFlowAttempts(db(), task.id)[0]!)];
+    const reasons = () => [waitsOf(runId), readFlowProposal(db(), task.id)!.reason];
+    const quiet = async () => { for (const attempt of attempts) await signal(attempt, { activity: 'idle', need: null, turnEndedAt: null, turnBoundaryAt: null }); };
+    await quiet();
+    expect(reasons()).toEqual([[], null]);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+    try {
+      await quiet();
+      expect([reasons(), sent, attempts.every((attempt) => pty.get(refOf(attempt)) !== undefined)]).toEqual([[['permission'], 'permission'], [], true]);
+    } finally {
+      clock.mockRestore();
+    }
+    for (const attempt of attempts) await signal(attempt, { activity: 'working', turnEndedAt: null, turnBoundaryAt: new Date().toISOString() });
+    expect(reasons()).toEqual([[], null]);
   });
 
   it('старый вызов MCP не доказывает, что задание получено; начало хода — доказывает', async () => {

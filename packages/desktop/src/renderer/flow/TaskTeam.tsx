@@ -99,6 +99,13 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
     apply(bridge.call('tasks.flow.continue', { ...command(), kind, reason: stop.reason, attemptId: stop.attemptId, ...(note === undefined ? {} : { note }) }));
   const attemptOf = (stop: FlowStop) => view.attempts.find(item => item.id === stop.attemptId)
     ?? view.attempts.findLast(item => ['starting', 'running', 'submitted', 'unknown'].includes(item.state));
+  const openSession = (attempt: Pick<TaskFlowView['attempts'][number], 'workId' | 'sessionId'> | undefined): void => {
+    // Нечего открыть (прежний хост скрытых рабочих пространств не отдаёт) — причина строкой.
+    if (attempt?.workId == null || attempt.sessionId == null
+      || !applyFocusTarget({ kind: 'session', ref: { projectPath, workId: attempt.workId, sessionId: attempt.sessionId } }, buildFocusTargetDeps())) {
+      throw new Error(S.flow.team.noSession);
+    }
+  };
   const result = (): { projectId: string; commandId: string; taskId: string; runId: string; codeSha: string; criteriaVersion: number } => {
     const shown = latest.current!;
     return { ...command(), runId: shown.run!.id, codeSha: shown.run!.headSha!, criteriaVersion: shown.criteriaVersion };
@@ -126,15 +133,7 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
       ...command(), version: taskRef.current.version,
       criteria: latest.current!.criteria.filter(item => item.removedAt === null).map(item => ({ id: item.id, text: item.id === criterionId ? text : item.text })),
     })),
-    onOpenSession: stop => {
-      const attempt = attemptOf(stop);
-      const entry = attempt?.workId == null || attempt.sessionId == null ? null : { attempt, sessionId: attempt.sessionId, workId: attempt.workId };
-      if (entry === null) throw new Error(S.flow.team.noSession);
-      // Нечего открыть (прежний хост скрытых рабочих пространств не отдаёт) — причина строкой.
-      if (!applyFocusTarget({ kind: 'session', ref: { projectPath, workId: entry.workId, sessionId: entry.sessionId } }, buildFocusTargetDeps())) {
-        throw new Error(S.flow.team.noSession);
-      }
-    },
+    onOpenSession: stop => openSession(attemptOf(stop)),
     onStopProcess: stop => apply(bridge.call('tasks.flow.stopProcess', { projectId, taskId, attemptId: attemptOf(stop)?.id ?? '' })),
     onOpenCopy: async path => {
       const attemptId = view.attempts.find(item => item.copyPath === path)?.id ?? '';
@@ -215,6 +214,10 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
           {proposal.action === 'stop-process' && proposal.attempt !== null ? (
             <Button type="button" size="sm" className="self-start" data-flow-action="stop-process"
               onClick={() => { void guarded(() => apply(bridge.call('tasks.flow.stopProcess', { projectId, taskId, attemptId: proposal.attempt!.id }))); }}>{S.flow.team.stopProcess}</Button>
+          ) : proposal.attempt !== null && (proposal.reason === 'permission' || proposal.reason === 'draft') ? (
+            // Агент жив и ждёт в своём терминале: разрешения, доверия к папке или пустой строки ввода.
+            <Button type="button" size="sm" className="self-start" data-flow-action="open-session"
+              onClick={() => { void guarded(async () => { openSession(proposal.attempt!); }); }}>{S.flow.team.openSession}</Button>
           ) : proposal.reason !== null && content === null && (
             <Button type="button" size="sm" className="self-start"
               onClick={() => { void guarded(() => apply(bridge.call('tasks.flow.request', { ...command(), version: taskRef.current.version }))); }}>{S.flow.team.startOver}</Button>
