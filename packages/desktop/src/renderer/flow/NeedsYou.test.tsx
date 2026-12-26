@@ -70,6 +70,19 @@ describe('Ждёт вас', () => {
     await waitFor(() => expect(input().value).toBe(''));
   });
 
+  it('утверждение плана: свои кнопки на языке окна, «Переделать» без замечания не уходит', async () => {
+    const act = actions();
+    const item = { ...items[0]!, options: ['Approve', 'Rework'], approval: true };
+    render(<NeedsYou items={[item]} actions={act} now={now} />);
+    expect(within(row('question')).getByRole('button', { name: S.flow.team.rework })).toHaveProperty('disabled', true);
+    press('question', S.flow.team.approve);
+    await waitFor(() => expect(act.answer).toHaveBeenLastCalledWith(item, 'Approve'));
+    fireEvent.change(screen.getByRole('textbox', { name: S.flow.needs.answerTo(item.number) }), { target: { value: 'Use the theme' } });
+    await waitFor(() => expect(within(row('question')).getByRole('button', { name: S.flow.team.rework })).toHaveProperty('disabled', false));
+    press('question', S.flow.team.rework);
+    await waitFor(() => expect(act.answer).toHaveBeenLastCalledWith(item, 'Rework: Use the theme'));
+  });
+
   it('Return требует замечания; отложенные показаны с временем возврата; пустой список', async () => {
     const act = actions();
     const view = render(<NeedsYou items={[items[3]!, { ...items[0]!, snoozedUntil: '2026-12-27T09:00:00.000Z' }]} actions={act} now={now} />);

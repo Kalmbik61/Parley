@@ -60,7 +60,7 @@ export function FlowOverview({ bridge, project, projectId, tasks, data, planning
     return {
       stopped: item.kind === 'proposal' && byId.get(item.taskId)?.execution.stopped !== undefined,
       cause: item.cause, kind: item.kind, taskId: item.taskId, number: item.number, title: item.title,
-      who: target?.label, at: item.at ?? undefined, text: text ?? undefined, options: item.options,
+      who: target?.label, at: item.at ?? undefined, text: text ?? undefined, options: item.options, ...(item.approval ? { approval: true } : {}),
       dueDate: item.dueDate ?? undefined, session: target !== null && !target.gone, team, report: item.kind === 'result' ? reports.get(item.taskId) : undefined, resumable: teamStop && !item.cause.startsWith('team:parse:') && item.reason !== null && continuesInRow(item.reason), snoozedUntil: item.snoozedUntil ?? undefined,
     };
   });

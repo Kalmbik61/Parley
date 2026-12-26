@@ -5,7 +5,7 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 import type { DispatchText } from './board-dispatch.js';
-import { readFlowFindings, readFlowProposal, readFlowRun, type FlowWait } from './flow-store.js';
+import { FLOW_APPROVAL, readFlowFindings, readFlowProposal, readFlowRun, type FlowWait } from './flow-store.js';
 import { sql } from './sql-statements.js';
 import { readTransaction } from './store.js';
 import { readTaskMoveStates, requireHuman, runTaskCommand, type TaskCommand } from './task-commands.js';
@@ -36,6 +36,8 @@ export interface AttentionItem {
   /** Причина ключом каталога хоста: переводит её хост, `text` тогда не нужен. */
   textKey: DispatchText | null;
   options: string[];
+  /** Вопрос — просьба утвердить план: кнопки и замечание окно ставит свои. */
+  approval?: boolean;
   /** Попытка остановленной команды: её просит `tasks.flow.continue`. */
   attemptId: string | null;
   dueDate: string | null;
@@ -43,7 +45,7 @@ export interface AttentionItem {
 }
 export interface AttentionResult { projectId: string; seq: number; items: AttentionItem[] }
 
-type Cause = Pick<AttentionItem, 'cause' | 'kind'> & Partial<Pick<AttentionItem, 'at' | 'reason' | 'text' | 'textKey' | 'options' | 'owner' | 'attemptId'>>;
+type Cause = Pick<AttentionItem, 'cause' | 'kind'> & Partial<Pick<AttentionItem, 'at' | 'reason' | 'text' | 'textKey' | 'options' | 'approval' | 'owner' | 'attemptId'>>;
 
 /** Что сказать об ожидании своими словами движка; остальное окно называет по коду причины. */
 function waitText(wait: FlowWait | undefined): string | null {
@@ -66,10 +68,11 @@ function teamCauses(db: DatabaseSync, projectId: string): Map<string, Cause[]> {
     if (list) list.push(cause);
     else found.set(String(taskId), [cause]);
   };
-  for (const row of sql(db, "SELECT id, task_id, text, options_json, created_at FROM task_questions WHERE project_id = ? AND state = 'open' ORDER BY created_at, rowid").all(projectId)) {
+  for (const row of sql(db, "SELECT id, task_id, question_key, text, options_json, created_at FROM task_questions WHERE project_id = ? AND state = 'open' ORDER BY created_at, rowid").all(projectId)) {
     add(row['task_id'], {
       cause: `question:${String(row['id'])}`, kind: 'question', at: String(row['created_at']), text: String(row['text']),
       options: row['options_json'] === null ? [] : JSON.parse(String(row['options_json'])) as string[],
+      ...(String(row['question_key']).startsWith(FLOW_APPROVAL) ? { approval: true } : {}),
     });
   }
   // Ждущий и вставший запуск. Вопрос — отдельная строка выше, поэтому остановкой становится первая причина не вопрос.

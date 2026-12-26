@@ -26,7 +26,7 @@ describe('настройки Flow', () => {
     expect(call).toHaveBeenLastCalledWith('tasks.settings', expect.objectContaining({ projectId: 'p', stallHours: 120, previous: 72 }));
   });
 
-  it('значение сменили в другом окне — читает заново и не закрывается', async () => {
+  it('значение сменили в другом окне — не закрывается, а набранное человеком остаётся', async () => {
     let hours = 72;
     const call = vi.fn(async (method: string) => {
       if (method === 'tasks.views') return { stallHours: hours };
@@ -38,9 +38,34 @@ describe('настройки Flow', () => {
     await waitFor(() => expect(input().value).toBe('3'));
     fireEvent.change(input(), { target: { value: '5' } });
     save();
-    await waitFor(() => expect(input().value).toBe('2'));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(S.flow.settings.changed));
+    await waitFor(() => expect(call.mock.calls.filter(([method]) => method === 'tasks.views')).toHaveLength(2));
+    expect(input().value).toBe('5');
     expect(onClose).not.toHaveBeenCalled();
-    expect(screen.getByRole('alert').textContent).toBe(S.flow.settings.changed);
+  });
+
+  it('чужое сохранение не сбрасывает набранное: чужие поля обновляются, свои остаются', async () => {
+    let flow = { lead: null, provider: null, model: null, vendors: null, checkBeforeStart: true, approvePlan: false };
+    let hours = 72;
+    const call = vi.fn(async (method: string) => {
+      if (method === 'tasks.views') return { stallHours: hours, flow };
+      if (method === 'agents.list') return { agents: [] };
+      if (flow.checkBeforeStart) {
+        [hours, flow] = [48, { ...flow, checkBeforeStart: false }];
+        throw encodeIpcError({ code: 'conflict', message: 'stale', data: { code: 'task-conflict' } });
+      }
+      return {};
+    });
+    const onClose = vi.fn();
+    render(<FlowSettings bridge={{ call: call as never }} projectId="p" onClose={onClose} />);
+    fireEvent.click(await screen.findByLabelText(S.flow.settings.approvePlan));
+    save();
+    await waitFor(() => expect(screen.getByLabelText(S.flow.settings.check)).toHaveProperty('checked', false));
+    expect(screen.getByLabelText(S.flow.settings.approvePlan)).toHaveProperty('checked', true);
+    expect(input().value).toBe('2');
+    save();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(call).toHaveBeenLastCalledWith('tasks.settings', expect.objectContaining({ stallHours: 48, previous: 48, flow: { ...flow, approvePlan: true }, previousFlow: flow }));
   });
 
   it('настройки команды уходят вместе с увиденными; без вендоров не сохраняются', async () => {
