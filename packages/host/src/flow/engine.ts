@@ -307,12 +307,18 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
 
   // --- Что с попыткой ---
 
+  /** Чего попытка уже ждёт. */
+  const heldBy = (attempt: FlowAttempt): readonly (string | null)[] => {
+    if (attempt.runId !== null) return readFlowRun(db(), attempt.runId)!.waits.filter((one) => 'attemptId' in one && one.attemptId === attempt.id).map(({ reason }) => reason);
+    const proposal = readFlowProposal(db(), attempt.taskId);
+    return proposal?.attemptId === attempt.id ? [proposal.reason] : [];
+  };
+
   /** Лимит, запрос к человеку и его черновик: открыть причину, а прошла — закрыть. */
   async function waits(attempt: FlowAttempt, need: Pick<SessionNeed, 'kind' | 'resetsAt' | 'detail'> | null, draft = false): Promise<void> {
     const run = attempt.runId === null ? null : readFlowRun(db(), attempt.runId);
     if (run?.state === 'stopping') return;
-    const proposal = run === null ? readFlowProposal(db(), attempt.taskId) : null;
-    const known = run?.waits.filter((one) => 'attemptId' in one && one.attemptId === attempt.id).map(({ reason }) => reason as string) ?? (proposal?.attemptId === attempt.id ? [proposal.reason] : []);
+    const known = heldBy(attempt);
     const wanted: FlowEngineWait | null = draft ? { reason: 'draft', attemptId: attempt.id } : need === null ? null
       : need.kind === 'limit' ? { reason: 'limit', attemptId: attempt.id, resetAt: need.resetsAt } : { reason: 'permission', attemptId: attempt.id };
     for (const past of [{ reason: 'limit', attemptId: attempt.id, resetAt: null }, { reason: 'permission', attemptId: attempt.id }, { reason: 'draft', attemptId: attempt.id }] as const) {
@@ -395,7 +401,9 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     // Ответа ждёт и вышедшая сессия: её поднимет сам ответ.
     if (asked || pending.some(({ begun }) => !begun)) return;
     if (!await gone(ref, attempt)) return void await record(attempt, 'lose', { reason: 'the process outlived its host' });
-    if (pending.length === 0 && turnOver(ref, attempt, now)) return unsubmitted(projectPath, ref, attempt);
+    // Вышел на лимите или на запросе к человеку — напоминать не о чем: поднимет его тот, кто решит продолжить.
+    const held = now?.need != null || heldBy(attempt).some((reason) => reason === 'limit' || reason === 'permission');
+    if (pending.length === 0 && !held && turnOver(ref, attempt, now)) return unsubmitted(projectPath, ref, attempt);
     await exited(attempt, pending);
   }
 

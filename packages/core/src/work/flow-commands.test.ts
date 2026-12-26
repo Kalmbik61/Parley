@@ -445,6 +445,35 @@ describe('план, деление и отчёт', () => {
     const last = run(runId).parts.at(-1)!;
     expect(run(runId).parts).toHaveLength(3);
     expect(last).toMatchObject({ title: 'New conditions', criterionIds: [criteria(taskId).at(-1)!.id], after: ['a', 'b'] });
+    // Условие сняли раньше, чем часть начали: делать в ней нечего.
+    await set(criteria(taskId).slice(0, -1).map(({ id, text }) => ({ id, text })));
+    expect(run(runId).parts.map(({ id }) => id)).toEqual(['a', 'b']);
+  });
+
+  it('замечание из Return, которое уже делали по всей задаче, в новую часть не попадает; ещё не начатое — попадает', async () => {
+    const { taskId, runId } = await started(['develop', 'test']);
+    await splitFlow(db, system(), runId, [{ id: 'a', title: 'A', criterionIds: criteria(taskId).map(({ id }) => id), after: [] }]);
+    const a = await begin((await beginFlowStage(db, system(), { runId, stage: 'develop', part: 'a', headSha: run(runId).headSha! }, launch())).attempt.id);
+    await submitFlow(db, agent(a), submission(taskId, a));
+    await finishFlowStage(db, system(), a, 'sha-1');
+    const returned = async (sha: string, note: string) => {
+      await test(runId);
+      await publishFlow(db, system(), runId, { branch: `flow/${sha}`, sha });
+      const { criteriaVersion, version } = now(taskId);
+      await returnFlow(db, command(), { taskId, runId, codeSha: sha, criteriaVersion, version, column: 'review' }, note);
+    };
+    const add = async (text: string): Promise<string[]> => {
+      await changeFlowCriteria(db, command(), change(taskId), [...criteria(taskId).map((one) => ({ id: one.id, text: one.text })), { text }]);
+      return run(runId).parts.at(-1)!.criterionIds.map((id) => criteria(taskId).find((one) => one.id === id)!.text);
+    };
+    await returned('sha-1', 'Dates too');
+    await develop(runId, 'sha-2');
+    expect(await add('Is documented')).toEqual(['Is documented']);
+    const extra = await begin((await beginFlowStage(db, system(), { runId, stage: 'develop', part: run(runId).parts.at(-1)!.id, headSha: 'sha-2' }, launch())).attempt.id);
+    await submitFlow(db, agent(extra), submission(taskId, extra));
+    await finishFlowStage(db, system(), extra, 'sha-3');
+    await returned('sha-3', 'Times too');
+    expect(await add('Is fast')).toEqual(['Times too', 'Is fast']);
   });
 
   it('деление без критерия или с циклом отклонено и ничего не записывает', async () => {
