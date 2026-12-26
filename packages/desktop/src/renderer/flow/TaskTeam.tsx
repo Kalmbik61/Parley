@@ -10,6 +10,7 @@ import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
 import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-target.js';
 import { Button } from '../ui/button.js';
+import { FlowCopies } from './FlowCopies.js';
 import { MoveDialog } from './MoveDialog.js';
 import { Proposal } from './Proposal.js';
 import { stopText } from './stop-text.js';
@@ -202,6 +203,8 @@ export function TaskTeam({ bridge, projectPath, task, seq }: {
         <TaskFlow run={run} criteriaVersion={view.criteriaVersion} attempts={view.attempts.filter(item => item.stage !== 'parse')} criteria={view.criteria}
           checks={view.checks} questions={view.questions} result={view.result} returns={view.returns} agents={agents} actions={run.releasedAt === null ? actions : {}} />
       )}
+      <FlowCopies bridge={bridge} projectId={projectId} taskId={taskId} copies={view.copies ?? []}
+        onRemoved={() => { void guarded(() => apply(bridge.call('tasks.flow.get', { projectId, taskId }))); }} />
       {question !== null && <MoveDialog question={question} onAnswer={question.answer} />}
     </div>
   );

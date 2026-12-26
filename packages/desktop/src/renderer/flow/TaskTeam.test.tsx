@@ -10,7 +10,7 @@ afterEach(cleanup);
 
 const task = makeTask(1);
 const view = (patch: Partial<TaskFlowView>): TaskFlowView => ({
-  projectId: task.projectId, seq: 1, criteriaVersion: 1, proposal: null, run: null, attempts: [], criteria: [], checks: [], questions: [], result: null, returns: [],
+  projectId: task.projectId, seq: 1, criteriaVersion: 1, proposal: null, run: null, attempts: [], criteria: [], checks: [], questions: [], result: null, returns: [], copies: [],
   agents: [{ id: 'builtin:developer', name: 'Developer', vendor: 'Claude', model: null, permission: 'auto', reportsHelpers: true }], ...patch,
 });
 const proposal: TaskFlowView['proposal'] = {
@@ -58,6 +58,14 @@ describe('TaskTeam', () => {
     expect(await screen.findByText('Which file?')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'a.md' }));
     await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.answer', expect.objectContaining({ questionId: 'q-1', answer: 'a.md' })));
+  });
+
+  it('копия убирается только после подтверждения показанного списка', async () => {
+    const calls = show(view({ run, copies: [{ attemptId: 'attempt-2', stage: 'develop', round: 1, why: 'excluded', files: ['notes.txt'], total: 1, path: '.parley/copy', bytes: 5_000_000 }] }), async (_method, params) => (params['seen'] === undefined
+      ? { removed: false, path: '/project/.parley/copy', files: ['notes.txt'], total: 1, bytes: 5_000_000, seen: 'mark' } : { removed: true }));
+    fireEvent.click(await screen.findByRole('button', { name: S.flow.team.copies.remove }));
+    fireEvent.click(await screen.findByRole('button', { name: S.flow.team.copies.confirmRemove }));
+    await waitFor(() => expect(calls.mock.calls.filter(([method]) => method === 'tasks.flow.removeCopy').map(([, params]) => (params as { seen?: string }).seen)).toEqual([undefined, 'mark']));
   });
 
   it('причины возврата названы по кругам', async () => {

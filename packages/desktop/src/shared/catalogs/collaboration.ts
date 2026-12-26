@@ -710,7 +710,19 @@ const en = {
       failed: 'It did not work.', stoppingNote: 'Waiting for the agents’ processes to exit. The task stays held until that is confirmed.',
       resumes: 'The work continues by itself after that.', changeCriterion: 'Change the criterion', criterionText: 'The criterion', saveCriterion: 'Save the criterion',
       stageName: { parse: 'Reading the request', develop: 'Build', test: 'Tests', review: 'Review' }, stage: (name: string): string => `Stage: ${name}`,
-      setupFix: 'Sign the agent in or fix it first, then press Continue.', copy: 'The work copy is at', openCopy: 'Open the copy', thenContinue: 'Fix this in the copy, then press Continue.',
+      setupFix: 'Sign the agent in or fix it first, then press Continue.', copy: 'The work copy is at', openCopy: 'Open the copy',
+      copies: {
+        left: (count: number): string => (count === 1 ? 'The copy is still there: 1 file is not in the result.' : `The copy is still there: ${count} files are not in the result.`),
+        kept: 'The copy is still there.', files: 'Files', more: (count: number): string => `and ${count} more`,
+        why: {
+          unsaved: 'What the agent left could not be saved.', changed: 'The copy changed after the work was submitted.',
+          replaced: 'The folder was replaced. Parley will not delete it.', 'branch-in-use': 'Its branch is checked out here.',
+          missing: 'The folder is no longer there.', refused: 'Git refused to remove it.',
+        },
+        remove: 'Remove the copy…', confirmRemove: 'Remove the copy', cancel: 'Cancel',
+        confirm: (path: string): string => `Delete ${path}? Uncommitted work in these files will be lost.`,
+      },
+      thenContinue: 'Fix this in the copy, then press Continue.',
       fix: {
         branch: 'Switch the copy back to its branch', history: 'Put back the commits that were there', changed: 'Let the writing finish and stop whatever writes there',
         index: 'Repair the git index of the copy', 'index-only': 'Write the content into the files or unstage it', submodule: 'Commit or undo the change in the submodule',
@@ -1889,7 +1901,19 @@ const ru = {
       failed: 'Не получилось.', stoppingNote: 'Ждём, пока процессы агентов завершатся. Задача занята, пока это не подтверждено.',
       resumes: 'После этого работа продолжится сама.', changeCriterion: 'Изменить критерий', criterionText: 'Критерий', saveCriterion: 'Сохранить критерий',
       stageName: { parse: 'Разбор запроса', develop: 'Разработка', test: 'Тесты', review: 'Ревью' }, stage: (name: string): string => `Этап: ${name}`,
-      setupFix: 'Сначала войдите в агента или почините его, затем нажмите «Продолжить».', copy: 'Рабочая копия лежит здесь:', openCopy: 'Открыть копию', thenContinue: 'Исправьте это в копии и нажмите «Продолжить».',
+      setupFix: 'Сначала войдите в агента или почините его, затем нажмите «Продолжить».', copy: 'Рабочая копия лежит здесь:', openCopy: 'Открыть копию',
+      copies: {
+        left: (count: number): string => `Копия осталась. Файлов, не вошедших в результат: ${count}.`,
+        kept: 'Копия осталась.', files: 'Файлы', more: (count: number): string => `и ещё ${count}`,
+        why: {
+          unsaved: 'Оставшееся после агента не удалось сохранить.', changed: 'Копия изменилась после сдачи работы.',
+          replaced: 'Папку подменили. Parley её не удаляет.', 'branch-in-use': 'Её ветка открыта в этой папке.',
+          missing: 'Папки больше нет.', refused: 'Git отказался её убрать.',
+        },
+        remove: 'Убрать копию…', confirmRemove: 'Убрать копию', cancel: 'Отмена',
+        confirm: (path: string): string => `Удалить ${path}? Незакоммиченное в этих файлах пропадёт.`,
+      },
+      thenContinue: 'Исправьте это в копии и нажмите «Продолжить».',
       fix: {
         branch: 'Верните копию на её ветку', history: 'Верните прежние коммиты', changed: 'Дождитесь конца записи и остановите то, что туда пишет',
         index: 'Почините индекс git в копии', 'index-only': 'Запишите содержимое в файлы или уберите из индекса', submodule: 'Зафиксируйте или отмените изменение в подмодуле',
