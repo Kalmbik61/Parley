@@ -60,6 +60,8 @@ export interface RunningFlowEngine extends FlowEngine {
   proposalProblems(projectPath: string, attempt: FlowAttempt, output: unknown): Promise<string[]>;
 }
 
+/** Через сколько повторить поручение, которое терминал не принял. */
+const RESEND_MS = 5_000;
 const copyOf = (attempt: FlowAttempt): WorktreeInfo | null =>
   (attempt.copyPath === null || attempt.branch === null || attempt.baseSha === null ? null : { path: attempt.copyPath, branch: attempt.branch, base: attempt.baseSha, createdAt: null } as WorktreeInfo);
 
@@ -107,6 +109,8 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
 
   // --- Поручения агенту ---
 
+  const refusedAt = new Map<string, number>();
+
   async function deliver(projectPath: string, step: FlowPendingStep, attempt: FlowAttempt): Promise<void> {
     const { key } = step;
     if (flowAttemptEnded(attempt.state)) return void await settle(attempt, key, 'dropped');
@@ -129,7 +133,8 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     const handle = pty.get(ref);
     if (handle !== undefined) {
       if (attempt.state !== 'running') return void await halt(ref, attempt);
-      if (!turnOver(ref, attempt, activity.get(ref)?.activity)) return;
+      // О чужом черновике человеку скажет `observe`; отклонённую вставку повторяем не сразу.
+      if (!turnOver(ref, attempt, activity.get(ref)?.activity) || handle.hasDraft() || (refusedAt.get(key) ?? 0) + RESEND_MS > Date.now()) return;
       const admission = await launches.check(ref, session, key);
       await launches.begin(ref, admission);
       const { process } = readFlowProcess(db(), attempt);
@@ -137,7 +142,11 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       const sent = await deps.send({ ref, text: admission.prompt!, submit: true }).catch((error: unknown) => error as Error);
       if (sent instanceof Error || (sent.inserted && !sent.submitted)) await record(attempt, 'lose', { reason: 'the message may not have reached the agent' });
       // Ничего не напечатано: терминал занят или на нём вопрос. Напечатанное доставлено, только когда агент начал ход.
-      else if (!sent.submitted) await settle(attempt, key, 'retry');
+      else if (!sent.submitted) {
+        refusedAt.set(key, Date.now());
+        setTimeout(() => wake(projectPath), RESEND_MS + 50).unref();
+        await settle(attempt, key, 'retry');
+      }
       return;
     }
     try {
@@ -242,15 +251,15 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
 
   // --- Что с попыткой ---
 
-  /** Лимит и запрос к человеку: открыть причину, а прошла — закрыть. */
-  async function waits(attempt: FlowAttempt, need: SessionNeed | null): Promise<void> {
+  /** Лимит, запрос к человеку и его черновик: открыть причину, а прошла — закрыть. */
+  async function waits(attempt: FlowAttempt, need: SessionNeed | null, draft = false): Promise<void> {
     const run = attempt.runId === null ? null : readFlowRun(db(), attempt.runId);
     if (run?.state === 'stopping') return;
     const proposal = run === null ? readFlowProposal(db(), attempt.taskId) : null;
     const known = run?.waits.filter((one) => 'attemptId' in one && one.attemptId === attempt.id).map(({ reason }) => reason as string) ?? (proposal?.attemptId === attempt.id ? [proposal.reason] : []);
-    const wanted: FlowEngineWait | null = need === null ? null
+    const wanted: FlowEngineWait | null = draft ? { reason: 'draft', attemptId: attempt.id } : need === null ? null
       : need.kind === 'limit' ? { reason: 'limit', attemptId: attempt.id, resetAt: need.resetsAt } : { reason: 'permission', attemptId: attempt.id };
-    for (const past of [{ reason: 'limit', attemptId: attempt.id, resetAt: null }, { reason: 'permission', attemptId: attempt.id }] as const) {
+    for (const past of [{ reason: 'limit', attemptId: attempt.id, resetAt: null }, { reason: 'permission', attemptId: attempt.id }, { reason: 'draft', attemptId: attempt.id }] as const) {
       if (known.includes(past.reason) && wanted?.reason !== past.reason) await wait(attempt, past, false);
     }
     if (wanted !== null && !known.includes(wanted.reason) && run?.state !== 'paused') await wait(attempt, wanted);
@@ -310,7 +319,8 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       // Прежнее ожидание не мешает поручению, которое вот-вот уйдёт или только что ушло.
       const need = now.need !== null && !pending.some(({ begun }) => !begun) && Date.parse(now.need.since) >= since(ref, attempt) ? now.need : null;
       const signIn = need?.kind === 'sign-in';
-      await waits(attempt, signIn ? null : need);
+      const draft = pending.some(({ begun }) => !begun) && turnOver(ref, attempt, now) && pty.get(ref)?.hasDraft() === true;
+      await waits(attempt, signIn ? null : need, draft);
       if ((need !== null && !signIn) || asked || pending.length > 0 || !turnOver(ref, attempt, now)) return;
       // Ошибка вендора — не «не сдано»: повторять за человека нельзя, он продолжит ту же сессию.
       const broken = signIn ? need.detail ?? 'sign in to the provider again' : now.failure && (now.failure.text || (now.failure.error ?? 'the provider reported an error'));
@@ -497,7 +507,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       /** Есть ли у сессии открытая попытка: события остальных сессий движку не нужны. */
       const projectFlow = ({ workId, sessionId }: SessionRef): boolean =>
         db().prepare('SELECT 1 FROM task_attempts WHERE work_id = ? AND session_id = ? AND ended_at IS NULL').get(workId, sessionId) !== undefined;
-      unsubscribe.push(activity.onChange(changed), pty.on('start', changed), pty.on('exit', changed));
+      unsubscribe.push(activity.onChange(changed), pty.on('start', changed), pty.on('exit', changed), pty.on('draft', changed), pty.on('host-draft', changed));
       timer = setInterval(() => { for (const id of open()) void run(id); }, deps.tickMs ?? TICK_MS);
       timer.unref();
       for (const id of open(true)) void run(id);

@@ -16,6 +16,7 @@ const WAITS: Record<FlowWaitReason, FlowWait | null> = {
   rework: { reason: 'rework', reworks: 6 },
   setup: { reason: 'setup', stage: 'develop', agent: 'dev', detail: 'sign in' },
   capture: { reason: 'capture', attemptId: 'a', number: 1, items: [{ kind: 'submodule', path: 'vendor/x' }] },
+  draft: { reason: 'draft', attemptId: 'a' },
   unknown: null,
   interrupted: null,
 };

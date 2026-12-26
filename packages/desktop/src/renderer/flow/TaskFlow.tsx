@@ -72,6 +72,7 @@ const REASON_ACTIONS: Record<FlowWaitReason, readonly Action[]> = {
   rework: ['allow-rework'],
   setup: ['continue'],
   capture: ['continue'],
+  draft: ['open-session'],
   unknown: ['open-session', 'stop-process'],
   interrupted: ['continue', 'start-over', 'open-session'],
 };

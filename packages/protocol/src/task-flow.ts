@@ -55,7 +55,7 @@ export const taskFlowMethodSchemas = {
    */
   'tasks.flow.continue': z.strictObject({
     ...command, kind: z.enum(['continue', 'ask-again', 'start-over', 'hint', 'allow-rework']),
-    reason: z.enum(['question', 'permission', 'limit', 'not-submitted', 'criterion', 'rework', 'setup', 'capture', 'unknown', 'interrupted']),
+    reason: z.enum(['question', 'permission', 'limit', 'not-submitted', 'criterion', 'rework', 'setup', 'capture', 'draft', 'unknown', 'interrupted']),
     attemptId: id.nullable(), note: text.optional(),
   }),
   /** Весь список условий: без `id` — новое, нет в списке — убрано. */

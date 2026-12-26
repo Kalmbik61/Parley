@@ -479,6 +479,25 @@ describe('конец хода', () => {
     expect(sent).toHaveLength(1);
   });
 
+  it('чужой черновик в терминале: ответ ждёт, человек видит причину, а отклонённая вставка повторяется с паузой', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    const { questionId } = await askFlow(db(), command(`${attempt.workId}/${attempt.sessionId}`), { taskId: attempt.taskId, attemptId: attempt.id, text: 'Which blue?' });
+    await turn(attempt);
+    pty.input(refOf(attempt), 'wait, I');
+    await answerFlow(db(), command(), attempt.taskId, questionId, 'Navy');
+    engine.wake(project);
+    await until(() => waitsOf(runId).length > 0);
+    expect([waitsOf(runId), sent]).toEqual([['draft'], []]);
+    typing = async () => { typing = null; return { inserted: false, submitted: false, reason: null }; };
+    pty.input(refOf(attempt), '\x15');
+    await until(() => waitsOf(runId).length === 0 && sent.length === 1);
+    for (let i = 0; i < 5; i += 1) { engine.wake(project); await engine.settled(project); }
+    expect(sent).toHaveLength(1);
+    await until(() => sent.length === 2, 8_000);
+    expect(sent[1]).toContain('Navy');
+  });
+
   it('агент вышел, пока ответ печатали: отправка не удалась, но ответ получает поднятая сессия', async () => {
     const runId = await start([plan('develop')]);
     const attempt = await stageOf(runId, 'develop');
