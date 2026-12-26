@@ -160,7 +160,7 @@ export function createBacklogService(options: BacklogServiceOptions = {}): Backl
       if (entry.version !== version) { entry.version = version; notify(entry, false); }
     } catch (error) {
       if (entry.closed) return;
-      options.log?.warn('обновление бэклога не прочитано', { code: codeOf(error), subscribed: isConflict(error) });
+      options.log?.warn('backlog refresh: the snapshot was not read', { code: codeOf(error), subscribed: isConflict(error) });
       // Файлы всё ещё пишутся: слежение исправно, следующее событие прочитает снимок заново.
       if (!isConflict(error)) fail(entry);
     }
@@ -217,7 +217,7 @@ export function createBacklogService(options: BacklogServiceOptions = {}): Backl
           return current;
         } catch (error) {
           if (selected.subscribers.get(key) !== token) throw unavailable();
-          options.log?.warn('подписка на бэклог: снимок не прочитан', { code: codeOf(error), subscribed: isConflict(error) });
+          options.log?.warn('backlog subscribe: the snapshot was not read', { code: codeOf(error), subscribed: isConflict(error) });
           // Вызов отвечает отказом, но подписка остаётся: следующее событие прочитает снимок и дойдёт до клиента.
           if (isConflict(error)) throw error;
           remove(key); throw unavailable();
