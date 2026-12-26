@@ -281,7 +281,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
     switch (wait?.reason) {
       case 'question': {
         const question = questions.find(item => item.id === wait.questionId);
-        return question && <p className="m-0 text-sm [overflow-wrap:anywhere]">{question.text}</p>;
+        return question && <p className="m-0 whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{question.text}</p>;
       }
       case 'limit': {
         // Участника обсуждения на ходу не меняют, поэтому выход называем словами. Реплика `reply:2` — второго участника, выводы — первого.
@@ -461,7 +461,10 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
       {answered.length > 0 && (
         <div className="flex min-w-0 flex-col gap-1">
           <Heading>{F.answered}</Heading>
-          {answered.map(question => <p key={question.id} className={note}>{question.text} — {question.answer}</p>)}
+          {/* У утверждения плана помним решение и замечание: сам план в каждой версии повторялся бы целиком. */}
+          {answered.map(question => <p key={question.id} className={`${note} whitespace-pre-wrap`}>{question.approval
+            ? question.answer === 'Approve' ? F.approved : F.reworked(question.answer?.replace(/^Rework: /, '') ?? '')
+            : <>{question.text} — {question.answer}</>}</p>)}
         </div>
       )}
 

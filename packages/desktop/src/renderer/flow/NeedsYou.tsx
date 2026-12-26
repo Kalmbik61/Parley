@@ -27,6 +27,8 @@ export interface NeedsYouItem {
   /** Вопрос, отчёт, причина остановки или выводы. */
   text?: string | undefined;
   options?: readonly string[] | undefined;
+  /** Просьба утвердить план. */
+  approval?: boolean | undefined;
   dueDate?: string | undefined;
   /** Команду остановили: вместо «Start» — «Continue», Start начал бы без сделанного. */
   stopped?: boolean | undefined;
@@ -128,13 +130,16 @@ function Row({ item, actions, now }: { item: NeedsYouItem; actions: NeedsYouActi
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {item.kind === 'question' && (
             <>
-              {item.options?.map(option => <span key={option} className="inline-flex">{action(option, () => { void send(() => actions.answer(item, option)); }, false, true)}</span>)}
+              {item.approval
+                // Ответ «Approve» сверяет хост; всё остальное — замечания к плану, поэтому без текста «переделать» нечего.
+                ? action(S.flow.team.approve, () => { void send(() => actions.answer(item, 'Approve')); }, true)
+                : item.options?.map(option => <span key={option} className="inline-flex">{action(option, () => { void send(() => actions.answer(item, option)); }, false, true)}</span>)}
               <form className="flex min-w-0 flex-[1_1_230px] gap-1.5" onSubmit={event => {
                 event.preventDefault();
-                if (draft.trim() !== '') void send(() => actions.answer(item, draft.trim()), () => setDraft(''));
+                if (draft.trim() !== '') void send(() => actions.answer(item, item.approval ? `Rework: ${draft.trim()}` : draft.trim()), () => setDraft(''));
               }}>
-                <input className={field} value={draft} aria-label={N.answerTo(item.number)} placeholder={N.ownWords} onChange={event => setDraft(event.target.value)} />
-                <Button type="submit" size="sm" variant="outline" disabled={busy || draft.trim() === ''}>{N.send}</Button>
+                <input className={field} value={draft} aria-label={N.answerTo(item.number)} placeholder={item.approval ? S.flow.team.reworkPlan : N.ownWords} onChange={event => setDraft(event.target.value)} />
+                <Button type="submit" size="sm" variant="outline" disabled={busy || draft.trim() === ''}>{item.approval ? S.flow.team.rework : N.send}</Button>
               </form>
             </>
           )}

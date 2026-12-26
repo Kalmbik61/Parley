@@ -155,7 +155,7 @@ export const taskAttentionKind = z.enum(['question', 'proposal', 'stop', 'result
 /** Причина внимания. `cause` называет её в отсрочке; `owner` — `taken` исполнителя, имя по нему находит окно. */
 export const taskAttentionItem = z.strictObject({
   cause: z.string().max(512), kind: taskAttentionKind, taskId: id, number, title: text, version, owner: text.nullable(), at: iso.nullable(),
-  reason: text.nullable(), text: text.nullable(), options: z.array(text).max(8), attemptId: id.nullable(), dueDate: iso.nullable(), snoozedUntil: iso.nullable(),
+  reason: text.nullable(), text: text.nullable(), options: z.array(text).max(8), approval: z.boolean().optional(), attemptId: id.nullable(), dueDate: iso.nullable(), snoozedUntil: iso.nullable(),
 });
 /** По одной неотложенной причине на задачу, в порядке строк, и все отложенные. */
 export const taskNeedsResult = z.strictObject({ projectId: id, seq, items: z.array(taskAttentionItem).max(2000) });

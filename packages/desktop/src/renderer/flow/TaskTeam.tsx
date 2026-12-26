@@ -61,6 +61,12 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
     setView(next);
   };
   /** Кнопки `Proposal` причину отказа не показывают сами — она строкой над ними. */
+  /** Второй щелчок по той же кнопке дал бы конфликт версий поверх уже сделанного. */
+  const once = (call: () => Promise<void>): void => {
+    if (starting.current) return;
+    starting.current = true;
+    void guarded(call).finally(() => { starting.current = false; });
+  };
   const guarded = (call: () => Promise<void>): Promise<void> => {
     chain.current = chain.current.then(async () => {
       setError(null);
@@ -201,21 +207,28 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
             attemptId: findings.attemptId, option: answer.option ?? null, ...(answer.note === '' ? {} : { note: answer.note }),
           }));
         }); },
-        ...(task.column === 'review' ? { onClose: () => { void guarded(() => apply(bridge.call('tasks.flow.closeFindings', { ...command(), version: taskRef.current.version, runId: run.id }))); } } : {}),
+        ...(task.column === 'review' ? { onClose: () => once(() => apply(bridge.call('tasks.flow.closeFindings', { ...command(), version: taskRef.current.version, runId: run.id }))) } : {}),
       } : {})} />
   );
+
+  // Пока идёт новый разбор, прежнее предложение не показываем: его «Start» хост отклонит.
+  const parsing = proposal?.state === 'parsing';
+  // Агент разбора ещё жив: заново начинают только после остановки, иначе хост откажет.
+  const live = ['running', 'submitted', 'unknown'].includes(proposal?.attempt?.state ?? '');
+  const halted = proposal?.reason != null && proposal.reason !== 'question';
 
   return (
     <div className="flex min-w-0 flex-col gap-2" data-task-team="">
       {/* Остановленную команду прежде всего продолжают. */}
       {run?.canResume === true && change_}
       {error !== null && <p role="alert" className="text-xs text-destructive [overflow-wrap:anywhere]">{error}</p>}
-      {open && proposal !== null && (content === null || proposal.reason !== null) && (
+      {open && proposal !== null && (content === null || parsing || proposal.reason !== null) && (
         <div className="flex flex-col gap-1.5 rounded-lg border border-border p-3 text-sm" data-team-parsing={proposal.state}>
           <span>{proposal.reason === null ? S.flow.team.parsing : stopText(proposal.reason)}</span>
           {(proposal.reason === 'limit' || proposal.reason === 'interrupted') && proposal.attempt?.reason != null && (
             <p className="m-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{S.flow.team.vendorSaid(proposal.attempt.reason)}</p>
           )}
+          {proposal.reason === 'limit' && proposal.attempt?.resetUnknown === true && <p className="m-0 text-xs text-muted-foreground">{S.flow.team.resetUnknown}</p>}
           {asked !== undefined && (
             <div className="flex min-w-0 flex-col gap-1.5" data-flow-action="answer">
               <p className="m-0 [overflow-wrap:anywhere]">{asked.text}</p>
@@ -228,29 +241,34 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
               }} />
             </div>
           )}
-          {/* Процесс разбора ещё жив или неизвестен: сначала остановить его, заново — после этого. */}
-          {proposal.action === 'stop-process' && proposal.attempt !== null ? (
-            <Button type="button" size="sm" className="self-start" data-flow-action="stop-process"
-              onClick={() => { void guarded(() => apply(bridge.call('tasks.flow.stopProcess', { projectId, taskId, attemptId: proposal.attempt!.id }))); }}>{S.flow.team.stopProcess}</Button>
-          ) : proposal.attempt !== null && (proposal.reason === 'permission' || proposal.reason === 'draft') ? (
-            // Агент жив и ждёт в своём терминале: разрешения, доверия к папке или пустой строки ввода.
-            <Button type="button" size="sm" className="self-start" data-flow-action="open-session"
-              onClick={() => { void guarded(async () => { openSession(proposal.attempt!); }); }}>{S.flow.team.openSession}</Button>
-          ) : proposal.reason !== null && content === null && (
-            <Button type="button" size="sm" className="self-start"
-              onClick={() => { void guarded(() => apply(bridge.call('tasks.flow.request', { ...command(), version: taskRef.current.version }))); }}>{S.flow.team.startOver}</Button>
-          )}
+          <div className="flex flex-wrap gap-1.5">
+            {/* Агент жив и ждёт в своём терминале: разрешения, доверия к папке, пустой строки ввода или сброса лимита. */}
+            {proposal.attempt !== null && proposal.action !== 'stop-process'
+              && (proposal.reason === 'permission' || proposal.reason === 'draft' || (proposal.reason === 'limit' && live)) && (
+              <Button type="button" size="sm" data-flow-action="open-session"
+                onClick={() => { void guarded(async () => { openSession(proposal.attempt!); }); }}>{S.flow.team.openSession}</Button>
+            )}
+            {/* Процесс разбора жив или неизвестен: сначала остановить его, заново — после этого. */}
+            {proposal.attempt !== null && (proposal.action === 'stop-process' || (proposal.reason === 'limit' && live)) && (
+              <Button type="button" size="sm" variant={proposal.action === 'stop-process' ? 'default' : 'outline'} data-flow-action="stop-process"
+                onClick={() => once(() => apply(bridge.call('tasks.flow.stopProcess', { projectId, taskId, attemptId: proposal.attempt!.id })))}>{S.flow.team.stopProcess}</Button>
+            )}
+            {halted && proposal.action !== 'stop-process' && proposal.reason !== 'permission' && proposal.reason !== 'draft' && !(proposal.reason === 'limit' && live)
+              && (content === null || parsing) && (
+              <Button type="button" size="sm"
+                onClick={() => once(() => apply(bridge.call('tasks.flow.request', { ...command(), version: taskRef.current.version })))}>{S.flow.team.startOver}</Button>
+            )}
+            {/* Отказаться от команды можно всегда; у готового предложения эта кнопка стоит под ним. */}
+            {(content === null || parsing) && (
+              <Button type="button" size="sm" variant="ghost" data-flow-action="dismiss"
+                onClick={() => once(() => apply(bridge.call('tasks.flow.dismiss', { ...command(), version: latest.current!.proposal!.version })))}>{S.flow.proposal.dismiss}</Button>
+            )}
+          </div>
         </div>
       )}
-      {open && proposal !== null && content !== null && (
+      {open && proposal !== null && content !== null && !parsing && (
         <Proposal proposal={content} agents={agents} onChange={change} again={run?.canResume === true}
-          onStart={() => {
-            // Второй щелчок по той же кнопке дал бы конфликт версий поверх уже идущего запуска.
-            if (starting.current) return;
-            starting.current = true;
-            void guarded(() => apply(bridge.call('tasks.flow.start', { ...command(), version: taskRef.current.version, proposalVersion: latest.current!.proposal!.version })))
-              .finally(() => { starting.current = false; });
-          }}
+          onStart={() => once(() => apply(bridge.call('tasks.flow.start', { ...command(), version: taskRef.current.version, proposalVersion: latest.current!.proposal!.version })))}
           onDismiss={() => { void guarded(() => apply(bridge.call('tasks.flow.dismiss', { ...command(), version: latest.current!.proposal!.version }))); }} />
       )}
       {/* Отпущенный после Stop или отказа запуск ничего не держит и ни о чём не говорит. */}

@@ -215,6 +215,8 @@ function cancelAttempt(db: DatabaseSync, tx: TaskCommandTx, attempt: FlowAttempt
 
 const activeCriteria = (db: DatabaseSync, taskId: string): FlowCriterion[] => readFlowCriteria(db, taskId).filter((criterion) => criterion.removedAt === null);
 const NOT_CHECKED = ':not-checked';
+/** Часть, которую завела смена условий, а не деление. */
+const ADDED_PART = 'conditions-';
 /** Этапы, чей ответ верен только для условий и кода, по которым его дали. */
 const FOLLOWS_CRITERIA: readonly FlowAttempt['stage'][] = ['discuss', 'findings', 'plan', 'split', 'test', 'review', 'report'];
 
@@ -286,8 +288,11 @@ function readProgress(db: DatabaseSync, run: FlowRun): { outcomes: FlowOutcome[]
 }
 
 function stepOf(db: DatabaseSync, run: FlowRun): FlowStep | null {
-  if (run.releasedAt !== null || run.state !== 'working') return null;
+  // Одна часть ждёт человека — независимым от неё это не мешает начать. Лимит и пауза останавливают всех.
+  const aside = run.state === 'waiting' && run.route !== 'analysis' && run.waits.every(({ reason }) => reason === 'permission' || reason === 'question' || reason === 'draft');
+  if (run.releasedAt !== null || (run.state !== 'working' && !aside)) return null;
   const active = activeAttempts(db, run);
+  if (aside && active.length === 0) return null;
   if (active.some((attempt) => !flowRunsBeside(attempt))) return null;
   const { outcomes, history, allowances, made, prepared } = readProgress(db, run);
   const { criteriaVersion } = readTask(db, run.projectId, run.taskId)!;
@@ -302,6 +307,7 @@ function stepOf(db: DatabaseSync, run: FlowRun): FlowStep | null {
     const part = nextFlowPart(run.parts, { made, running: new Set(active.map((one) => one.part)), redo: new Set(readFlowPartConflicts(db, run).keys()) });
     return part && { kind: 'stage', stage: 'develop', part: part.id, ...(active.length > 0 ? { beside: true } : {}) };
   }
+  if (aside) return null;
   return nextFlowStep({
     stages: run.stages.map(({ stage }) => stage), prepared, criteria: activeCriteria(db, run.taskId), criteriaVersion,
     headSha: run.headSha!, outcomes, history, reworkAllowances: allowances,
@@ -1198,18 +1204,24 @@ export async function changeFlowCriteria(db: DatabaseSync, command: TaskCommand,
 
 /**
  * Части следуют за условиями: снятое уходит из своей части, а новое получает последняя. Уже начатой его не дописать —
- * тогда это ещё одна короткая часть после всех, а не возврат с тестов.
+ * тогда это ещё одна короткая часть после всех, а не возврат с тестов. Не нужна стала раньше, чем начали, — её нет.
  */
 function partsFollowCriteria(db: DatabaseSync, run: FlowRun, version: number): FlowRun {
   if (run.parts.length === 0) return run;
-  const criteria = activeCriteria(db, run.taskId).map(({ id }) => id);
-  const parts = run.parts.map((part) => ({ ...part, criterionIds: part.criterionIds.filter((id) => criteria.includes(id)) }));
-  const missing = criteria.filter((id) => !parts.some((part) => part.criterionIds.includes(id)));
+  const criteria = activeCriteria(db, run.taskId);
+  const chain = new Set(flowRunChain(db, run).map(({ id }) => id));
+  const developed = readFlowAttempts(db, run.taskId).filter((one) => one.stage === 'develop' && one.state !== 'cancelled' && chain.has(one.runId!));
+  const begun = (id: string): boolean => developed.some(({ part }) => part === id);
+  const kept = run.parts.map((part) => ({ ...part, criterionIds: part.criterionIds.filter((id) => criteria.some((one) => one.id === id)) }))
+    .filter(({ id, criterionIds }) => !id.startsWith(ADDED_PART) || criterionIds.length > 0 || begun(id));
+  const parts = kept.map((part) => ({ ...part, after: part.after.filter((id) => kept.some((one) => one.id === id)) }));
+  // Правка после проверок или Return идёт по всей задаче: условия, с которыми её делали или делают, частям уже не нужны.
+  const whole = Math.max(0, ...developed.filter(({ part, state }) => part === '' && (state === 'finished' || !flowAttemptEnded(state)) && state !== 'interrupted' && state !== 'not-submitted')
+    .map(({ criteriaVersion }) => criteriaVersion));
+  const missing = criteria.filter(({ id, sinceVersion }) => sinceVersion > whole && !parts.some((part) => part.criterionIds.includes(id))).map(({ id }) => id);
   if (missing.length > 0) {
     const last = parts.at(-1)!;
-    const chain = new Set(flowRunChain(db, run).map(({ id }) => id));
-    const begun = readFlowAttempts(db, run.taskId).some((one) => one.stage === 'develop' && one.part === last.id && one.state !== 'cancelled' && chain.has(one.runId!));
-    if (begun) parts.push({ id: `conditions-${version}`, title: 'New conditions', criterionIds: missing, after: parts.map(({ id }) => id) });
+    if (begun(last.id)) parts.push({ id: `${ADDED_PART}${version}`, title: 'New conditions', criterionIds: missing, after: parts.map(({ id }) => id) });
     else last.criterionIds.push(...missing);
   }
   sql(db, 'UPDATE task_runs SET parts_json = ? WHERE id = ?').run(JSON.stringify(parts), run.id);

@@ -61,7 +61,7 @@ beforeEach(async () => {
   engine.planParse.mockImplementation(async () => ({ launch: launch('parley:lead'), baseSha: HEAD }));
   engine.startCheck.mockImplementation(async () => ({ headSha: HEAD, uncommitted: 2, problems: [] }));
   engine.candidates.mockImplementation(async () => [{ id: 'parley:dev', name: 'Developer', provider: 'claude', model: null, permissionMode: 'ask' }]);
-  engine.stopProcess.mockImplementation(async (_path, attemptId) => { await recordFlowAttempt(workDb(), system(), attemptId, 'die'); });
+  engine.stopProcess.mockImplementation(async (_path, attemptId) => { await recordFlowAttempt(workDb(), system(), attemptId, 'die', { reason: 'stopped by the person' }); });
   engine.branchHead.mockImplementation(async () => branch);
   const handle = createHostContext({ version: 'fixture', paths: hostPaths(root), locale: () => 'ru', log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } as never,
     onIdleChange: vi.fn(), registerShutdownHook: vi.fn(), requestShutdown: async () => {} });
@@ -379,10 +379,10 @@ describe('остановки', () => {
     engine.stopProcess.mockRejectedValueOnce(new HostError('conflict', 'still alive'));
     expect((await send('tasks.flow.stopProcess', at)).error).toMatchObject({ message: 'still alive' });
     await recordFlowAttempt(workDb(), system(), attempt.id, 'lose');
-    expect(await call('tasks.flow.stopProcess', at)).toMatchObject({ run: { state: 'paused', waitReason: 'interrupted' }, attempts: [{ state: 'interrupted' }] });
+    expect(await call('tasks.flow.stopProcess', at)).toMatchObject({ run: { state: 'paused', waitReason: 'interrupted' }, attempts: [{ state: 'interrupted', reason: null }] });
     expect(engine.stopProcess).toHaveBeenLastCalledWith(project, attempt.id);
     expect((await send('tasks.flow.stopProcess', at)).error).toMatchObject(code('task-conflict'));
-    expect(await call('tasks.flow.continue', { ...command(taskId), kind: 'start-over', reason: 'interrupted', attemptId: attempt.id })).toMatchObject({ run: { state: 'working' }, attempts: [{ state: 'interrupted' }] });
+    expect(await call('tasks.flow.continue', { ...command(taskId), kind: 'start-over', reason: 'interrupted', attemptId: attempt.id })).toMatchObject({ run: { state: 'working' }, attempts: [{ state: 'interrupted', reason: null }] });
     // Отменяет попытку движок, когда сохранит её работу.
     await recordFlowAttempt(workDb(), system(), attempt.id, 'cancel', { reason: 'cancelled' });
 

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import {
-  answerFlow, askFlow, changeFlowCriteria, changeFlowStages, closeWorkDb, continueFlow, createTask, implementFlow, grantTrust, isAlive, openTaskProject, processStartedAt, readFlowAttempts, readFlowCriteria, readFlowFindings, readFlowKeptCopies, readFlowProcess,
+  answerFlow, askFlow, changeFlowCriteria, changeFlowStages, closeWorkDb, continueFlow, createTask, implementFlow, grantTrust, isAlive, openTaskProject, processStartedAt, readFlowAttempt, readFlowAttempts, readFlowCriteria, readFlowFindings, readFlowKeptCopies, readFlowProcess,
   readFlowProposal, readFlowQuestions, readFlowRun, readFlowSteps, readMap, readTask, recordFlowAttempt, requestFlow, resumeFlow, returnFlow, saveConfig, splitFlow, startFlow, stopFlow, submitFlow, workDb,
   type FlowAttempt, type FlowRun, type FlowStage, type FlowStagePlan, type ParleyAgent, type SessionActivity, type TaskCommand, DEFAULT_FLOW_SETTINGS, setTaskSettings,
 } from '@parley/core';
@@ -555,16 +555,39 @@ describe('части одновременно (7.9в)', () => {
     await turn(attempt);
   };
   const files = (sha: string): string => git('ls-tree', '--name-only', sha);
-  /** Первая часть даёт размер копии; дальше идут остальные. */
+  /** Первая часть идёт одна: места рядом нет; дальше — остальные. */
   async function parallel(...ids: string[]): Promise<string> {
+    const space = free;
+    free = 0;
     const runId = await start([plan('develop'), plan('test')]);
     await splitFlow(db(), command('system'), runId, ['base', ...ids].map((id) => ({ id, title: `Part ${id}`, criterionIds: [], after: [] })));
     const base = await partOf(runId, 'base');
     expect(attemptsOf(runId)).toHaveLength(1);
     await write(base, 'base.txt', 'base\n');
+    free = space;
     await done(base);
     return runId;
   }
+
+  it('первая же большая задача проекта: части начинают вместе, даже пока одна ждёт разрешения; тесты — после всех', async () => {
+    const runId = await start([plan('develop'), plan('test')]);
+    free = 0;
+    await splitFlow(db(), command('system'), runId, ['a', 'b', 'c'].map((id) => ({ id, title: `Part ${id}`, criterionIds: [], after: [] })));
+    const a = await partOf(runId, 'a');
+    await signal(a, { activity: 'blocked', turnEndedAt: null, need: { kind: 'approval', since: new Date().toISOString(), detail: null, resetsAt: null, window: null, account: null } });
+    expect([waitsOf(runId), attemptsOf(runId).length]).toEqual([['permission'], 1]);
+    free = 1e12;
+    engine.wake(project);
+    const [b, c] = [await partOf(runId, 'b'), await partOf(runId, 'c')];
+    for (const one of [b, c]) { await write(one, `${one.part}2.txt`, 'x\n'); await done(one); }
+    await until(() => attemptsOf(runId).filter(({ state }) => state === 'finished').length === 2);
+    expect([waitsOf(runId), attemptsOf(runId).length]).toEqual([['permission'], 3]);
+    await signal(a, { activity: 'working', need: null });
+    await write(a, 'a2.txt', 'x\n');
+    await done(a);
+    await stageOf(runId, 'test');
+    expect(files(runOf(runId).headSha!)).toBe('a.txt\na2.txt\nb2.txt\nc2.txt');
+  });
 
   it('идут в своих копиях и сливаются; без запаса места на диске — по очереди; тест — один, по общему коду', async () => {
     const runId = await parallel('a', 'b', 'c');
@@ -1275,6 +1298,26 @@ describe('конец хода', () => {
     await until(() => readFlowProposal(db(), task.id)!.reason === 'limit');
     expect(readFlowProposal(db(), task.id)).toMatchObject({ state: 'parsing', reason: 'limit', action: 'continue' });
     expect(readFlowAttempts(db(), task.id)[0]).toMatchObject({ state: 'running', reason: `${freeLimit} The reset time is unknown.` });
+  });
+
+  it.each([['разбор', 'остановил человек'], ['разбор', 'вышел сам'], ['разработка', 'остановил человек'], ['разработка', 'вышел сам']])('%s на лимите, процесс %s: агента сами не поднимаем, продолжает человек', async (what, how) => {
+    let attempt: FlowAttempt;
+    if (what === 'разбор') {
+      const { task } = await createTask(db(), command(), { title: 'Second' });
+      const { launch, baseSha } = await engine.planParse(project, task.id, null, { criteria: [], wishes: '' });
+      await requestFlow(db(), command(), { taskId: task.id, version: task.version }, launch, baseSha);
+      engine.wake(project);
+      attempt = await running(() => readFlowAttempts(db(), task.id)[0]!);
+    } else attempt = await stageOf(await start([plan('develop')]), 'develop');
+    await turn(attempt, { need: limited() });
+    const before = launched.length;
+    if (how === 'остановил человек') await engine.stopProcess(project, attempt.id);
+    else process.kill(pty.get(refOf(attempt))!.pid, 'SIGKILL');
+    await until(() => readFlowAttempt(db(), attempt.id)!.state === 'interrupted');
+    engine.wake(project);
+    await engine.settled(project);
+    expect([launched.length, sent, readFlowSteps(db(), projectId)]).toEqual([before, [], []]);
+    if (what === 'разбор') expect(readFlowProposal(db(), attempt.taskId)).toMatchObject({ state: 'failed', reason: 'interrupted' });
   });
 
   it('старый вызов MCP не доказывает, что задание получено; начало хода — доказывает', async () => {

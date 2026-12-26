@@ -4,6 +4,7 @@
  * проход продолжает с записанного места, а где исход не доказан, останавливается. Проект идёт одним проходом за раз, в
  * порядке Start: копию второй задачи не готовят, пока готовится копия первой.
  */
+import { PROCESS_STOPPED, RESET_UNKNOWN, STOPPED_BY_PERSON } from './actions.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { access, constants, lstat, statfs } from 'node:fs/promises';
@@ -306,12 +307,18 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
 
   // --- Что с попыткой ---
 
+  /** Чего попытка уже ждёт. */
+  const heldBy = (attempt: FlowAttempt): readonly (string | null)[] => {
+    if (attempt.runId !== null) return readFlowRun(db(), attempt.runId)!.waits.filter((one) => 'attemptId' in one && one.attemptId === attempt.id).map(({ reason }) => reason);
+    const proposal = readFlowProposal(db(), attempt.taskId);
+    return proposal?.attemptId === attempt.id ? [proposal.reason] : [];
+  };
+
   /** Лимит, запрос к человеку и его черновик: открыть причину, а прошла — закрыть. */
   async function waits(attempt: FlowAttempt, need: Pick<SessionNeed, 'kind' | 'resetsAt' | 'detail'> | null, draft = false): Promise<void> {
     const run = attempt.runId === null ? null : readFlowRun(db(), attempt.runId);
     if (run?.state === 'stopping') return;
-    const proposal = run === null ? readFlowProposal(db(), attempt.taskId) : null;
-    const known = run?.waits.filter((one) => 'attemptId' in one && one.attemptId === attempt.id).map(({ reason }) => reason as string) ?? (proposal?.attemptId === attempt.id ? [proposal.reason] : []);
+    const known = heldBy(attempt);
     const wanted: FlowEngineWait | null = draft ? { reason: 'draft', attemptId: attempt.id } : need === null ? null
       : need.kind === 'limit' ? { reason: 'limit', attemptId: attempt.id, resetAt: need.resetsAt } : { reason: 'permission', attemptId: attempt.id };
     for (const past of [{ reason: 'limit', attemptId: attempt.id, resetAt: null }, { reason: 'permission', attemptId: attempt.id }, { reason: 'draft', attemptId: attempt.id }] as const) {
@@ -321,7 +328,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       // Слова вендора остаются у попытки: карточка показывает их под причиной остановки.
       // У разбора нет своей причины ожидания со сроком, поэтому неизвестный срок сказан тут же.
       const said = need?.kind === 'limit' && !draft ? need.detail : null;
-      if (said !== null) await record(attempt, null, { reason: run === null && need!.resetsAt === null ? `${said} The reset time is unknown.` : said });
+      if (said !== null) await record(attempt, null, { reason: run === null && need!.resetsAt === null ? `${said} ${RESET_UNKNOWN}` : said });
       await wait(attempt, wanted);
     }
   }
@@ -336,7 +343,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
   /** Процесс вышел. Поручение, которое напечатали в терминал, а ход по нему не начался, получит поднятая сессия; без него — остановка. */
   async function exited(attempt: FlowAttempt, pending: readonly FlowPendingStep[]): Promise<void> {
     const unread = pending.find(({ receipt }) => receipt?.['sentAt'] != null);
-    if (unread === undefined) return died(attempt, 'the process has stopped');
+    if (unread === undefined) return died(attempt, PROCESS_STOPPED);
     if (attempt.state === 'unknown') await record(attempt, 'started');
     await settle(attempt, unread.key, 'retry');
   }
@@ -394,7 +401,9 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     // Ответа ждёт и вышедшая сессия: её поднимет сам ответ.
     if (asked || pending.some(({ begun }) => !begun)) return;
     if (!await gone(ref, attempt)) return void await record(attempt, 'lose', { reason: 'the process outlived its host' });
-    if (pending.length === 0 && turnOver(ref, attempt, now)) return unsubmitted(projectPath, ref, attempt);
+    // Вышел на лимите или на запросе к человеку — напоминать не о чем: поднимет его тот, кто решит продолжить.
+    const held = now?.need != null || heldBy(attempt).some((reason) => reason === 'limit' || reason === 'permission');
+    if (pending.length === 0 && !held && turnOver(ref, attempt, now)) return unsubmitted(projectPath, ref, attempt);
     await exited(attempt, pending);
   }
 
@@ -402,7 +411,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
   async function end(projectPath: string, attempt: FlowAttempt): Promise<{ kept: string | undefined } | false> {
     const ref = refOf(projectPath, attempt);
     if (ref !== null && !await halt(ref, attempt, true)) return false;
-    if (attempt.state === 'unknown') await died(attempt, 'the process has stopped');
+    if (attempt.state === 'unknown') await died(attempt, PROCESS_STOPPED);
     return { kept: flowAttemptEnded(attempt.state) ? undefined : await salvage(projectPath, attempt) };
   }
 
@@ -491,11 +500,16 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     return part.startsWith('position:') ? { speaker: own } : { speaker: own, said: said.map((one) => ({ speaker: speaker(one), text: one.text })) };
   }
 
-  /** Можно ли начать ещё одну часть рядом с идущими: слить их сумеет только новый git, а копий должно хватить места. Не меряли — по очереди. */
+  /** Размер копии, пока в проекте не закончили ни одной: меряем идущую, один раз и уже с зависимостями. Не вышло — берём размер проекта. */
+  const sizes = new Map<string, number | null>();
+  /** Можно ли начать ещё одну часть рядом с идущими: слить их сумеет только новый git, а копий должно хватить места. Измерить не вышло — по очереди. */
   async function room(projectPath: string, projectId: string): Promise<boolean> {
-    const { open, bytes } = flowCopyLoad(db(), projectId);
-    const copy = projectFlowAttempts(db(), projectId, 'active').find(({ copyPath }) => copyPath !== null && existsSync(path.resolve(projectPath, copyPath)));
-    return bytes !== null && copy !== undefined && await supportsMergeTree() && await freeBytes(path.resolve(projectPath, copy.copyPath!)) >= SPARE_BYTES + (open + 1) * bytes;
+    const { open, bytes: last } = flowCopyLoad(db(), projectId);
+    const copy = projectFlowAttempts(db(), projectId, 'active').find(({ copyPath, startedAt }) => copyPath !== null && startedAt !== null && existsSync(path.resolve(projectPath, copyPath)));
+    if (copy === undefined) return false;
+    if (last === null && !sizes.has(copy.id)) sizes.set(copy.id, await duSize(path.resolve(projectPath, copy.copyPath!)) ?? await duSize(projectPath));
+    const bytes = last ?? sizes.get(copy.id)!;
+    return bytes !== null && await supportsMergeTree() && await freeBytes(path.resolve(projectPath, copy.copyPath!)) >= SPARE_BYTES + (open + 1) * bytes;
   }
 
   /**
@@ -789,7 +803,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       }
       // Сданной попытке выход процесса нужен, чтобы закончить. Выход остальных мог уже записать проход.
       const going = (): boolean => ['starting', 'running', 'unknown'].includes(readFlowAttempt(db(), attemptId)!.state);
-      if (going()) await died(readFlowAttempt(db(), attemptId)!, 'stopped by the person').catch((error: unknown) => { if (going()) throw error; });
+      if (going()) await died(readFlowAttempt(db(), attemptId)!, STOPPED_BY_PERSON).catch((error: unknown) => { if (going()) throw error; });
       wake(projectPath);
     },
     removeCopy(projectPath, attemptId, seen) {

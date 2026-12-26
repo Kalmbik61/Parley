@@ -16,9 +16,11 @@ import { useHostSupports } from '../../lib/capabilities.js';
 
 /**
  * Проект без единой карточки сразу работает с базой: переносить в нём нечего. С карточками или предложениями в файлах
- * перевод начинает только человек.
+ * перевод начинает только человек. `true` — ещё не решено: прежнюю доску с формой показывать рано, после перевода её
+ * пересоздадут, и набранное в ней пропадёт.
  */
-function useEmptyProjectInParley(bridge: ParleyBridge, projectPath: string | undefined, onMoved: () => void): void {
+function useEmptyProjectInParley(bridge: ParleyBridge, projectPath: string | undefined, onMoved: () => void): boolean {
+  const [settled, setSettled] = useState<string>();
   const moved = useRef(onMoved);
   moved.current = onMoved;
   useEffect(() => {
@@ -31,8 +33,9 @@ function useEmptyProjectInParley(bridge: ParleyBridge, projectPath: string | und
       const result = await bridge.call('tasks.transition.run', { projectId: check.projectId, checkId: check.checkId });
       if (result.state === 'done') moved.current();
       // Отказ или прежний хост оставляют прежнюю доску.
-    })().catch(() => {});
+    })().catch(() => {}).finally(() => setSettled(projectPath));
   }, [bridge, projectPath]);
+  return projectPath !== undefined && settled !== projectPath;
 }
 
 export function FlowBody({ bridge, active }: { bridge: ParleyBridge; active: boolean }): JSX.Element {
@@ -45,7 +48,7 @@ export function FlowBody({ bridge, active }: { bridge: ParleyBridge; active: boo
   const [epoch, setEpoch] = useState(0);
   const old = <BoardView bridge={bridge} filesProject={project?.projectPath}
     onMoveToParley={transitions ? projectPath => setTransition({ projectPath, to: 'db' }) : undefined} />;
-  useEmptyProjectInParley(bridge, transitions ? project?.projectPath : undefined, () => setEpoch(value => value + 1));
+  const moving = useEmptyProjectInParley(bridge, transitions ? project?.projectPath : undefined, () => setEpoch(value => value + 1));
   const header = project === undefined ? null : (
     <>
       <h2 className="shrink-0 font-heading text-lg @max-[420px]:hidden">{S.flow.title}</h2>
@@ -68,6 +71,7 @@ export function FlowBody({ bridge, active }: { bridge: ParleyBridge; active: boo
       )}
       <div className="min-h-0 flex-1">
         {!supported || project === undefined ? old
+          : moving ? <p className="p-4 text-sm text-muted-foreground">{S.flow.loading}</p>
           : <FlowProject key={`${project.projectPath}:${epoch}`} bridge={bridge} project={project} header={header} fallback={old} visible={active} menu={menu} />}
       </div>
       {transition !== null && (

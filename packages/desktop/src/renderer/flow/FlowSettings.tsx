@@ -27,13 +27,14 @@ export function FlowSettings({ bridge, projectId, onClose }: { bridge: Pick<Parl
   const [plan, setPlan] = useState<Plan>();
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const providers = useProvidersStore(state => state.providers);
-  const read = useCallback(async (): Promise<void> => {
+  /** `mine` — несохранённое человеком: оно остаётся поверх прочитанного. */
+  const read = useCallback(async (mine?: { days: string | null; plan: Partial<Plan> }): Promise<void> => {
     const { stallHours, flow } = await bridge.call('tasks.views', { projectId });
     setHours(stallHours);
     setSeen(flow);
-    setPlan(flow);
+    setPlan(flow && { ...flow, ...mine?.plan });
     // Порог не из окна может быть не кратен суткам: показываем дробь, а без правки не переписываем.
-    setDays(String(Number((stallHours / 24).toFixed(2))));
+    setDays(mine?.days ?? String(Number((stallHours / 24).toFixed(2))));
   }, [bridge, projectId]);
   useEffect(() => { void read().catch(() => setError(words.failed)); }, [read, words]);
   const withPlan = seen !== undefined;
@@ -69,7 +70,10 @@ export function FlowSettings({ bridge, projectId, onClose }: { bridge: Pick<Parl
     } catch (failure) {
       const conflict = decodeIpcError(failure).data?.['code'] === 'task-conflict';
       setError(conflict ? words.changed : words.failed);
-      if (conflict) await read().catch(() => {});
+      if (conflict) {
+        const edited = Object.entries(plan ?? {}).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(seen?.[key as keyof Plan]));
+        await read({ days: kept ? null : days, plan: Object.fromEntries(edited) }).catch(() => {});
+      }
     } finally {
       setBusy(false);
     }
