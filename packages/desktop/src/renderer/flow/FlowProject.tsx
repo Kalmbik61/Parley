@@ -70,16 +70,16 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
   const labels = useLabels(bridge, state.projectId, state.seq);
   const views = useViews(bridge, state.projectId, state.seq);
   const planning = usePlanning(bridge, state.projectId, state.seq);
-  const dashboard = useOverview(bridge, state.projectId, state.seq);
-  const waiting = dashboard.needs.filter(item => item.snoozedUntil === null).length;
   // Выбранный раздел окно помнит по проекту; раздел, которого хост не умеет, не показывается.
   const sectionKey = `parley.flow.section:${projectPath}`;
   const [chosen, setChosen] = useState<FlowSection>(() => (localStorage.getItem(sectionKey) as FlowSection | null) ?? 'overview');
+  const [metricKey, setMetricKey] = useState<MetricKey>();
+  const dashboard = useOverview(bridge, state.projectId, state.seq, chosen === 'overview' || metricKey !== undefined);
+  const waiting = dashboard.needs.filter(item => item.snoozedUntil === null).length;
   const sections: FlowSection[] = [...(dashboard.supported ? ['overview' as const] : []), 'board', ...(planning.goals === null ? [] : ['goals' as const]), ...(planning.cycles === null ? [] : ['cycles' as const])];
   const section = sections.includes(chosen) ? chosen : sections[0]!;
   const choose = useCallback((next: FlowSection): void => { localStorage.setItem(sectionKey, next); setChosen(next); }, [sectionKey]);
   const [show, setShow] = useState<{ goalId?: string; cycleId?: string }>();
-  const [metricKey, setMetricKey] = useState<MetricKey>();
   /** Цель и цикл задачи, которую добавляют со страницы цели или цикла. */
   const preset = useRef<{ goalId?: string; cycleId?: string }>({});
   const limits = useRef(views.limits);

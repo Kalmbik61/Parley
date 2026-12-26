@@ -18,8 +18,11 @@ export interface OverviewData {
 const EMPTY: Omit<OverviewData, 'now'> = { needs: [], updates: { rows: [], more: 0 }, overview: null };
 const TICK_MS = 60_000;
 
-/** `supported: false` — старый хост: раздела нет. */
-export function useOverview(bridge: FlowBridge, projectId: string | null, seq: number): OverviewData & { supported: boolean } {
+/**
+ * `supported: false` — старый хост: раздела нет. «Ждёт вас» читается всегда — по нему число на вкладке; остальное только
+ * пока `shown`: расход и недели хост считает заново на каждый запрос, доске они не нужны.
+ */
+export function useOverview(bridge: FlowBridge, projectId: string | null, seq: number, shown: boolean): OverviewData & { supported: boolean } {
   const needsSupported = useHostSupports('tasks.needs');
   const overviewSupported = useHostSupports('tasks.overview');
   const supported = needsSupported && overviewSupported;
@@ -36,9 +39,15 @@ export function useOverview(bridge: FlowBridge, projectId: string | null, seq: n
     const put = (part: Partial<typeof EMPTY>): void => { if (!stale) setData(current => ({ ...current, ...part })); };
     // Отказ одного чтения оставляет прежнее и не гасит остальные.
     void bridge.call('tasks.needs', { projectId }).then(result => put({ needs: result.items }), () => {});
+    return () => { stale = true; };
+  }, [bridge, projectId, seq, now, supported]);
+  useEffect(() => {
+    if (projectId === null || !supported || !shown) return;
+    let stale = false;
+    const put = (part: Partial<typeof EMPTY>): void => { if (!stale) setData(current => ({ ...current, ...part })); };
     void bridge.call('tasks.updates', { projectId }).then(result => put({ updates: result }), () => {});
     void bridge.call('tasks.overview', { projectId }).then(result => put({ overview: result }), () => {});
     return () => { stale = true; };
-  }, [bridge, projectId, seq, now, supported]);
+  }, [bridge, projectId, seq, now, supported, shown]);
   return { ...data, now, supported };
 }
