@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -33,6 +34,30 @@ describe('spawnPty', () => {
 
     expect(out).toContain('привет');
     expect(exit.exitCode).toBe(7);
+  });
+
+  it.runIf(process.platform === 'darwin')('завершившиеся процессы не оставляют занятых терминалов, а у живого терминал остаётся', async () => {
+    // Терминалов на весь Mac 511: по одному потерянному за запуск хватало, чтобы через несколько дней не открылся ни один.
+    // `-Fn` печатает по строке `f…` на дескриптор; код 1 — ни одного.
+    const held = (): number => {
+      try {
+        return execFileSync('/usr/sbin/lsof', ['-a', '-p', String(process.pid), '-Ff', '/dev/ptmx'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).match(/^f/gm)?.length ?? 0;
+      } catch {
+        return 0;
+      }
+    };
+    const launch = (command: string) => spawnPty({ command: '/bin/sh', args: ['-c', command], cwd: process.cwd(), env: process.env }, { cols: 80, rows: 24 });
+    const before = held();
+    const live = launch('read line; echo "got $line"');
+    let out = '';
+    live.onData((data) => { out += data; });
+    for (let i = 0; i < 10; i += 1) await new Promise((resolve) => launch('exit 0').onExit(resolve));
+    expect(held()).toBe(before + 1);
+    const ended = new Promise((resolve) => live.onExit(resolve));
+    live.write('it\r');
+    await ended;
+    expect(out).toContain('got it');
+    expect(held()).toBe(before);
   });
 
   it('UTF-8, разрезанный по байтам между записями вывода, доходит целым', async () => {

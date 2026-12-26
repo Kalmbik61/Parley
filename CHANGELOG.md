@@ -4,6 +4,12 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## Unreleased
+
+### Fixed
+
+- **Closed sessions give their terminal back.** On macOS every session, sign-in or team stage that Parley started kept one terminal busy until Parley quit. The whole Mac has 511 of them, so after several days of work neither a new session nor the Terminal app could open. Parley now frees it at once.
+
 ## 0.48.0
 
 ### Added
