@@ -256,7 +256,9 @@ export function createTaskActions(bridge: FlowBridge, store: TaskStore, options:
       }, true);
       // Отмены нет у переноса, который уже остановил запуск, забрал задачу, принял или вернул работу.
       if (moved && !decision.requires.some(item => FINAL.has(item))) {
-        toast(task.column === to ? S.flow.orderChanged : S.flow.movedTo(columnTitle(to)), { action: { label: S.flow.undo, onClick: () => {
+        toast(task.column === to ? S.flow.orderChanged : S.flow.movedTo(columnTitle(to)), {
+          // Отменённый запуск отмена не возвращает.
+          ...(scheduled === undefined ? {} : { description: S.flow.startStaysCancelled }), action: { label: S.flow.undo, onClick: () => {
           void write(task.id, (commandId, projectId) => bridge.call('tasks.undoMove', { projectId, commandId, moveCommandId }), true);
         } } });
       }

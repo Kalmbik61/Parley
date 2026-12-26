@@ -381,7 +381,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
         </div>
       )}
 
-      {actions.onStop !== undefined && ['working', 'waiting', 'paused', 'review'].includes(run.state) && (
+      {actions.onStop !== undefined && ['working', 'waiting', 'paused'].includes(run.state) && (
         <div className="flex min-w-0 flex-col gap-1.5">
           {stopping === true ? (
             <>

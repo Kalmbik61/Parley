@@ -76,7 +76,7 @@ describe('панель команды', () => {
     expect(calls.onAnswer.mock.calls).toEqual([['q1', 'Remove it'], ['q1', 'keep']]);
   });
 
-  it('приёмка берёт показанные SHA и версию; вернуть без замечания нельзя; Stop переспрашивает', async () => {
+  it('приёмка берёт показанные SHA и версию; вернуть без замечания нельзя', async () => {
     const calls = actions();
     show({ state: 'review', branch: 'flow/b-001', branchSha: '0123456789' }, { actions: calls, result: 'Filters are kept.' });
     fireEvent.click(action('accept')!);
@@ -90,6 +90,13 @@ describe('панель команды', () => {
     fireEvent.click(send);
     expect(calls.onReturn).toHaveBeenCalledWith('Dates are lost');
     await waitFor(() => expect(screen.queryByRole('textbox', { name: F.remark })).toBeNull());
+    // На готовом результате останавливать некого.
+    expect(action('stop')).toBeNull();
+  });
+
+  it('Stop идущей команды переспрашивает', () => {
+    const calls = actions();
+    show({ state: 'working' }, { actions: calls });
     fireEvent.click(action('stop')!);
     expect(calls.onStop).not.toHaveBeenCalled();
     fireEvent.click(action('stop-confirm')!);

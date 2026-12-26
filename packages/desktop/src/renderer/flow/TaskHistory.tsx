@@ -22,7 +22,9 @@ export function eventText(event: TaskEventView, who: (ref: string) => string = r
       const column = columnTitle(event.toColumn);
       return data['decision'] === 'return' && typeof data['note'] === 'string' ? words.returned(column, data['note']) : words.moved(column);
     }
-    case 'assigned': return words.taken(typeof data['taken'] === 'string' ? who(data['taken']) : '');
+    // Без имени (задачу взяла команда) строка называет колонку.
+    case 'assigned': return typeof data['taken'] === 'string' ? words.taken(who(data['taken']))
+      : event.toColumn === null ? '' : words.moved(columnTitle(event.toColumn));
     case 'submitted': return words.submitted;
     case 'closed': return words.closed;
     case 'cycle-entered': return words.cycleEntered;
@@ -37,7 +39,8 @@ export function eventText(event: TaskEventView, who: (ref: string) => string = r
     case 'updated': {
       const names = Object.keys((data['after'] ?? {}) as Record<string, unknown>);
       if (names.length === 1 && names[0] === 'position') return words.reordered;
-      return words.changed(names.map(name => words.fields[name as keyof typeof words.fields] ?? name).join(', '));
+      // Служебная запись без полей человеку ничего не говорит: её в списке нет.
+      return names.length === 0 ? '' : words.changed(names.map(name => words.fields[name as keyof typeof words.fields] ?? name).join(', '));
     }
   }
 }
@@ -73,9 +76,9 @@ export function TaskHistory({ bridge, projectId, projectPath, taskId, version }:
       <h3 className="text-xs font-medium uppercase text-muted-foreground">{S.flow.panel.history}</h3>
       {failed && <p role="status" className="text-xs text-destructive">{S.flow.panel.historyFailed}</p>}
       <ul className="flex flex-col gap-0.5 text-sm">
-        {events.map(event => (
+        {events.map(event => ({ event, text: eventText(event, who) })).filter(row => row.text !== '').map(({ event, text }) => (
           <li key={event.seq} className="[overflow-wrap:anywhere]">
-            {eventText(event, who)} <span className="text-xs text-muted-foreground">{relativeTimeAgo(event.at, now)}</span>
+            {text} <span className="text-xs text-muted-foreground">{relativeTimeAgo(event.at, now)}</span>
           </li>
         ))}
       </ul>
