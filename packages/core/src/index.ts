@@ -861,6 +861,7 @@ export { BROWSER_TOOL_HINTS, BROWSER_TOOL_LIMITS, BROWSER_TOOL_OPS, BROWSER_TOOL
 export { contextFromEnv } from './mcp/context.js';
 export type { McpContext } from './mcp/context.js';
 export type { FlowToolRequest } from './mcp/flow-tools.js';
+export type { TeamTaskRequest, TeamTaskResult } from './mcp/team-task-tool.js';
 export type { ProviderRow } from './mcp/provider-rows.js';
 export {
   AGENT_TOOLS_PATH,
@@ -1228,7 +1229,7 @@ export { readRecentAcceptance, readTaskAcceptance, readTaskWeeks } from './work/
 export type { TaskWeek } from './work/task-overview.js';
 export { appendTaskEvent, bindTaskNumber, endTaskSegments, ensureTaskProject, readSubmittedAt, readTaskEvents, startTaskSegments, taskJournalGaps, taskProjectPath } from './work/task-events.js';
 export type { TaskEvent, TaskEventInput, TaskEventKind, TaskJournalGap } from './work/task-events.js';
-export { suggestTask } from './work/task-agent-commands.js';
+export { addAskedTask, suggestTask } from './work/task-agent-commands.js';
 export { measureTaskUsage, readTaskUsage } from './work/task-usage.js';
 export type { TaskUsage } from './work/task-usage.js';
 export { dbTaskProject, dismissTaskSuggestion, readTaskBacklog, taskBacklogSignal } from './work/task-backlog-view.js';
@@ -1238,11 +1239,11 @@ export type { TaskList, TaskProject, TaskRun, TaskStoreErrorCode } from './work/
 export {
   FLOW_ATTEMPT_STAGES, FLOW_ATTEMPT_STATES, FLOW_AUTHORS, FLOW_CONTESTED_KINDS, FLOW_DECISION_KINDS, FLOW_PAUSE_REASONS, FLOW_PERMISSION_MODES, FLOW_ROUTES, FLOW_PROPOSAL_STATES, FLOW_RUN_STATES, FLOW_STAGES, FLOW_VERDICTS,
   FLOW_WAIT_REASONS, FlowDataError, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDecisions,
-  flowAnswers, flowRemarks, readFlowChoice, readFlowDiscussion, readFlowFindings, readFlowKeptCopies, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun,
+  flowAnswers, flowRemarks, flowRoundAttempts, flowRunChain, readFlowChoice, readFlowDiscussion, readFlowFindings, readFlowKeptCopies, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun,
 } from './work/flow-store.js';
 export type {
   FlowAttempt, FlowAttemptInput, FlowChoice, FlowFindings, FlowRemark, FlowAttemptStage, FlowAttemptState, FlowCheck, FlowContested, FlowDecisionKind, FlowEvidence, FlowPermissionMode, FlowRoute, FlowWait, FlowCriterion, FlowKeptCopy, FlowDecision, FlowProposal, FlowProposalContent,
-  FlowProposalState, FlowQuestion, FlowResult, FlowReviewOutput, FlowRun, FlowStage, FlowStagePlan, FlowVerdict, FlowWaitReason,
+  FlowProposalState, FlowQuestion, FlowResult, FlowPart, FlowReviewOutput, FlowRun, FlowStage, FlowStagePlan, FlowVerdict, FlowWaitReason,
 } from './work/flow-store.js';
 export {
   FLOW_FAIL_LIMIT, FLOW_REWORK_LIMIT, FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowProposalTransition,
@@ -1255,11 +1256,11 @@ export type {
 export {
   FlowCommandError, acceptFlow, answerFlow, askFlow, beginFlowCapture, beginFlowProcess, beginFlowStage, flowReminded, keepFlowCopy, lastFlowCapture, openFlowRuns,
   projectFlowAttempts, readFlowProcess, readFlowSteps, remindFlow, settleFlowStep, changeFlowCriteria, closeFlowFindings, continueFlow, dismissFlowProposal, editFlowProposal, flowAttemptListens,
-  finishFlowStage, finishFlowStop, flowStagePlan, implementFlow, interruptedFlowStarts, ownFlowAttempt, publishFlow, readFlowProcessStep, readFlowStep, recordFlowAttempt, recordFlowProcess, requestFlow, returnFlow, startFlow, stopFlow, submitFlow, waitFlow,
+  canResumeFlow, changeFlowStages, flowHold, resumeFlow, splitFlow, finishFlowStage, finishFlowStop, flowStagePlan, implementFlow, interruptedFlowStarts, ownFlowAttempt, publishFlow, readFlowProcessStep, readFlowStep, recordFlowAttempt, recordFlowProcess, requestFlow, returnFlow, startFlow, stopFlow, submitFlow, waitFlow,
 } from './work/flow-commands.js';
 export type {
   FlowAttemptFacts, FlowAttemptResult, FlowCapture, FlowContinue, FlowPendingStep, FlowEngineWait, FlowLaunch, FlowProcess, FlowProcessEffect, FlowProcessStep, FlowProposalResult, FlowFindingsSeen, FlowReturnSeen, FlowRunResult, FlowSeen, FlowSeq, FlowStart, FlowSubmit,
-  FlowSubmitResult, FlowTaskResult,
+  FlowHold, FlowStageChange, FlowSubmitResult, FlowTaskResult,
 } from './work/flow-commands.js';
 export { FLOW_TARGET } from './work/flow-effects.js';
 export { flowLaunchProblem, grokBlanketAllows } from './work/flow-policy.js';

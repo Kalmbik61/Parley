@@ -246,3 +246,27 @@ describe('блоки панели (6.4б)', () => {
     expect(sent.some(([method]) => method === 'tasks.transfer')).toBe(false);
   });
 });
+
+describe('полный вид задачи команды (7.7б)', () => {
+  const team = (): FlowTask => makeTask(1, { execution: {
+    owner: null, submitted: false, unaccepted: false, analysis: false,
+    flow: { runId: 'run-1', state: 'working', round: 1, stage: 'develop', waitReason: null, queue: null, branchSha: null },
+  } });
+  const panel = (): HTMLElement => document.querySelector<HTMLElement>('[data-task-panel]')!;
+
+  it('без команды кнопки «раскрыть» нет', () => {
+    setup(makeTask(1));
+    expect(screen.queryByRole('button', { name: S.flow.team.full.open })).toBeNull();
+  });
+
+  it('Esc сначала возвращает узкую панель, второй закрывает', () => {
+    const { onClose } = setup(team(), { team: wide => <p>{wide ? 'wide' : 'narrow'}</p> });
+    fireEvent.click(screen.getByRole('button', { name: S.flow.team.full.open }));
+    expect(screen.getByText('wide')).toBeTruthy();
+    fireEvent.keyDown(panel(), { key: 'Escape' });
+    expect(screen.getByText('narrow')).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(panel(), { key: 'Escape' });
+    expect(onClose).toHaveBeenCalled();
+  });
+});

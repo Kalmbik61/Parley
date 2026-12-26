@@ -45,7 +45,7 @@ describe('createTaskActions', () => {
     expect(sent).toHaveBeenCalledWith(expect.objectContaining({ run: { id: 'run-1', owner: 'w-01/s-01' } }));
   });
 
-  it('после переноса предлагает отмену и зовёт tasks.undoMove с ключом переноса; после приёмки отмены нет', async () => {
+  it('после переноса предлагает отмену и зовёт tasks.undoMove с ключом переноса; после приёмки — тоже, а после возврата отмены нет', async () => {
     const task = makeTask(1);
     const { actions, sent, undone } = await setup(task);
     await actions.move(task, 'done');
@@ -58,6 +58,11 @@ describe('createTaskActions', () => {
     vi.mocked(toast).mockClear();
     const accept = await setup(submitted);
     await accept.actions.move(submitted, 'done', { confirmed: true });
+    (vi.mocked(toast).mock.lastCall as unknown as [string, typeof options])[1].action.onClick();
+    await settle();
+    expect(accept.undone).toHaveBeenCalledWith(expect.objectContaining({ moveCommandId: (accept.sent.mock.lastCall as unknown as [{ commandId: string }])[0].commandId }));
+    vi.mocked(toast).mockClear();
+    await (await setup(submitted)).actions.move(submitted, 'in-progress');
     expect(toast).not.toHaveBeenCalled();
   });
 
@@ -223,7 +228,8 @@ describe('карточка команды (7.10а): строки таблицы 
     expect(sent).not.toHaveBeenCalled();
     // О непринятом и потерянном человека спрашивают до записи.
     if (method !== 'tasks.flow.start') expect(asked).toHaveBeenCalled();
-    expect(toast).not.toHaveBeenCalled();
+    // Отменить можно только приёмку.
+    expect(toast).toHaveBeenCalledTimes(method === 'tasks.flow.accept' ? 1 : 0);
   });
 
   describe('анализ (7.9б)', () => {

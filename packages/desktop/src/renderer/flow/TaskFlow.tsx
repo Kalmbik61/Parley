@@ -62,6 +62,8 @@ export interface TaskFlowProps {
   returns?: TaskFlowView['returns'] | undefined;
   agents: readonly TaskFlowAgent[];
   actions?: TaskFlowActions | undefined;
+  /** Полный вид сам рисует этапы схемой, а причины возврата — в кругах. */
+  full?: boolean | undefined;
 }
 
 type Action = 'answer' | 'continue' | 'ask-again' | 'start-over' | 'hint' | 'allow-rework' | 'open-session' | 'stop-process';
@@ -116,7 +118,25 @@ export function Send({ label, button, options = [], initial = '', pending, onSen
 
 const Heading = ({ children }: { children: ReactNode }): JSX.Element => <h4 className="m-0 text-xs font-medium text-muted-foreground">{children}</h4>;
 
-export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, questions, result, returns = [], agents, actions = {} }: TaskFlowProps): JSX.Element {
+/** Как идёт каждый этап круга: последняя его попытка и что она значит. */
+export function stageProgress<T extends Pick<FlowAttempt, 'stage' | 'state'>>(attempts: readonly T[]) {
+  const work = attempts.filter(item => item.stage !== 'parse');
+  // Проверки, начатые до последней разработки, устарели: этап пойдёт заново.
+  const developed = work.findLastIndex(item => item.stage === 'develop');
+  const attemptOf = (stage: FlowStage): T | undefined => work.slice(stage === 'develop' ? 0 : developed + 1).findLast(item => item.stage === stage);
+  const stageState = (stage: FlowStage): keyof typeof S.flow.team.stageState => {
+    switch (attemptOf(stage)?.state) {
+      case 'finished': return 'done';
+      case 'starting': case 'running': case 'submitted': return 'now';
+      case 'reserved': return 'queued';
+      case 'not-submitted': case 'interrupted': case 'unknown': return 'problem';
+      default: return 'todo';
+    }
+  };
+  return { work, attemptOf, stageState };
+}
+
+export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, questions, result, returns = [], agents, actions = {}, full = false }: TaskFlowProps): JSX.Element {
   const F = S.flow.team;
   /** Участников, реплики и выводы анализа показывает `Discussion`. */
   const analysis = run.route === 'analysis';
@@ -158,19 +178,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
     );
   };
 
-  const work = attempts.filter(item => item.stage !== 'parse');
-  // Проверки, начатые до последней разработки, устарели: этап пойдёт заново.
-  const developed = work.findLastIndex(item => item.stage === 'develop');
-  const attemptOf = (stage: FlowStage) => work.slice(stage === 'develop' ? 0 : developed + 1).findLast(item => item.stage === stage);
-  const stageState = (stage: FlowStage): keyof typeof F.stageState => {
-    switch (attemptOf(stage)?.state) {
-      case 'finished': return 'done';
-      case 'starting': case 'running': case 'submitted': return 'now';
-      case 'reserved': return 'queued';
-      case 'not-submitted': case 'interrupted': case 'unknown': return 'problem';
-      default: return 'todo';
-    }
-  };
+  const { work, attemptOf, stageState } = stageProgress(attempts);
   // Об отсутствии помощников говорим один раз, а не у каждой строки.
   const silent = [...new Set(run.stages.flatMap(({ stage, agent }) => {
     const found = agents.find(item => item.id === (attemptOf(stage)?.agent ?? agent));
@@ -341,7 +349,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
 
       {run.branch !== null && <p className={note} data-flow-branch>{F.branch}: <code>{run.branch}</code>{run.branchSha === null ? '' : ` · ${run.branchSha.slice(0, 8)}`}</p>}
 
-      {!analysis && <div className="flex min-w-0 flex-col gap-1">
+      {!full && !analysis && <div className="flex min-w-0 flex-col gap-1">
         <Heading>{F.stages}</Heading>
         <ol className="m-0 flex list-none flex-col p-0">
           {run.stages.map(({ stage, agent }) => {
@@ -381,7 +389,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
         </div>
       )}
 
-      {returns.length > 0 && (
+      {!full && returns.length > 0 && (
         <div className="flex min-w-0 flex-col gap-1" data-flow-returns>
           <Heading>{F.returns}</Heading>
           {returns.map((item, at) => (

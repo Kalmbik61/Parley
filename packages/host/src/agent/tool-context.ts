@@ -1,4 +1,4 @@
-import { loadConfig, workPaths, type CapacityFacts, type FlowToolRequest, type ManageAgentsResult, type McpContext, type ProviderRow, type RoleCatalog, type SessionActivity, type ToolLaunch } from '@parley/core';
+import { loadConfig, workPaths, type CapacityFacts, type FlowToolRequest, type ManageAgentsResult, type McpContext, type ProviderRow, type RoleCatalog, type SessionActivity, type TeamTaskRequest, type TeamTaskResult, type ToolLaunch } from '@parley/core';
 import type { SessionRef } from '@parley/protocol';
 import type { ActivityService } from '../activity/activity-service.js';
 import type { WorksService } from '../works/works-service.js';
@@ -75,6 +75,8 @@ export async function hostToolContext(
     manage?: (ref: SessionRef, request: unknown) => Promise<ManageAgentsResult>;
     /** Сдача и вопрос этапа флоу: чья попытка, решает токен сессии. */
     flow?: (ref: SessionRef, request: FlowToolRequest) => Promise<unknown>;
+    /** Задача команде (`flow/team-task.ts`); кто просит, решает токен. */
+    teamTask?: (ref: SessionRef, request: TeamTaskRequest, callId: string) => Promise<TeamTaskResult>;
     /** Границы хода для брошенного `wait_for` (только Codex, см. `TurnBoundarySource`); нет — вызов всегда живой. */
     turnBoundary?: TurnBoundarySource;
     /** Числа машины и активность сессии для `get_capacity`; `null` — хост не смог ответить. Нет — поля `capacity` нет. */
@@ -110,6 +112,7 @@ export async function hostToolContext(
     ...(deps.attempts === undefined ? {} : { attempts: (request, signal) => deps.attempts!(ref, request, signal) }),
     ...(deps.manage === undefined ? {} : { manage: (request) => deps.manage!(ref, request) }),
     ...(deps.flow === undefined ? {} : { flow: (request) => deps.flow!(ref, request) }),
+    ...(deps.teamTask === undefined ? {} : { teamTask: (request, callId) => deps.teamTask!(ref, request, callId) }),
     // Граница хода новее начала вызова — вызов брошен (`wait_for`). Провайдер решает, есть ли проверка вообще; активность
     // читается в момент вопроса, а не при создании контекста.
     ...(deps.turnBoundary === undefined || deps.turnBoundary.provider(ref) !== 'codex'

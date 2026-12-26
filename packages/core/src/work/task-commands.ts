@@ -20,7 +20,7 @@ import { TASK_COLUMNS, TASK_PRIORITIES, newTask, type Task, type TaskColumn } fr
 import { decideTaskMove, placeTask, type TaskMoveDecision, type TaskMoveRequirement, type TaskPlacement } from './task-move.js';
 import {
   TaskStoreError, allocateTaskNumber, bumpColumnOrder, columnOrderVersion, columnSlots, deleteTask, knownTaskProject, readLastRun, readOpenRun, readOpenRuns,
-  readTask, readTaskByNumber, readTaskProject, saveTask, type TaskProject, type TaskRun,
+  readRun, readTask, readTaskByNumber, readTaskProject, saveTask, type TaskProject, type TaskRun,
 } from './task-store.js';
 import { moveTaskExtras } from './task-extras-store.js';
 import type { RoomPlan } from './types.js';
@@ -582,7 +582,7 @@ const TASK_WORK = (where: string): string => `SELECT task_id,
     MAX(CASE WHEN kind = 'submitted' OR json_extract(data_json, '$.submittedAt') IS NOT NULL THEN seq END) AS submitted,
     MAX(CASE WHEN json_extract(data_json, '$.closeAs') = 'accepted' THEN seq END) AS accepted,
     MAX(CASE WHEN kind IN ('assigned', 'submitted') OR (kind = 'attempt-started' AND json_extract(data_json, '$.reading') IS NULL)
-      OR json_extract(data_json, '$.taken') IS NOT NULL THEN seq END) AS worked
+      OR json_extract(data_json, '$.taken') IS NOT NULL OR json_extract(data_json, '$.unaccepted') IS NOT NULL THEN seq END) AS worked
   FROM task_events WHERE project_id = ? AND ${where} GROUP BY task_id`;
 const ALL_TASK_WORK = TASK_WORK('task_id IS NOT NULL');
 const ONE_TASK_WORK = TASK_WORK('task_id = ?');
@@ -897,9 +897,7 @@ function applyMove(db: DatabaseSync, tx: TaskCommandTx, change: TaskChange, move
   if (!run) currentRun(db, tx, taskId);
   revokeFlowProposal(db, tx, taskId);
 
-  const { closed, archivedAt, lastWorkAt } = task;
-  const submittedAt = work.submitted ? readSubmittedAt(db, projectId, taskId).get(taskId) : undefined;
-  const slot = slotBefore(db, task);
+  const state = stateBefore(db, task, work);
   const placement = requirePlacement(db, projectId, toColumn, taskId, move);
   renumber(db, placement);
   const next = leaveClosedCycle(db, tx, task, {
@@ -907,8 +905,7 @@ function applyMove(db: DatabaseSync, tx: TaskCommandTx, change: TaskChange, move
     lastWorkAt: tx.at, version: task.version + 1, updatedAt: tx.at,
   });
   const before: MovedFromState = {
-    ...slot, closed, archivedAt, lastWorkAt, ...(submittedAt === undefined ? {} : { submittedAt }),
-    ...(next.cycleId === task.cycleId ? {} : { cycleId: task.cycleId, cycleEnteredAt: task.cycleEnteredAt }),
+    ...state, ...(next.cycleId === task.cycleId ? {} : { cycleId: task.cycleId, cycleEnteredAt: task.cycleEnteredAt }),
   };
   saveTask(db, next);
   for (const changed of [from, toColumn]) bumpColumnOrder(db, projectId, changed);
@@ -924,7 +921,7 @@ function applyMove(db: DatabaseSync, tx: TaskCommandTx, change: TaskChange, move
     kind: toColumn === 'done' ? 'closed' : 'column', taskId, fromColumn: from, toColumn, ...(run ? { runId: run.id } : {}), ...(round === undefined ? {} : { round }),
     data: {
       before, ...(closeAs ? { closeAs } : {}),
-      ...(needs('accept') ? { decision: 'accept', acceptedBy: tx.actor, submission } : {}),
+      ...(needs('accept') ? { decision: 'accept', acceptedBy: tx.actor, submission, undoUntil: acceptUndoUntil(tx) } : {}),
       ...(returned ? { decision: 'return', note, submission } : {}),
       ...(released ? { released: run.owner, reason: needs('stop-run') ? 'stopped' : needs('withdraw') ? 'withdrawn' : 'accepted' } : {}),
     },
@@ -967,11 +964,23 @@ type MovedFromState = ReturnType<typeof slotBefore> & Pick<Task, 'closed' | 'arc
   /** Цикл записан, только если перенос его снял. */
   Partial<Pick<Task, 'cycleId' | 'cycleEnteredAt'>> & { submittedAt?: string };
 
+/** Что вернёт отмена, кроме цикла: место, закрытие и время сдачи. */
+export function stateBefore(db: DatabaseSync, task: Task, work = readTaskWork(db, task)): MovedFromState {
+  const { closed, archivedAt, lastWorkAt } = task;
+  const submittedAt = work.submitted ? readSubmittedAt(db, task.projectId, task.id).get(task.id) : undefined;
+  return { ...slotBefore(db, task), closed, archivedAt, lastWorkAt, ...(submittedAt === undefined ? {} : { submittedAt }) };
+}
+
+const ACCEPT_UNDO_MS = 8_000;
+/** До какого времени приёмку этой команды можно отменить. */
+export const acceptUndoUntil = ({ at }: Pick<TaskCommandTx, 'at'>): string => new Date(Date.parse(at) + ACCEPT_UNDO_MS).toISOString();
+
 /**
- * Отменяет перенос или перестановку по ключу их команды: возвращает колонку, место рядом с прежними соседями и закрытие.
- * Ничего не запускает. Отказ — карточку с тех пор меняли, её взял исполнитель, перенос кого-то остановил или отозвал либо был
- * решением о сдаче. `queued` решает судьбу резерва, который карточка держит сейчас: `kept` — он ждал в очереди и до переноса;
- * `false` — отменять поздно. Взятие карточки меняет её версию и до этого вопроса не доходит. Вызывается внутри транзакции.
+ * Отменяет перенос, перестановку или приёмку по ключу их команды: возвращает колонку, место рядом с прежними соседями и
+ * закрытие. Приёмку — только до `undoUntil`: сдача снова ждёт решения, назначение прежнее. Ничего не запускает. Отказ —
+ * карточку с тех пор меняли, её взял исполнитель, прежний закрылся, перенос кого-то остановил, отозвал или вернул. `queued`
+ * решает судьбу резерва, который карточка держит сейчас: `kept` — он ждал в очереди и до переноса; `false` — отменять
+ * поздно. Взятие карточки меняет её версию и до этого вопроса не доходит. Вызывается внутри транзакции.
  */
 export async function undoTaskMove(db: DatabaseSync, command: TaskCommand, moveCommandId: string,
   queued: (run: TaskRun, kept: boolean) => boolean): Promise<TaskResult> {
@@ -1039,6 +1048,20 @@ function doneCommand<T>(db: DatabaseSync, tx: TaskCommandTx, commandId: string):
   return { id: String(done['id']), result: (JSON.parse(String(done['result_json'])) as Partial<T> | null) ?? {} };
 }
 
+/**
+ * Возвращает карточке назначение, снятое приёмкой, и записывает отмену решения о команде. Исполнитель успел закрыться —
+ * `null`: сдача ждёт человека без него, как и после обычного закрытия в Review.
+ */
+function reopenRun(db: DatabaseSync, tx: TaskCommandTx, runId: string): TaskRun | null {
+  const run = readRun(db, runId)!;
+  if (hasEnded(db, tx.project, run)) return null;
+  sql(db, 'UPDATE task_runs SET released_at = NULL WHERE id = ?').run(runId);
+  sql(db, `INSERT INTO task_decisions (id, project_id, task_id, run_id, round, kind, code_sha, criteria_version, undoes_id, actor, at)
+    SELECT ?, project_id, task_id, run_id, round, 'undo', code_sha, criteria_version, id, ?, ? FROM task_decisions
+    WHERE run_id = ? AND kind = 'accept' ORDER BY rowid DESC LIMIT 1`).run(randomUUID(), tx.actor, tx.at, runId);
+  return run;
+}
+
 function undoOne(db: DatabaseSync, tx: TaskCommandTx, moveId: string, change: TaskChange, queued: (run: TaskRun, kept: boolean) => boolean): TaskResult {
   const projectId = tx.project.id;
   const task = readTask(db, projectId, change.taskId);
@@ -1046,16 +1069,20 @@ function undoOne(db: DatabaseSync, tx: TaskCommandTx, moveId: string, change: Ta
   const event = sql(db, `SELECT seq, from_column, run_id, data_json FROM task_events
     WHERE project_id = ? AND command_id = ? AND task_id = ? AND json_type(data_json, '$.before.position') IS NOT NULL`).get(projectId, moveId, task.id);
   if (!event) throw conflict();
-  const { before, decision, released } = JSON.parse(String(event['data_json'])) as { before: MovedFromState; decision?: string; released?: string | null };
-  if (decision !== undefined || released !== undefined) throw conflict();
+  const { before, decision, released, undoUntil } = JSON.parse(String(event['data_json'])) as
+    { before: MovedFromState; decision?: string; released?: string | null; undoUntil?: string };
+  const accepted = undoUntil !== undefined && tx.at <= undoUntil;
+  if (!accepted && (decision !== undefined || released !== undefined)) throw conflict();
   // Перестановка колонку не меняла и исполнителя не касалась.
   const column = (event['from_column'] ?? task.column) as TaskColumn;
   if (column !== task.column) {
     const run = readOpenRun(db, task.id);
-    if (run && !queued(run, run.id === event['run_id'])) throw conflict();
-    // После переноса карточку отдали команде: разбор и готовое предложение отмена не снимает.
-    if (sql(db, "SELECT 1 FROM flow_proposals WHERE task_id = ? AND state <> 'dismissed'").get(task.id)) throw conflict();
+    if (run && (accepted || !queued(run, run.id === event['run_id']))) throw conflict();
+    // После переноса карточку отдали команде: разбор и готовое предложение отмена не снимает. Принятая команда своё хранит.
+    if (!accepted && sql(db, "SELECT 1 FROM flow_proposals WHERE task_id = ? AND state <> 'dismissed'").get(task.id)) throw conflict();
   }
+
+  const reopened = accepted && event['run_id'] !== null ? reopenRun(db, tx, String(event['run_id'])) : null;
 
   const others = columnSlots(db, projectId, column).filter((slot) => slot.id !== task.id);
   const [above, below] = [before.previousTaskId, before.nextTaskId].map((id) => others.findIndex((slot) => slot.id === id)) as [number, number];
@@ -1074,8 +1101,14 @@ function undoOne(db: DatabaseSync, tx: TaskCommandTx, moveId: string, change: Ta
   saveTask(db, next);
   for (const changed of new Set([task.column, column])) bumpColumnOrder(db, projectId, changed);
   // Сдача, которую перенос снял с приёмки, снова ждёт решения с прежним временем.
-  const data = { undo: Number(event['seq']), after: { position: next.position }, ...(before.submittedAt === undefined ? {} : { submittedAt: before.submittedAt }) };
-  const seq = tx.event({ taskId: task.id, data, ...(column === task.column ? { kind: 'updated' } : { kind: 'column', fromColumn: task.column, toColumn: column }) });
+  const data = {
+    undo: Number(event['seq']), after: { position: next.position }, ...(before.submittedAt === undefined ? {} : { submittedAt: before.submittedAt }),
+    ...(accepted ? { unaccepted: true } : {}),
+  };
+  const held = reopened ? { runId: reopened.id, round: reopened.round } : {};
+  let seq = tx.event({ taskId: task.id, ...held, data, ...(column === task.column ? { kind: 'updated' } : { kind: 'column', fromColumn: task.column, toColumn: column }) });
+  // Уход в Done закончил учёт работы исполнителя над карточкой: назначаем его снова.
+  if (reopened?.owner) seq = tx.event({ kind: 'assigned', taskId: task.id, ...held, data: { taken: reopened.owner } });
   return { projectId, seq, task: next };
 }
 

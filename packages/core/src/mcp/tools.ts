@@ -90,6 +90,7 @@ import { capacityReport, type CapacityReport } from '../work/capacity-report.js'
 import { currentPlanEffect, planEffectOwnsLetter } from '../work/plan-effects.js';
 import { planTasksNext } from '../work/plan-tasks.js';
 import { FLOW_TOOLS, flowTool, isFlowTool, mayUseFlowTools } from './flow-tools.js';
+import { TEAM_TASK_TOOL, teamTaskTool } from './team-task-tool.js';
 import { PLAN_DRAFT_SCHEMA, PLAN_TOOLS, isPlanTool, planTool } from './plan-tools.js';
 import { PLAN_TASKS_TOOL, planTasks } from './plan-tasks.js';
 import { AGENT_SWITCH_UNAVAILABLE, CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, SESSION_CREATION_UNAVAILABLE, createSession, requestAgentSwitch } from './session-tools.js';
@@ -511,6 +512,7 @@ export const TOOLS: Tool[] = [
     inputSchema: { type: 'object', properties: { id: { type: 'string', pattern: '^b-\\d{3,}$' } },
       required: ['id'], additionalProperties: false },
   },
+  TEAM_TASK_TOOL,
   {
     name: 'remember', annotations: WRITES,
     description: 'Propose one lasting project fact, lesson or agreement, with a reason. The human accepts it first, unless they just asked you to remember it: then set onHumanRequest. One short fact per call.',
@@ -2136,6 +2138,7 @@ async function dispatch(
   callId?: string,
 ): Promise<unknown> {
   if (name === 'backlog_list' || name === 'backlog_suggest' || name === 'backlog_take') return backlogTool(context, name, args, callId);
+  if (name === TEAM_TASK_TOOL.name) return teamTaskTool(context, args, callId);
   if (name === 'remember' || name === 'memory_read' || name === 'search_history') return memoryTool(context, name, args);
   if (name === 'propose_agent') return proposeAgentTool(context, args);
   if (name === 'get_map') return getMap(context, args, signal);

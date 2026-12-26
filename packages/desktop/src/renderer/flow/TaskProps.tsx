@@ -79,56 +79,61 @@ function TextField({ label, value, multiline, required, placeholder, className, 
 const control = `${plain} h-[30px] text-[13px] text-foreground`;
 
 /** Свойства — компактные строки «название — значение». */
-export function TaskProps({ projectPath, task, status, save }: { projectPath: string; task: FlowTask; status: string; save: Save }): JSX.Element {
+export function TaskProps({ part, projectPath, task, status, save }: {
+  /** Название с описанием и свойства — разные куски: в полном виде они в разных колонках. */
+  part: 'title' | 'fields'; projectPath: string; task: FlowTask; status: string; save: Save;
+}): JSX.Element {
   const entries = useWorksStore(s => s.entries);
   // Служебные пространства команд не предлагаем; уже выбранное у задачи остаётся в списке.
   const works = entries.filter(entry => entry.projectPath === projectPath && (entry.map.work.flowTask === undefined || entry.map.work.id === task.workId));
   const id = useId();
   const planning = usePlanningData();
   const name = 'text-[12.5px] text-muted-foreground';
-  return (
-    <div className="flex flex-col gap-3">
+  if (part === 'title') {
+    return (
       <div className="flex flex-col gap-1">
         <TextField label={S.board.taskField} value={task.title} required className="-mx-1.5 text-[19px] font-semibold leading-tight"
           save={title => save({ title: title.trim() })} />
         <TextField label={S.board.detailsField} value={task.description} multiline placeholder={S.flow.panel.addDescription}
           className="-mx-1.5 text-sm" save={description => save({ description })} />
       </div>
-      <div className="grid grid-cols-[82px_minmax(0,1fr)] items-center gap-x-2 gap-y-0.5 text-[13px]">
-        <span className={name}>{S.flow.table.status}</span>
-        <span className="px-1.5 py-1">{status}</span>
-        <label className={name} htmlFor={`${id}-priority`}>{S.flow.panel.priority}</label>
-        <select id={`${id}-priority`} className={control} value={task.priority} data-task-field="priority"
-          onChange={event => { void save({ priority: event.target.value as FlowTask['priority'] }); }}>
-          {(['urgent', 'high', 'medium', 'low', 'none'] as const).map(value => (
-            <option key={value} value={value}>{value === 'none' ? S.flow.panel.none : S.flow.priority[value]}</option>
-          ))}
-        </select>
-        <label className={name} htmlFor={`${id}-due`}>{S.flow.panel.due}</label>
-        <input id={`${id}-due`} type="date" className={control} value={task.dueDate ?? ''} data-task-field="due"
-          onChange={event => { void save({ dueDate: event.target.value === '' ? null : event.target.value }); }} />
-        {([
-          ['goalId', 'goal', planning.goals, task.goalId, S.flow.view.goal, S.flow.view.noGoal],
-          ['cycleId', 'cycle', planning.cycles, task.cycleId, S.flow.view.cycle, S.flow.view.noCycle],
-        ] as const).map(([key, field, list, value, title, none]) => list !== null && (
-          <Fragment key={key}>
-            <label className={name} htmlFor={`${id}-${field}`}>{title}</label>
-            <select id={`${id}-${field}`} className={control} value={value ?? ''} data-task-field={field}
-              onChange={event => { void save({ [key]: event.target.value === '' ? null : event.target.value }); }}>
-              <option value="">{none}</option>
-              {/* Завершённый цикл виден, только если задача в нём: добавить в него нельзя. */}
-              {list.filter(item => item.id === value || !('state' in item) || item.state !== 'closed').map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </select>
-          </Fragment>
+    );
+  }
+  return (
+    <div className="grid grid-cols-[82px_minmax(0,1fr)] items-center gap-x-2 gap-y-0.5 text-[13px]">
+      <span className={name}>{S.flow.table.status}</span>
+      <span className="px-1.5 py-1">{status}</span>
+      <label className={name} htmlFor={`${id}-priority`}>{S.flow.panel.priority}</label>
+      <select id={`${id}-priority`} className={control} value={task.priority} data-task-field="priority"
+        onChange={event => { void save({ priority: event.target.value as FlowTask['priority'] }); }}>
+        {(['urgent', 'high', 'medium', 'low', 'none'] as const).map(value => (
+          <option key={value} value={value}>{value === 'none' ? S.flow.panel.none : S.flow.priority[value]}</option>
         ))}
-        <label className={name} htmlFor={`${id}-workspace`}>{S.flow.panel.workspace}</label>
-        <select id={`${id}-workspace`} className={control} value={task.workId ?? ''} data-task-field="workspace"
-          onChange={event => { void save({ workId: event.target.value === '' ? null : event.target.value }); }}>
-          <option value="">{S.flow.panel.none}</option>
-          {task.workId !== null && !works.some(entry => entry.map.work.id === task.workId) && <option value={task.workId}>{task.workId}</option>}
-          {works.map(entry => <option key={entry.map.work.id} value={entry.map.work.id}>{entry.map.work.title}</option>)}
-        </select>
-      </div>
+      </select>
+      <label className={name} htmlFor={`${id}-due`}>{S.flow.panel.due}</label>
+      <input id={`${id}-due`} type="date" className={control} value={task.dueDate ?? ''} data-task-field="due"
+        onChange={event => { void save({ dueDate: event.target.value === '' ? null : event.target.value }); }} />
+      {([
+        ['goalId', 'goal', planning.goals, task.goalId, S.flow.view.goal, S.flow.view.noGoal],
+        ['cycleId', 'cycle', planning.cycles, task.cycleId, S.flow.view.cycle, S.flow.view.noCycle],
+      ] as const).map(([key, field, list, value, title, none]) => list !== null && (
+        <Fragment key={key}>
+          <label className={name} htmlFor={`${id}-${field}`}>{title}</label>
+          <select id={`${id}-${field}`} className={control} value={value ?? ''} data-task-field={field}
+            onChange={event => { void save({ [key]: event.target.value === '' ? null : event.target.value }); }}>
+            <option value="">{none}</option>
+            {/* Завершённый цикл виден, только если задача в нём: добавить в него нельзя. */}
+            {list.filter(item => item.id === value || !('state' in item) || item.state !== 'closed').map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+        </Fragment>
+      ))}
+      <label className={name} htmlFor={`${id}-workspace`}>{S.flow.panel.workspace}</label>
+      <select id={`${id}-workspace`} className={control} value={task.workId ?? ''} data-task-field="workspace"
+        onChange={event => { void save({ workId: event.target.value === '' ? null : event.target.value }); }}>
+        <option value="">{S.flow.panel.none}</option>
+        {task.workId !== null && !works.some(entry => entry.map.work.id === task.workId) && <option value={task.workId}>{task.workId}</option>}
+        {works.map(entry => <option key={entry.map.work.id} value={entry.map.work.id}>{entry.map.work.title}</option>)}
+      </select>
     </div>
   );
 }

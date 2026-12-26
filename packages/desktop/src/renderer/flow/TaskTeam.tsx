@@ -3,6 +3,7 @@
  * любое действие отвечает свежим — его и показываем. Что делать по каждой остановке, рисуют `Proposal` и `TaskFlow`.
  */
 import { useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import type { TaskFlowView } from '@parley/protocol';
 import type { FlowProposalContent } from '@parley/core';
 import type { ParleyBridge } from '../../shared/bridge.js';
@@ -10,22 +11,26 @@ import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
 import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-target.js';
 import { Button } from '../ui/button.js';
+import { ChangeTeam } from './ChangeTeam.js';
 import { Discussion, implementQuestion } from './Discussion.js';
 import { FlowCopies } from './FlowCopies.js';
 import { MoveDialog } from './MoveDialog.js';
 import { Proposal } from './Proposal.js';
 import { stopText } from './stop-text.js';
 import { Send, TaskFlow, type FlowStop, type TaskFlowActions } from './TaskFlow.js';
-import type { MoveAnswer, MoveQuestion } from './task-actions.js';
+import { TaskWork } from './TaskWork.js';
+import { offerAcceptUndo, type MoveAnswer, type MoveQuestion } from './task-actions.js';
 import type { FlowTask } from './task-model.js';
 
 type Answer = MoveAnswer | null;
 type Command = { projectId: string; commandId: string; taskId: string };
 
-export function TaskTeam({ bridge, projectPath, task, seq }: {
+export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
   bridge: ParleyBridge; projectPath: string; task: FlowTask;
   /** Позиция журнала проекта: движок двигает её, и состояние читается заново. */
   seq: number;
+  /** Панель раскрыта на всю область: схема этапов, помощники, круги и журнал. */
+  wide?: boolean | undefined;
 }): JSX.Element | null {
   const [view, setView] = useState<TaskFlowView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -98,6 +103,12 @@ export function TaskTeam({ bridge, projectPath, task, seq }: {
     const shown = latest.current!;
     return { ...command(), runId: shown.run!.id, codeSha: shown.run!.headSha!, criteriaVersion: shown.criteriaVersion };
   };
+  const accept = async (shown: ReturnType<typeof result> & { branchSha?: string | null }): Promise<void> => {
+    await apply(bridge.call('tasks.flow.accept', shown));
+    offerAcceptUndo(() => {
+      void bridge.call('tasks.undoMove', { projectId, commandId: crypto.randomUUID(), moveCommandId: shown.commandId }).catch(() => toast(S.flow.panel.conflict));
+    });
+  };
   /** Ветку сдвинули после проверки: без слова человека ничего не принимаем и не продолжаем. */
   const moved = (failure: unknown): { branchSha: string | null } | null => {
     const { data } = decodeIpcError(failure);
@@ -134,12 +145,12 @@ export function TaskTeam({ bridge, projectPath, task, seq }: {
     onAccept: async ({ sha, criteriaVersion }) => {
       const shown = { ...result(), codeSha: sha, criteriaVersion };
       try {
-        await apply(bridge.call('tasks.flow.accept', shown));
+        await accept(shown);
       } catch (failure) {
         const branch = moved(failure);
         if (branch === null) throw failure;
         if (await ask({ title: S.flow.team.branchMoved, text: decodeIpcError(failure).message, note: false, confirm: S.flow.team.acceptChecked }) === null) return;
-        await apply(bridge.call('tasks.flow.accept', { ...shown, commandId: crypto.randomUUID(), branchSha: branch.branchSha }));
+        await accept({ ...shown, commandId: crypto.randomUUID(), branchSha: branch.branchSha });
       }
     },
     onReturn: async remark => {
@@ -223,9 +234,20 @@ export function TaskTeam({ bridge, projectPath, task, seq }: {
       )}
       {/* Отпущенный после Stop или отказа запуск ничего не держит и ни о чём не говорит. */}
       {analysis && talk}
-      {run !== null && !(run.releasedAt !== null && (run.state === 'stopping' || analysis)) && (
-        <TaskFlow run={run} criteriaVersion={view.criteriaVersion} attempts={view.attempts.filter(item => item.stage !== 'parse')} criteria={view.criteria}
-          checks={view.checks} questions={view.questions} result={view.result} returns={view.returns} agents={agents} actions={run.releasedAt === null ? actions : {}} />
+      {run !== null && !(run.releasedAt !== null && run.state === 'stopping') && (() => {
+        // Остановленный или прочитанный анализ целиком показывает `talk`.
+        const flow = !(analysis && run.releasedAt !== null) && (
+          <TaskFlow run={run} criteriaVersion={view.criteriaVersion} attempts={view.attempts.filter(item => item.stage !== 'parse')} criteria={view.criteria}
+            checks={view.checks} questions={view.questions} result={view.result} returns={view.returns} agents={agents} actions={run.releasedAt === null ? actions : {}}
+            full={wide} />
+        );
+        return wide ? <TaskWork bridge={bridge} projectPath={projectPath} task={taskRef.current} seq={seq} view={view} run={run} agents={agents}>{flow}</TaskWork> : flow;
+      })()}
+      {run !== null && (
+        <ChangeTeam key={run.id} run={run} attempts={view.attempts} criteria={view.criteria} agents={agents}
+          onStages={(stages, attemptId) => apply(bridge.call('tasks.flow.change', { ...command(), runId: run.id, attemptId, stages }))}
+          onCriterion={criteria => apply(bridge.call('tasks.flow.criteria', { ...command(), version: taskRef.current.version, criteria }))}
+          onResume={() => apply(bridge.call('tasks.flow.resume', { ...command(), version: taskRef.current.version, runId: run.id }))} />
       )}
       {!analysis && talk}
       <FlowCopies bridge={bridge} projectId={projectId} taskId={taskId} copies={view.copies ?? []}

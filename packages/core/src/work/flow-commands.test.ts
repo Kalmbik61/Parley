@@ -10,8 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WORK_DB_FILE, closeWorkDb, workDb } from './db.js';
 import type { FlowEffect } from './flow-effects.js';
 import {
-  acceptFlow, answerFlow, askFlow, beginFlowProcess, beginFlowStage, changeFlowCriteria, closeFlowFindings, continueFlow, dismissFlowProposal, editFlowProposal, finishFlowStage, finishFlowStop,
-  flowAttemptListens, implementFlow, interruptedFlowStarts, keepFlowCopy, publishFlow, readFlowProcessStep, readFlowStep, recordFlowAttempt, recordFlowProcess, remindFlow, requestFlow, returnFlow, startFlow,
+  acceptFlow, answerFlow, askFlow, beginFlowProcess, beginFlowStage, canResumeFlow, changeFlowCriteria, changeFlowStages, closeFlowFindings, continueFlow, dismissFlowProposal, editFlowProposal, finishFlowStage, finishFlowStop,
+  flowAttemptListens, flowHold, implementFlow, interruptedFlowStarts, keepFlowCopy, publishFlow, readFlowProcessStep, readFlowStep, recordFlowAttempt, recordFlowProcess, remindFlow, requestFlow, resumeFlow, returnFlow, splitFlow, startFlow,
   stopFlow, submitFlow, waitFlow,
   type FlowContinue, type FlowLaunch, type FlowReturnSeen, type FlowSubmit,
 } from './flow-commands.js';
@@ -23,7 +23,7 @@ import { readAttention, snoozeAttention } from './task-attention.js';
 import { addSession, transitionSession } from './map.js';
 import { resetProjectContextCache } from './project-context.js';
 import { createWork, updateMap, writeLocked } from './store.js';
-import { createTask, moveTask, readTaskMoveStates, releaseTask, reservePlanTasks, removeTask, takeTask, type TaskCommand, type TaskOwner } from './task-commands.js';
+import { createTask, moveTask, readTaskMoveStates, releaseTask, reservePlanTasks, removeTask, takeTask, undoTaskMove, type TaskCommand, type TaskOwner } from './task-commands.js';
 import { decideTaskMove } from './task-move.js';
 import type { Task } from './task-model.js';
 import { endTaskSegments, startTaskSegments } from './task-events.js';
@@ -712,6 +712,38 @@ describe('Return и Stop', () => {
     expect(readOpenRun(db, taskId)?.id).toBe(next.id);
   });
 
+  it('отмена приёмки возвращает в Review тот же запуск, ничего не запуская: дальше можно принять или вернуть', async () => {
+    const { taskId, runId, seen } = await published();
+    const [task, before, summary, planned] = [now(taskId), run(runId), readTaskMoveStates(db, projectId).get(taskId), effects()];
+    const by = command();
+    await acceptFlow(db, by, seen);
+    closeWorkDb();
+    db = workDb();
+    const { task: back } = await undoTaskMove(db, command(), by.commandId, () => false);
+    expect(back).toEqual({ ...task, position: expect.any(Number), version: task.version + 2, updatedAt: expect.any(String) });
+    expect([run(runId), readTaskMoveStates(db, projectId).get(taskId), effects(), readFlowStep(db, runId)]).toEqual([before, summary, planned, null]);
+    const [accept, undo] = readFlowDecisions(db, taskId).slice(-2);
+    expect([accept, undo]).toMatchObject([{ kind: 'accept', undoUntil: expect.any(String) }, { kind: 'undo', undoesId: accept!.id, codeSha: 'sha-1', actor: 'human' }]);
+    expect(readAttention(db, projectId).items).toMatchObject([{ kind: 'result', taskId }]);
+    const second = command();
+    await acceptFlow(db, second, seen);
+    await undoTaskMove(db, command(), second.commandId, () => false);
+    expect(readFlowDecisions(db, taskId).slice(-2).map(({ id, kind, undoesId }) => [kind, kind === 'undo' ? undoesId : id])).toEqual(
+      ['accept', 'undo'].map((kind) => [kind, readFlowDecisions(db, taskId).findLast((one) => one.kind === 'accept')!.id]));
+    expect((await returnFlow(db, command(), { ...seen, version: now(taskId).version }, 'Dates too')).run).toMatchObject({ id: runId, round: 2, state: 'working' });
+  });
+
+  it('возврат после приёмки начал новый запуск — приёмку уже не отменить', async () => {
+    const { taskId, seen } = await published();
+    const by = command();
+    await acceptFlow(db, by, seen);
+    const { run: next } = await returnFlow(db, command(), { ...seen, version: now(taskId).version, column: 'done' }, 'Dates too');
+    const before = dump();
+    await expect(undoTaskMove(db, command(), by.commandId, () => true)).rejects.toMatchObject(conflict);
+    expect(dump()).toEqual(before);
+    expect(readOpenRun(db, taskId)?.id).toBe(next.id);
+  });
+
   it('Accept и Return одной сдачи с двух соединений: проходит один, Return из старого вида круг не открывает', async () => {
     const { seen } = await published();
     const results = await Promise.allSettled([acceptFlow(db, command(), seen), returnFlow(other, command(), seen, 'Dates too')]);
@@ -819,6 +851,179 @@ describe('Return и Stop', () => {
       await expect(stopFlow(db, by, runId, 'done')).rejects.toMatchObject(forbidden);
       await expect(changeFlowCriteria(db, by, change(taskId), [{ text: 'x' }])).rejects.toMatchObject(forbidden);
     }
+  });
+});
+
+describe('правка идущей команды (7.8а)', () => {
+  const swap = (stage: FlowStage, was: string | null, agent: string | null) => ({ stage, was, agent });
+  const edit = (runId: string, attemptId: string | null, ...changes: ReturnType<typeof swap>[]) =>
+    changeFlowStages(db, command(), { taskId: run(runId).taskId, runId, attemptId }, changes);
+  const team = (runId: string) => run(runId).stages.map(({ stage: name, agent: by }) => `${name}:${by}`);
+
+  it('меняются только не начатые этапы: идущий и увиденный не таким — отказ без следов', async () => {
+    const { runId } = await started();
+    const id = await stage(runId, 'develop');
+    expect(flowHold(db, run(runId))).toEqual({ attemptId: id, stages: ['develop'], droppable: false });
+    const before = dump();
+    await expect(edit(runId, null, swap('develop', 'dev', 'ann'))).rejects.toMatchObject(conflict);
+    await expect(edit(runId, id, swap('develop', 'dev', 'ann'))).rejects.toMatchObject(conflict);
+    await expect(edit(runId, null, swap('test', 'other', 'ann'))).rejects.toMatchObject(conflict);
+    await expect(edit(runId, null, swap('develop', 'dev', null))).rejects.toMatchObject({ code: 'task-invalid' });
+    await expect(changeFlowStages(db, system(), { taskId: run(runId).taskId, runId, attemptId: null }, [swap('test', 'dev', null)])).rejects.toMatchObject({ code: 'task-forbidden' });
+    expect(dump()).toEqual(before);
+
+    // «Ревью поручи Аналитику, без тестов».
+    await edit(runId, null, swap('review', 'dev', 'ann'), swap('test', 'dev', null));
+    expect(team(runId)).toEqual(['develop:dev', 'review:ann']);
+    expect(run(runId).stages[1]).toMatchObject({ namedByHuman: true, spares: [] });
+    await submitFlow(db, agent(id), submission(run(runId).taskId, id));
+    await finishFlowStage(db, system(), id, 'sha-1');
+    expect(readFlowStep(db, runId)).toEqual({ kind: 'stage', stage: 'review' });
+  });
+
+  it('правка в момент начала этапа: проходит либо она, либо начало', async () => {
+    for (const editFirst of [true, false]) {
+      const { runId } = await started();
+      const begin = () => beginFlowStage(db, system(), { runId, stage: 'develop', headSha: 'sha-0' }, launch());
+      const change = () => changeFlowStages(other, command(), { taskId: run(runId).taskId, runId, attemptId: null }, [swap('develop', 'dev', 'ann')]);
+      const results = await Promise.allSettled(editFirst ? [change(), begin()] : [begin(), change()]);
+      expect(results.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+      const began = readFlowAttempts(db, run(runId).taskId).some(({ runId: of }) => of === runId);
+      expect(team(runId)[0]).toBe(began ? 'develop:dev' : 'develop:ann');
+    }
+  });
+
+  it('остановившийся этап отдают другому: прежняя попытка закрывается, новую ведёт новый агент', async () => {
+    const { runId } = await started();
+    const id = await stage(runId, 'develop');
+    await recordFlowAttempt(db, system(), id, 'die');
+    await expect(edit(runId, null, swap('develop', 'dev', 'ann'))).rejects.toMatchObject(conflict);
+    await edit(runId, id, swap('develop', 'dev', 'ann'));
+    expect(effects('cancel')).toEqual([{ kind: 'cancel', attemptId: id }]);
+    expect(flowHold(db, run(runId))).toBeNull();
+    await recordFlowAttempt(db, system(), id, 'cancel');
+    expect(run(runId)).toMatchObject({ state: 'working', waits: [] });
+    const at = { runId, stage: 'develop' as const, headSha: 'sha-0' };
+    await expect(beginFlowStage(db, system(), at, launch('dev'))).rejects.toMatchObject(conflict);
+    // Задание писали, а карточку или состав тем временем поменяли.
+    const written = { version: now(run(runId).taskId).version, stages: run(runId).stages };
+    for (const old of [{ ...written, version: written.version - 1 }, { ...written, stages: [] }]) {
+      await expect(beginFlowStage(db, system(), { ...at, written: old }, launch('ann'))).rejects.toMatchObject(conflict);
+    }
+    expect((await beginFlowStage(db, system(), { ...at, written, baseSha: 'sha-half' }, launch('ann'))).attempt).toMatchObject({ agent: 'ann', number: 2, baseSha: 'sha-half' });
+  });
+
+  it('ждём лимит — тоже можно; неготовый агент заменён — ожидание снято', async () => {
+    const { taskId, runId } = await started();
+    const id = await stage(runId, 'develop');
+    const at = { taskId, runId };
+    await waitFlow(db, system(), at, { reason: 'limit', attemptId: id, resetAt: null });
+    expect(flowHold(db, run(runId))?.droppable).toBe(true);
+    await waitFlow(db, system(), at, { reason: 'limit', attemptId: id, resetAt: null }, false);
+    await submitFlow(db, agent(id), submission(taskId, id));
+    await finishFlowStage(db, system(), id, 'sha-1');
+    await waitFlow(db, system(), at, { reason: 'setup', stage: 'test', agent: 'dev', detail: 'Sign in' });
+    await edit(runId, null, swap('review', 'dev', 'ann'));
+    expect(kinds(runId)).toEqual(['setup']);
+    await edit(runId, null, swap('test', 'dev', 'ann'));
+    expect(run(runId)).toMatchObject({ state: 'working', waits: [] });
+  });
+
+  it('идёт ревью: тесты не добавить и не убрать; вопрос о непроверенном снимает уход тестировщика', async () => {
+    const { runId } = await started();
+    await develop(runId, 'sha-1');
+    await test(runId, 'pass', 'not-checked');
+    expect(kinds(runId)).toEqual(['question']);
+    await edit(runId, null, swap('test', 'dev', null));
+    expect(run(runId)).toMatchObject({ state: 'working', waits: [] });
+    expect(readFlowQuestions(db, run(runId).taskId)[0]).toMatchObject({ state: 'withdrawn', withdrawnReason: 'stages-changed' });
+    await stage(runId, 'review');
+    await expect(edit(runId, null, swap('test', null, 'ann'))).rejects.toMatchObject(conflict);
+  });
+
+  it('условие добавили во время тестов: проверка повторяется один раз, состав прежний', async () => {
+    const { taskId, runId } = await started();
+    await develop(runId, 'sha-1');
+    const id = await stage(runId, 'test');
+    await changeFlowCriteria(db, command(), change(taskId), [...criteria(taskId).map(({ id: known, text }) => ({ id: known, text })), { text: 'Dates' }]);
+    expect(effects('cancel')).toEqual([{ kind: 'cancel', attemptId: id }]);
+    await recordFlowAttempt(db, system(), id, 'cancel');
+    await test(runId);
+    expect(readFlowStep(db, runId)).toEqual({ kind: 'stage', stage: 'review' });
+  });
+});
+
+describe('продолжение остановленного (7.8а)', () => {
+  async function stop(runId: string, to: 'backlog' | 'done' = 'backlog'): Promise<void> {
+    await stopFlow(db, command(), runId, to);
+    await finishFlowStop(db, system(), runId);
+  }
+
+  it('идёт дальше с того же места тем же составом; счёт неудач новый, повторно прежний запуск не продолжить', async () => {
+    const { taskId, runId } = await started();
+    await expect(resumeFlow(db, command(), change(taskId), runId)).rejects.toMatchObject({ code: 'task-conflict' });
+    for (const sha of ['sha-1', 'sha-2']) {
+      await develop(runId, sha);
+      await test(runId, 'pass', 'fail');
+    }
+    await develop(runId, 'sha-3');
+    await stop(runId);
+    expect(canResumeFlow(db, run(runId))).toBe(true);
+    const { run: next, task } = await resumeFlow(db, command(), change(taskId), runId);
+    expect(task).toMatchObject({ column: 'in-progress', closed: null });
+    expect(next).toMatchObject({ previousRunId: runId, round: 1, headSha: 'sha-3', state: 'working', stages: run(runId).stages });
+    expect(readFlowStep(db, next.id)).toEqual({ kind: 'stage', stage: 'test' });
+    await test(next.id, 'pass', 'fail');
+    expect(readFlowStep(db, next.id)).toEqual({ kind: 'stage', stage: 'develop' });
+    await expect(resumeFlow(db, command(), change(taskId), runId)).rejects.toMatchObject(conflict);
+  });
+
+  it('непроверенное проверяется снова; принятое и новый Start не продолжают; закрытую карточку открывает', async () => {
+    const { taskId, runId } = await started();
+    await develop(runId, 'sha-1');
+    await test(runId, 'pass', 'not-checked');
+    await stop(runId, 'done');
+    const { run: next } = await resumeFlow(db, command(), change(taskId), runId);
+    expect(now(taskId)).toMatchObject({ column: 'in-progress', closed: null });
+    expect(readFlowStep(db, next.id)).toEqual({ kind: 'stage', stage: 'test' });
+    await stop(next.id);
+    await startFlow(db, command(), change(taskId), begun(taskId));
+    await expect(resumeFlow(db, command(), change(taskId), next.id)).rejects.toMatchObject({ code: 'task-conflict' });
+    const accepted = await published();
+    await acceptFlow(db, command(), accepted.seen);
+    expect(canResumeFlow(db, run(accepted.runId))).toBe(false);
+    await expect(resumeFlow(db, command(), change(accepted.taskId), accepted.runId)).rejects.toMatchObject(conflict);
+  });
+});
+
+describe('части (7.9а.1)', () => {
+  const part = (id: string, ...after: string[]) => ({ id, title: `Part ${id}`, criterionIds: [], after });
+  async function build(runId: string, id: string, sha: string): Promise<void> {
+    const { attempt } = await beginFlowStage(db, system(), { runId, stage: 'develop', part: id, headSha: run(runId).headSha! }, launch());
+    await begin(attempt.id);
+    await submitFlow(db, agent(attempt.id), submission(run(runId).taskId, attempt.id));
+    await finishFlowStage(db, system(), attempt.id, sha);
+  }
+
+  it('идут по порядку, готовая не повторяется и после Stop; проверки — после последней, возврат — по всей задаче', async () => {
+    const { taskId, runId } = await started();
+    await expect(splitFlow(db, system(), runId, [part('a', 'b'), part('b', 'a')])).rejects.toMatchObject({ code: 'flow-invalid' });
+    await splitFlow(db, system(), runId, [part('b', 'a'), part('a')]);
+    await expect(splitFlow(db, system(), runId, [part('c')])).rejects.toMatchObject(conflict);
+    const at = { runId, stage: 'develop' as const, headSha: 'sha-0' };
+    for (const wrong of [at, { ...at, part: 'b' }]) await expect(beginFlowStage(db, system(), wrong, launch())).rejects.toMatchObject(conflict);
+    await build(runId, 'a', 'sha-1');
+    expect(readFlowStep(db, runId)).toEqual({ kind: 'stage', stage: 'develop', part: 'b' });
+
+    await stopFlow(db, command(), runId, 'backlog');
+    await finishFlowStop(db, system(), runId);
+    const { run: next } = await resumeFlow(db, command(), change(taskId), runId);
+    expect(next.parts.map(({ id }) => id)).toEqual(['a', 'b']);
+    await build(next.id, 'b', 'sha-2');
+    await test(next.id, 'fail');
+    expect(readFlowStep(db, next.id)).toEqual({ kind: 'stage', stage: 'develop' });
+    await develop(next.id, 'sha-3');
+    expect(readFlowStep(db, next.id)).toEqual({ kind: 'stage', stage: 'test' });
   });
 });
 
@@ -997,7 +1202,7 @@ describe('анализ (7.9б)', () => {
     expect(now(taskId).column).toBe('review');
     expect(run(runId)).toMatchObject({ state: 'review', route: 'analysis', branch: null, branchSha: null, headSha: 'sha-0' });
     expect(readFlowFindings(db, taskId)).toMatchObject({ runId, findings: FINDINGS });
-    expect(readFlowDiscussion(db, taskId, runId).map(({ part }) => part)).toEqual(['position:1', 'position:2', 'position:3', 'reply:2', 'reply:3']);
+    expect(readFlowDiscussion(db, readFlowRun(db, runId)!).map(({ part }) => part)).toEqual(['position:1', 'position:2', 'position:3', 'reply:2', 'reply:3']);
     expect(readTaskMoveStates(db, projectId).get(taskId)).toMatchObject({ analysis: true, route: 'analysis', submitted: true });
     expect(readAttention(db, projectId).items).toMatchObject([{ taskId, kind: 'findings', text: 'Take the first' }]);
   });
@@ -1078,6 +1283,38 @@ describe('анализ (7.9б)', () => {
     await finishFlowStop(db, system(), runId);
     expect(now(taskId)).toMatchObject({ column: 'done', closed: { kind: 'manual' } });
     expect(readTaskMoveStates(db, projectId).get(taskId)).toMatchObject({ route: 'analysis' });
+  });
+
+  it('продолженный анализ не повторяет сказанного, а готовые выводы сразу возвращаются в Review', async () => {
+    const { taskId, runId } = await analysed();
+    const halt = async (id: string, to: 'backlog' | 'done') => {
+      await stopFlow(db, command(), id, to);
+      await finishFlowStop(db, system(), id);
+    };
+    const resume = async (id: string) => (await resumeFlow(db, command(), change(taskId), id));
+    await turn(runId);
+    await turn(runId);
+    await halt(runId, 'backlog');
+    const second = (await resume(runId)).run.id;
+    expect(run(second)).toMatchObject({ route: 'analysis', previousRunId: runId });
+    expect(readFlowStep(db, second)).toEqual({ kind: 'stage', stage: 'discuss', part: 'reply:2' });
+    await turn(second);
+    expect(readFlowDiscussion(db, run(second)).map(({ part }) => part)).toEqual(['position:1', 'position:2', 'reply:2']);
+    const attemptId = await turn(second);
+    await halt(second, 'done');
+
+    const third = await resume(second);
+    expect(third).toMatchObject({ task: { column: 'review', closed: null }, run: { state: 'review' } });
+    const seen = { ...change(taskId), runId: third.run.id, column: 'review' as const };
+    await implementFlow(db, command(), seen, chosen(attemptId), 'sha-0');
+    expect(now(taskId).column).toBe('backlog');
+  });
+
+  it('состав идущего анализа не меняют и на части его не делят', async () => {
+    const { taskId, runId } = await analysed();
+    await expect(changeFlowStages(db, command(), { taskId, runId, attemptId: null }, [{ stage: 'test', was: null, agent: 'dev' }])).rejects.toMatchObject(conflict);
+    await expect(splitFlow(db, system(), runId, [{ id: 'a', title: 'A', criterionIds: [], after: [] }])).rejects.toMatchObject(conflict);
+    expect(run(runId)).toMatchObject({ stages: talkers(), parts: [] });
   });
 
   it('человек сам меняет маршрут предложения, а «Анализ и изменение» пока закрыт', async () => {

@@ -272,9 +272,10 @@ export const taskMethodSchemas = {
     && (value.previousTaskId === undefined || value.previousTaskId !== value.nextTaskId)
     && (value.note !== undefined) === (value.requires?.includes('return-note') ?? false)),
   /**
-   * Отмена переноса или перестановки: `moveCommandId` — ключ того `tasks.move`, `commandId` — новый ключ самой отмены.
-   * Возвращает колонку, прежних соседей и закрытие, правило колонки не запускает. `task-conflict` — карточку с тех пор меняли
-   * или взяли в работу, а также после `stop-run`, `withdraw`, `accept` и `return-note`: у такого переноса отмены нет.
+   * Отмена переноса, перестановки или приёмки: `moveCommandId` — ключ того `tasks.move` или `tasks.flow.accept`, `commandId` —
+   * новый ключ самой отмены. Возвращает колонку, прежних соседей и закрытие, правило колонки не запускает. Приёмку отменяет 8
+   * секунд: та же сдача снова в Review у прежнего исполнителя, а если он закрылся — без него. `task-conflict` — карточку с тех
+   * пор меняли или взяли в работу, 8 секунд прошли, а также после `stop-run`, `withdraw` и `return-note`: у такого переноса отмены нет.
    */
   'tasks.undoMove': z.strictObject({ ...command, moveCommandId: id }).refine(value => value.moveCommandId !== value.commandId),
   /**

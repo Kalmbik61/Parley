@@ -95,6 +95,10 @@ export interface FlowBriefInput {
   /** Замечания прошлой проверки или Return и подсказка человека. */
   remarks?: readonly string[];
   hint?: string;
+  /** В папке уже лежит несданная работа остановленного разработчика. */
+  unfinished?: boolean;
+  /** Разработчику одной части: какая она по счёту, что в ней и какие уже готовы. */
+  part?: { title: string; criterionIds: readonly string[]; number: number; total: number; done: readonly string[] };
   /** Что человек уже ответил команде об этой задаче. */
   answers?: readonly FlowAnswer[];
   /** Ревьюеру без тестов: критерии проверяет он. */
@@ -137,6 +141,14 @@ export function buildFlowBrief(input: FlowBriefInput): string {
   if (input.criteria.length > 0) {
     parts.push(section(input.talk ? 'The answer must cover' : 'Criteria', input.criteria.map((criterion, i) => `${i + 1}. [${criterion.id}] ${criterion.text}`).join('\n')));
   }
+  if (input.part) {
+    const { title, criterionIds, number, total, done } = input.part;
+    parts.push(section('Your part', [`The task is done in ${total} parts, one after another. You do part ${number}: ${title}.`,
+      ...(criterionIds.length > 0 ? [`It has to meet ${criterionIds.map((id) => `[${id}]`).join(', ')}.`] : []),
+      ...(done.length > 0 ? [`Already in your folder: ${done.join('; ')}.`] : []),
+      ...(number < total ? ['Leave the rest to the next parts.'] : []), 'The whole task is checked after the last part.'].join('\n')));
+  }
+  if (input.unfinished) parts.push(section('Unfinished work', 'The developer before you was stopped before handing in. What they had done is already in your folder, in the last commit. Check it and go on from there.'));
   if (input.answers?.length) parts.push(section('Answers from the person', answered(input.answers)));
   if (input.remarks?.length) parts.push(section('Fix these', input.remarks.map((remark) => `- ${remark}`).join('\n')));
   if (input.hint) parts.push(section('Hint from the person', input.hint));
