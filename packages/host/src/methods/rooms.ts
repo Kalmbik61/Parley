@@ -14,14 +14,13 @@ import {
   renameHumanRoom,
   reopenHumanRoom,
   resolveRoomProposal,
-  resumeAutonomousPlan,
   sendHumanLetter,
   setHumanRoomLead,
   setHumanRoomOwner,
 } from '../rooms/rooms-service.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
 
-import { ENGINE, HUMAN, updateMap, workExists, setRoomMode, requireOpenRoom, lateDefect, liveLead,
+import { HUMAN, updateMap, workExists, setRoomMode, liveLead,
   cancelRoomPlan, updatePlanItem, submitPlanItem, verifyPlanItem, capturePlanNotice,
   reservePlanEffects, reconcileRoomPlans, readMap, summarizePlanEffects, PlanConflictError, RoomRuleError } from '@parley/core';
 import type { PlanMethodName, PlanMethodParams, PlanActionResult } from '@parley/protocol';
@@ -102,11 +101,6 @@ export const roomsResolveProposal: Handler<'rooms.resolveProposal'> = async (par
   messageId: await resolveRoomProposal(params),
 });
 
-export const plansResumeAutonomous: Handler<'plans.resumeAutonomous'> = async params => {
-  await resumeAutonomousPlan(params);
-  return { ok: true };
-};
-
 class NoChange extends Error {}
 export function createPlanHandlers(effects: PlanEffectsService, sessions: Pick<SessionsService, 'close'>): { [M in PlanMethodName]: Handler<M> } {
   async function mutate<M extends PlanMethodName>(name: M, params: PlanMethodParams<M>): Promise<PlanActionResult> {
@@ -149,27 +143,6 @@ export function createPlanHandlers(effects: PlanEffectsService, sessions: Pick<S
             }
             case 'plans.verify': {
               const input = params as PlanMethodParams<'plans.verify'>;
-              const index = map.plans?.findIndex(plan => plan.id === input.planId) ?? -1;
-              const plan = map.plans?.[index];
-              if (plan?.mode === 'autonomous' && input.verdict === 'returned') {
-                if (plan.rev !== input.rev || !['active', 'completing', 'completed'].includes(plan.status)) throw new PlanConflictError();
-                const room = requireOpenRoom(map, plan.roomId);
-                const attempt = plan.autonomous?.attempts.findLast(row => row.item === input.item && row.status === 'integrated');
-                if (!attempt || !input.note.trim()) throw new RoomRuleError('verified attempt and return reason required');
-                const reopened = structuredClone(plan);
-                if (reopened.status === 'completed') {
-                  reopened.status = 'active'; reopened.completedAt = null; reopened.completionSummary = null;
-                }
-                const result = lateDefect(reopened, room, { actor: ENGINE, rev: input.rev, now: new Date().toISOString(), attemptId: attempt.id, reason: input.note });
-                if (plan.status === 'completed') {
-                  if (plan.rev === Number.MAX_SAFE_INTEGER) throw new PlanConflictError();
-                  result.plan.rev++;
-                  result.plan.items.find(item => item.id === input.item)!.log.push({ at: new Date().toISOString(), by: HUMAN, status: 'returned', note: `reopened by human (late defect): rev ${plan.rev} → ${result.plan.rev}; item ${input.item}; ${input.note}` });
-                }
-                map.plans![index] = result.plan;
-                map.rooms[map.rooms.indexOf(room)] = result.room;
-                break;
-              }
               verifyPlanItem(map,letters,input.planId,input.rev,input.item,HUMAN,input.verdict,input.note); break;
             }
             case 'plans.cancel': {

@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  isEngineSession,
   AGENT_TOOLS_PATH,
   ALIVE_STATES,
   ASSISTANT_MIN_VERSIONS,
@@ -2302,7 +2303,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
         const session = map?.sessions.find((entry) => entry.id === sessionId);
         if (!map || !session) return null;
         const live = sessionsService.live({ projectPath, workId, sessionId }) === true;
-        const engine = session.workspace !== undefined && session.workspace !== null;
+        const engine = isEngineSession(session);
         return { workArchived: map.work.status === 'archived', lifecycle: session.lifecycle, live, engine };
       },
       // Свежая карта, не снимок (правки 21): комната могла уйти в автономный прогон или работа — в архив после снимка.
@@ -2323,7 +2324,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
         if (!map) return null;
         const inRun = (id: string): boolean => {
           const session = map.sessions.find((entry) => entry.id === id);
-          if (session !== undefined && session.lifecycle !== 'closed' && session.workspace != null) return true;
+          if (session !== undefined && session.lifecycle !== 'closed' && isEngineSession(session)) return true;
           return map.rooms.some((room) => {
             if (!room.members.includes(id)) return false;
             const signs = autonomousRun(map, room);
@@ -2601,7 +2602,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
 
 /**
  * Признаки автономного прогона комнаты (правило 20.3, критик A41a M1) по отдельности: режим комнаты; незакрытый участник —
- * сессия движка (`workspace`), которую `archiveHumanRoom` с `stopSessions` усыпил бы мимо `remoteSessionGate`; живой
+ * сессия движка (`isEngineSession`), которую `archiveHumanRoom` с `stopSessions` усыпил бы мимо `remoteSessionGate`; живой
  * автономный план комнаты — `active` или `completing`, либо с неисполненной операцией (`intended`): `deleteRoom` унёс бы
  * его вместе с комнатой. Предложенный, завершённый и отменённый план без операций прогоном не считается. Меню комнаты
  * (`roomState`) берёт любой из трёх; участники новой комнаты (`membersState`) у архивной комнаты режим не считают.
@@ -2609,7 +2610,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
 function autonomousRun(map: WorkMap, room: Room): { mode: boolean; engineMember: boolean; livePlan: boolean } {
   const engineMember = room.members.some((id) => {
     const member = map.sessions.find((entry) => entry.id === id);
-    return member !== undefined && member.lifecycle !== 'closed' && member.workspace != null;
+    return member !== undefined && member.lifecycle !== 'closed' && isEngineSession(member);
   });
   const livePlan = (map.plans ?? []).some(
     (plan) =>

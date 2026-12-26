@@ -35,14 +35,14 @@ export interface AutoSleep {
 export type MemoryPressure = 'normal' | 'warn' | 'critical' | 'unknown';
 
 /** Класс запуска для допуска под потолок машины (спека 4.2, «Классы запусков»); очередь движка не касается. */
-export type LaunchClass = 'human' | 'mail' | 'agent' | 'engine';
+export type LaunchClass = 'human' | 'mail' | 'agent';
 
 /** Почему запуск встал в очередь: потолок живых CLI полон или давление памяти `critical`. */
 export type QueueReason = 'machine-limit' | 'memory-critical';
 
 /** Запись очереди машины в карте сессии (спека 4.2, «Очередь»): запуск отложен, процесса и worktree ещё нет. */
 export interface QueuedLaunch {
-  class: Exclude<LaunchClass, 'engine'>;
+  class: LaunchClass;
   /** Вид отложенного запуска — с ним запуск и продолжится. */
   mode: 'launch' | 'resume' | 'new';
   /** `LaunchChoice.by` отложенного запуска: `human`, `wake` или id сессии. */
