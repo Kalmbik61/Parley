@@ -42,6 +42,13 @@ vi.mock('@parley/core', async (original) => mortal([
 ], await original()));
 vi.mock('./git.js', async (original) => mortal(['claimCopy', 'takeSnapshot', 'moveFlowHead', 'issueBranch', 'removeFlowCopy'], await original()));
 
+/** Система, где не узнать, кто работает в папке. */
+const blind = vi.hoisted(() => ({ on: false }));
+vi.mock('./processes.js', async (original) => {
+  const real = await original<typeof import('./processes.js')>();
+  return { ...real, copyProcesses: async (copy: string) => (blind.on ? null : real.copyProcesses(copy)), closeLostProcess: async (copy: string, since: string) => !blind.on && real.closeLostProcess(copy, since) };
+});
+
 const STUB = fileURLToPath(new URL('../../test/stub-agent.mjs', import.meta.url));
 let root = '';
 let project = '';
@@ -173,6 +180,7 @@ const stageOf = async (runId: string, stage: FlowStage, number = 1): Promise<Flo
 beforeEach(async () => {
   root = await realpath(await mkdtemp(path.join(tmpdir(), 'parley-flow-engine-')));
   project = path.join(root, 'project');
+  blind.on = false;
   [sent, launched, logged, problems, slow, typing] = [[], [], [], {}, null, null];
   for (const [name, value] of Object.entries({ HOME: root, PARLEY_HOME: path.join(root, 'home'), PARLEY_CLAUDE_BIN: STUB, PARLEY_SKILL_NAVIGATOR: '0', CLAUDE_CONFIG_DIR: undefined })) vi.stubEnv(name, value);
   execFileSync('git', ['init', '-q', '-b', 'main', project]);
@@ -300,7 +308,7 @@ describe('обрыв хоста', () => {
     expect(readFlowSteps(db(), projectId)).toEqual([]);
   });
 
-  it('копию создали, а пометить не успели: чужой её считаем и мы, агента в ней не запускаем, человек продолжает новой попыткой', async () => {
+  it.each([['нетронутую убираем', false], ['с правкой оставляем', true]])('копию создали, а пометить не успели: агента в ней не запускаем, человек продолжает новой попыткой, %s', async (_, edited) => {
     const runId = await start([plan('develop')]);
     Object.assign(crash, { at: 'claimCopy', when: 'before' });
     engine.wake(project);
@@ -310,10 +318,13 @@ describe('обрыв хоста', () => {
     expect(waitsOf(runId)).toEqual(['setup']);
     expect(readFlowProcess(db(), last(runId))).toEqual({ process: null, lost: null });
     expect([last(runId).state, last(runId).reason, existsSync(last(runId).copyPath!)]).toEqual(['refused', 'copy kept: replaced', true]);
+    const { copyPath } = last(runId);
+    if (edited) writeFileSync(path.join(copyPath!, 'mine.txt'), 'mine\n');
     await continueFlow(db(), command(), { taskId: last(runId).taskId, kind: 'continue', reason: 'setup', attemptId: null });
     engine.wake(project);
     await finish(await stageOf(runId, 'develop', 2));
     await until(() => runOf(runId).state === 'review');
+    expect([existsSync(copyPath!), attemptsOf(runId)[0]!.reason]).toEqual(edited ? [true, 'copy kept: replaced'] : [false, 'unused copy removed']);
   });
 
   it.each([['takeSnapshot', 'after'], ['moveFlowHead', 'after'], ['finishFlowStop', 'after'], ['finishFlowStop', 'before']])('Stop вокруг границы %s (%s): работа сохранена, следующий этап не начат', async (at, when) => {
@@ -677,6 +688,24 @@ process.stdin.resume();
     } finally {
       agentLeft.kill('SIGKILL');
     }
+  });
+
+  it('PID записать не успели, а проверить папку нечем: отказ говорит об этом, второе нажатие отпускает', async () => {
+    const runId = await start([plan('develop')]);
+    const attempt = await stageOf(runId, 'develop');
+    await engine.stop();
+    await sessions.stopAll();
+    db().prepare("UPDATE task_outbox SET receipt_json = NULL, state = 'pending' WHERE effect_key = ?").run(`flow:${attempt.id}:launch:1`);
+    blind.on = true;
+    await boot();
+    expect(last(runId).state).toBe('unknown');
+    await stopFlow(db(), command(), runId, 'backlog');
+    await engine.settled(project);
+    expect(runOf(runId).state).toBe('stopping');
+    await expect(engine.stopProcess(project, attempt.id)).rejects.toThrow(/cannot check which programs work in/);
+    await engine.stopProcess(project, attempt.id);
+    engine.wake(project);
+    await until(() => runOf(runId).releasedAt !== null);
   });
 
   it('кто работает в копии, видно и по пути с кириллицей', async () => {

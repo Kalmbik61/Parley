@@ -12,7 +12,7 @@
  */
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, lstatSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
 import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -659,6 +659,25 @@ export async function removeFlowCopy(
   if ((current !== tip && current !== saved?.full) || copies.some((one) => one.branchRef === branchRef)) return { removed: true, branchDeleted: false };
   await git(projectPath, ['update-ref', '-d', branchRef, current]);
   return { removed: true, branchDeleted: true };
+}
+
+/**
+ * Убирает копию, которую создали и не успели пометить: на своём месте и ветке, ровно на базе и без единой правки, даже в
+ * игнорируемых файлах. Агент в ней не работал. Всё остальное не трогает; `--force` не нужен.
+ */
+export async function removeUnclaimedCopy(projectPath: string, copy: WorktreeInfo): Promise<boolean> {
+  assertObjectId(copy.base, 'copy base');
+  const branchRef = `refs/heads/${copy.branch}`;
+  try {
+    const at = await openCopy(projectPath, copy, false);
+    if (existsSync(path.join(at.gitDir, COPY_MARK)) || (await readFile(path.join(at.gitDir, 'HEAD'), 'utf8')).trim() !== `ref: ${branchRef}`) return false;
+    if (await readCommit(projectPath, branchRef) !== copy.base || (await git(at.dir, [...at.pin, 'status', '--porcelain', '--ignored', '-z'])).length > 0) return false;
+    await git(projectPath, ['worktree', 'remove', '--', copy.path]);
+  } catch {
+    return false;
+  }
+  if (!(await listCopies(projectPath)).some((one) => one.branchRef === branchRef)) await git(projectPath, ['update-ref', '-d', branchRef, copy.base]);
+  return true;
 }
 
 /** Что изменилось в индексе и файлах копии после снимка; `saved` — коммит `-tree`. */

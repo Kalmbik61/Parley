@@ -23,7 +23,7 @@ import type { Log } from '../log.js';
 import type { PtyManager } from '../pty/pty-manager.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
 import type { FlowEngine } from './actions.js';
-import { inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, readProjectHead, removeFlowCopy, sessionBranches, takeSnapshot } from './git.js';
+import { inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, readProjectHead, removeFlowCopy, removeUnclaimedCopy, sessionBranches, takeSnapshot } from './git.js';
 import type { FlowLaunches } from './launch.js';
 import { createFlowOrchestrator, english, type FlowAgent } from './orchestrator.js';
 import { closeFlowProcess, closeLostProcess, copyProcesses } from './processes.js';
@@ -232,6 +232,14 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     }
   }
 
+  /** Новый этап убирает нетронутые копии, которые прошлые отказы запуска оставили без метки. С правками — остаются. */
+  async function tidy(projectPath: string, taskId: string): Promise<void> {
+    for (const attempt of readFlowAttempts(db(), taskId)) {
+      const copy = attempt.state === 'refused' ? copyOf(attempt) : null;
+      if (copy !== null && existsSync(copy.path) && await removeUnclaimedCopy(projectPath, copy)) await keepFlowCopy(db(), commandOf(attempt.projectId), attempt.id, 'unused copy removed');
+    }
+  }
+
   // --- Что с попыткой ---
 
   /** Лимит и запрос к человеку: открыть причину, а прошла — закрыть. */
@@ -404,6 +412,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     for (const stem of [plan.agent, ...(plan.namedByHuman ? [] : plan.spares)]) {
       const choice = await orchestrator.choose(projectPath, stem);
       if ('problem' in choice) { first ??= choice.problem; continue; }
+      await tidy(projectPath, task.id);
       const { remarks, hint } = feedback(run);
       const launch = launchOf(randomUUID(), stage, choice.agent, {
         taskId: task.id, criteriaVersion: task.criteriaVersion, title: task.title, request: task.description,
@@ -417,6 +426,8 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
 
   // --- Проход ---
 
+  /** Попытки, о которых человек уже прочёл, что проверить их процесс нечем. */
+  const unchecked = new Set<string>();
   const passes = new Map<string, Promise<void>>();
   const again = new Set<string>();
   const swept = new Set<string>();
@@ -509,6 +520,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       if (task === null) throw new HostError('not_found', 'The task no longer exists.');
       const lead = await orchestrator.lead(projectPath, agent);
       if ('problem' in lead) throw new HostError('conflict', lead.problem);
+      await tidy(projectPath, taskId);
       const request = [task.description,
         ...(ask.criteria.length ? [`The person will accept it when:\n${ask.criteria.map((one) => `- ${one}`).join('\n')}`] : []),
         ...(ask.wishes.trim() ? [`Wishes of the person about the team:\n${ask.wishes.trim()}`] : [])].join('\n\n');
@@ -541,8 +553,11 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       if (!attempt || !ref || attempt.projectId !== projectOf(projectPath) || flowAttemptEnded(attempt.state)) throw new HostError('conflict', hostText('flowStepStale'));
       if (!await halt(ref, attempt)) {
         const { process, lost } = readFlowProcess(db(), attempt);
-        const left = lost === null || attempt.copyPath === null ? [process?.pid ?? []].flat() : await copyProcesses(attempt.copyPath) ?? [];
-        throw new HostError('conflict', left.length === 0 ? hostText('flowStopUnproven') : hostText('flowStopForeign', { pid: left.join(', '), path: attempt.copyPath ?? '' }));
+        const left = lost === null || attempt.copyPath === null ? [process?.pid ?? []].flat() : await copyProcesses(attempt.copyPath);
+        // Запуск начинали, следов процесса нет, а проверить папку нечем: решает человек, вторым нажатием.
+        const sure = left === null && !busy(ref) && (process === null || await closeFlowProcess(process, true)) && unchecked.has(attemptId);
+        if (left === null) unchecked.add(attemptId);
+        if (!sure) throw new HostError('conflict', left === null ? hostText('flowStopUnchecked', { path: attempt.copyPath ?? '' }) : left.length === 0 ? hostText('flowStopUnproven') : hostText('flowStopForeign', { pid: left.join(', '), path: attempt.copyPath ?? '' }));
       }
       // Сданной попытке выход процесса нужен, чтобы закончить. Выход остальных мог уже записать проход.
       const going = (): boolean => ['starting', 'running', 'unknown'].includes(readFlowAttempt(db(), attemptId)!.state);
