@@ -1,4 +1,5 @@
 /** «Ждёт вас» и «Изменилось» (8.1б): по тесту на вид строки, черновик ответа и отметка прочтения. */
+import { dayText } from './day-text.js';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { S } from '../../shared/strings.js';
@@ -37,7 +38,7 @@ describe('Ждёт вас', () => {
     for (const [spy, item] of [[act.start, 1], [act.resume, 2], [act.reassign, 2], [act.accept, 3], [act.closeFindings, 4], [act.openSession, 0], [act.snooze, 3]] as const) {
       expect(spy).toHaveBeenCalledWith(items[item]);
     }
-    expect(row('due').textContent).toContain(S.flow.needs.wasDue('2026-12-22'));
+    expect(row('due').textContent).toContain(S.flow.needs.wasDue(dayText('2026-12-22')));
   });
 
   it('набранный ответ переживает обновление списка и ошибку отправки; после записи поле пустеет', async () => {

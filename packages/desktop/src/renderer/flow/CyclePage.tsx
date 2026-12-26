@@ -2,9 +2,9 @@
  * Страница цикла (8.3г). Идущий: сделано, темп, в работе, добавлено, график, дольше всего ждут, задачи. Завершённый —
  * только снимок. Просроченный сам не закрывается: страница говорит, что время вышло, и ждёт человека.
  */
+import { dayText } from './day-text.js';
 import { ChevronLeft, Clock, Kanban, Lock, Play, Plus } from 'lucide-react';
 import { cyclePace, daysBetween } from '@parley/core/task-metrics';
-import { displayCalendarDay } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
 import { relativeTimeAgo } from '../lib/relative-time.js';
 import { Button } from '../ui/button.js';
@@ -75,7 +75,7 @@ export function CyclePage({ cycle, running, today, now = new Date(), actions }: 
           {cycle.state === 'planned' && <Button type="button" size="sm" disabled={blocked} onClick={() => actions.start(cycle)}>{C.start}</Button>}
         </div>
         {blocked && <p className="m-0 text-sm text-muted-foreground">{C.stillGoing(running.name)}</p>}
-        {finished && <p className="m-0 text-sm text-muted-foreground">{C.asOf(new Date(report.finishedAt).toLocaleDateString())}</p>}
+        {finished && <p className="m-0 text-sm text-muted-foreground">{C.asOf(dayText(report.finishedAt))}</p>}
       </div>
 
       {finished ? (
@@ -139,7 +139,7 @@ export function CyclePage({ cycle, running, today, now = new Date(), actions }: 
                 <li key={task.id} className={row} data-cycle-task={task.number}>
                   <span className="text-xs text-muted-foreground">{task.number}</span>
                   <button type="button" className={link} onClick={() => actions.openTask(task.id)}>{task.title}</button>
-                  {cycle.added.includes(task.id) && <span className="text-xs text-muted-foreground" data-added>{C.addedMark(task.cycleEnteredAt === null ? '' : displayCalendarDay(task.cycleEnteredAt))}</span>}
+                  {cycle.added.includes(task.id) && <span className="text-xs text-muted-foreground" data-added>{C.addedMark(task.cycleEnteredAt === null ? '' : dayText(task.cycleEnteredAt))}</span>}
                   <span className="text-xs text-muted-foreground">{columnTitle(task.column)}</span>
                 </li>
               ))}

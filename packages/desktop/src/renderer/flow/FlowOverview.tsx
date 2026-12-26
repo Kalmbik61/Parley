@@ -4,6 +4,8 @@ import type { FlowWaitReason } from '@parley/core';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-target.js';
 import { resolveTaken, type BoardProject } from '../board/board-model.js';
+import { providerName } from '../board/dispatch-text.js';
+import { useParleyAgentsStore } from '../parley-agents/agents-store.js';
 import { targetInfo } from '../board/target-info.js';
 import { useActivityStore } from '../store/activity.js';
 import { useWorksStore } from '../store/works.js';
@@ -16,6 +18,7 @@ import type { TaskActions } from './task-actions.js';
 import type { FlowTask } from './task-model.js';
 import type { TaskCardActions } from './TaskCard.js';
 import { continuesInRow, stopText } from './stop-text.js';
+import { useResultReports } from './result-reports.js';
 
 const command = (projectId: string): { projectId: string; commandId: string } => ({ projectId, commandId: crypto.randomUUID() });
 
@@ -38,20 +41,26 @@ export function FlowOverview({ bridge, project, projectId, tasks, data, planning
 }): JSX.Element | null {
   const entries = useWorksStore(s => s.entries);
   const activity = useActivityStore(s => s.byRef);
+  const agents = useParleyAgentsStore(s => s.agents);
+  const byId = new Map(tasks.map(task => [task.id, task]));
+  const reports = useResultReports(bridge, projectId,
+    data.needs.filter(item => item.kind === 'result' && byId.get(item.taskId)?.execution.flow !== undefined).map(item => item.taskId), data.needs);
   const { overview, now } = data;
   if (overview === null) return null;
-  const byId = new Map(tasks.map(task => [task.id, task]));
+  // Расход приходит по имени файла агента; человек знает его по имени.
+  const agentName = (stem: string): string => agents.find(agent => agent.stem === stem)?.name ?? providerName(stem);
   const owner = (ref: string | null | undefined): ReturnType<typeof targetInfo> => targetInfo(resolveTaken(ref ?? undefined, project, entries), activity, new Date(now));
   const who = (ref: string): string => owner(ref)?.label ?? ref;
   const items: NeedsYouItem[] = data.needs.map(item => {
     const target = owner(item.owner);
     // Остановка команды приходит кодом причины; записи диспетчера хост уже назвал словами.
-    const team = item.cause.startsWith('team:');
-    const text = item.kind === 'stop' && team && item.reason !== null ? [stopText(item.reason), item.text].filter(Boolean).join('\n') : item.text;
+    const teamStop = item.cause.startsWith('team:');
+    const team = teamStop || byId.get(item.taskId)?.execution.flow !== undefined;
+    const text = item.kind === 'stop' && teamStop && item.reason !== null ? [stopText(item.reason), item.text].filter(Boolean).join('\n') : item.text;
     return {
       cause: item.cause, kind: item.kind, taskId: item.taskId, number: item.number, title: item.title,
       who: target?.label, at: item.at ?? undefined, text: text ?? undefined, options: item.options,
-      dueDate: item.dueDate ?? undefined, session: target !== null && !target.gone, team, resumable: team && !item.cause.startsWith('team:parse:') && item.reason !== null && continuesInRow(item.reason), snoozedUntil: item.snoozedUntil ?? undefined,
+      dueDate: item.dueDate ?? undefined, session: target !== null && !target.gone, team, report: item.kind === 'result' ? reports.get(item.taskId) : undefined, resumable: teamStop && !item.cause.startsWith('team:parse:') && item.reason !== null && continuesInRow(item.reason), snoozedUntil: item.snoozedUntil ?? undefined,
     };
   });
   const task = (item: NeedsYouItem): FlowTask | undefined => byId.get(item.taskId);
@@ -93,7 +102,7 @@ export function FlowOverview({ bridge, project, projectId, tasks, data, planning
       needs={<NeedsYou items={items} actions={needsActions} now={new Date(now)} />}
       changed={<Changed rows={data.updates.rows} more={data.updates.more} who={who} onRead={read} onHide={read} onOpen={onOpen} now={new Date(now)} />}
       cycle={cycle} weeks={overview.weeks}
-      usage={overview.usage.map(row => ({ name: row.agent ?? row.vendor, input: row.input, output: row.output, completeness: row.completeness, stale: row.stale }))}
+      usage={overview.usage.map(row => ({ name: row.agent === null ? providerName(row.vendor ?? '') : agentName(row.agent), input: row.input, output: row.output, completeness: row.completeness, stale: row.stale }))}
       onMetric={onMetric} onCycle={onCycle} onNewTask={onNewTask} onNewGoal={onNewGoal} />
   );
 }

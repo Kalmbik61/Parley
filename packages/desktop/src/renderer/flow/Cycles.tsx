@@ -1,6 +1,6 @@
 /** Список циклов (8.3г): идущий, следующие, завершённые. У завершённого числа берутся из снимка. */
+import { dayText } from './day-text.js';
 import { Plus } from 'lucide-react';
-import { displayCalendarDay } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
 import type { CyclePointView } from './CycleChart.js';
@@ -39,7 +39,7 @@ export interface CycleView {
   report?: CycleReportView | undefined;
 }
 
-export const cycleDates = (cycle: Pick<CycleView, 'startDate' | 'endDate'>): string => `${displayCalendarDay(cycle.startDate)} – ${displayCalendarDay(cycle.endDate)}`;
+export const cycleDates = (cycle: Pick<CycleView, 'startDate' | 'endDate'>): string => `${dayText(cycle.startDate)} – ${dayText(cycle.endDate)}`;
 
 export function Cycles({ cycles, onOpen, onNew }: { cycles: readonly CycleView[]; onOpen(cycleId: string): void; onNew(): void }): JSX.Element {
   const C = S.flow.cycles;

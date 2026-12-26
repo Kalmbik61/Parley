@@ -1,7 +1,7 @@
 /** Страница цели (8.2в): правило состояния с обеими долями, оценка человека, задачи и документы. */
+import { dayText } from './day-text.js';
 import { ChevronLeft, Kanban, Plus } from 'lucide-react';
 import { goalPace } from '@parley/core/task-metrics';
-import { displayCalendarDay } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
 import { DocumentList, type DocumentView } from './DocumentList.js';
@@ -44,7 +44,7 @@ export function GoalPage({ goal, today, workKey, actions }: { goal: GoalView; to
         <h1 className="m-0 text-2xl font-semibold [overflow-wrap:anywhere]">{goal.name}</h1>
         <div className="flex flex-wrap items-center gap-2">
           <GoalStatus state={pace.state} />
-          <span className="text-xs text-muted-foreground">{goal.startDate === null ? '' : `${displayCalendarDay(goal.startDate)} – `}{goal.dueDate === null ? G.noDate : displayCalendarDay(goal.dueDate)}</span>
+          <span className="text-xs text-muted-foreground">{goal.startDate === null ? '' : `${dayText(goal.startDate)} – `}{goal.dueDate === null ? G.noDate : dayText(goal.dueDate)}</span>
           <span className="flex-1" />
           <Button type="button" size="sm" variant="outline" onClick={() => actions.showOnBoard(goal)}><Kanban className="size-3.5" aria-hidden="true" />{G.onBoard}</Button>
           <Button type="button" size="sm" variant="outline" onClick={() => actions.edit(goal)}>{G.edit}</Button>

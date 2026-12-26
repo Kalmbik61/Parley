@@ -2,9 +2,10 @@
  * «Сделано по дням» (8.3г): состав и сделанное — линии по журналу, пунктир — ровный темп той же функцией `cyclePace`,
  * что и число на странице. Ось — плановые даты. Цифры повторены таблицей; у графика есть подпись для чтения с экрана.
  */
+import { dayText } from './day-text.js';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { cyclePace, daysBetween } from '@parley/core/task-metrics';
-import { displayCalendarDay, displayLocale } from '../../shared/app-locale.js';
+import { displayLocale } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
 import { Chevron, SUMMARY } from './disclosure.js';
 
@@ -49,7 +50,8 @@ export function CycleChart({ startDate, endDate, total, points, lastLabel }: {
   const y = (value: number): number => 10 + (H - BOTTOM - 10) * (1 - value / top);
   const index = points.map(point => Math.max(0, daysBetween(startDate, point.day)));
   const line = (value: (point: CyclePointView) => number): string => points.map((point, i) => `${i === 0 ? 'M' : 'L'}${x(index[i]!).toFixed(1)} ${y(value(point)).toFixed(1)}`).join('');
-  const pace = Array.from({ length: slots + 1 }, (_, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)} ${y(cyclePace(total, { startDate, endDate }, addDays(startDate, i))).toFixed(1)}`).join('');
+  // Ровный темп — прямая: округляется только число в подписи. После конца цикла он стоит на полном составе.
+  const pace = `M${x(0).toFixed(1)} ${y(0).toFixed(1)}L${x(length).toFixed(1)} ${y(total).toFixed(1)}L${x(slots).toFixed(1)} ${y(total).toFixed(1)}`;
   // Подписи дней не ближе 56 px друг к другу.
   const every = Math.max(1, Math.ceil((slots + 1) / Math.max(2, Math.floor(W / 56))));
   const last = points.length - 1;
@@ -82,7 +84,7 @@ export function CycleChart({ startDate, endDate, total, points, lastLabel }: {
         <summary className={SUMMARY}><Chevron />{C.asTable}</summary>
         <table className="mt-1 w-full max-w-md tabular-nums">
           <thead><tr className="text-left text-muted-foreground"><th className="font-normal">{C.when}</th><th className="font-normal">{C.inCycle}</th><th className="font-normal">{C.doneLine}</th></tr></thead>
-          <tbody>{points.map((item, i) => <tr key={item.day}><td>{i === last ? lastLabel : displayCalendarDay(item.day)}</td><td>{item.scope}</td><td>{item.done}</td></tr>)}</tbody>
+          <tbody>{points.map((item, i) => <tr key={item.day}><td>{i === last ? lastLabel : dayText(item.day)}</td><td>{item.scope}</td><td>{item.done}</td></tr>)}</tbody>
         </table>
       </details>
     </div>

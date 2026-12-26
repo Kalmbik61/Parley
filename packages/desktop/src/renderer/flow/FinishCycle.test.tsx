@@ -1,4 +1,5 @@
 /** Завершение цикла (8.3д): решения по каждой задаче, новый цикл на месте, конфликт, двойное нажатие и отмена. */
+import { dayText } from './day-text.js';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { S } from '../../shared/strings.js';
@@ -26,7 +27,7 @@ describe('завершение цикла', () => {
     expect(button().disabled).toBe(true);
     expect(document.querySelector(`[data-finish-task="${open[0]!.number}"]`)!.textContent).toContain(F.willGoOn('Claude'));
     expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(false);
-    expect(document.querySelector('[data-new-dates]')!.textContent).toContain('2026-12-25');
+    expect(document.querySelector('[data-new-dates]')!.textContent).toContain(dayText('2026-12-25'));
     press(F.to('Week 1'));
     pick(open[1]!.number, F.noCycle);
     expect(button().textContent).toBe(F.confirm);

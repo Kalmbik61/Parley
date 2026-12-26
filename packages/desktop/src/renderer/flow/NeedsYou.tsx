@@ -3,10 +3,11 @@
  * считает хост (8.1а); отсрочка и позиция чтения — тоже его. Набранный ответ держится по ключу причины и переживает
  * обновление списка и неудачную отправку.
  */
+import { dayText } from './day-text.js';
 import { useState, type ReactNode } from 'react';
 import { CalendarDays, CircleHelp, CirclePause, ClipboardCheck, Clock, Lightbulb, Workflow } from 'lucide-react';
 import { S } from '../../shared/strings.js';
-import { displayCalendarDay, displayLocale } from '../../shared/app-locale.js';
+import { displayLocale } from '../../shared/app-locale.js';
 import { relativeTimeAgo } from '../lib/relative-time.js';
 import { Button } from '../ui/button.js';
 
@@ -33,6 +34,8 @@ export interface NeedsYouItem {
   resumable?: boolean | undefined;
   /** Задачу ведёт команда: отдать её другому агенту из строки нельзя. */
   team?: boolean | undefined;
+  /** Что сдала команда. Без этого её результат из строки не принимают. */
+  report?: { text: string | null; met: number; total: number; branch: string | null } | undefined;
   /** Отложена до этого момента. */
   snoozedUntil?: string | undefined;
 }
@@ -110,7 +113,7 @@ function Row({ item, actions, now }: { item: NeedsYouItem; actions: NeedsYouActi
         <div className="text-xs text-muted-foreground">
           {item.number}
           {item.kind === 'due' && item.dueDate !== undefined
-            ? <> · <span className="font-semibold text-destructive">{N.wasDue(displayCalendarDay(item.dueDate))}</span></>
+            ? <> · <span className="font-semibold text-destructive">{N.wasDue(dayText(item.dueDate))}</span></>
             : <> · {N.kind[item.kind](item.who ?? N.someone)}{ago !== '' && ` · ${ago === S.time.now ? N.justNow : ago}`}</>}
         </div>
       </div>
@@ -118,6 +121,7 @@ function Row({ item, actions, now }: { item: NeedsYouItem; actions: NeedsYouActi
         <Clock className="size-3.5" aria-hidden="true" />
       </button>
       <div className="col-start-2 col-end-4 mt-0.5 flex min-w-0 flex-col gap-2 text-sm">
+        {item.report !== undefined && <Report report={item.report} />}
         {item.text !== undefined && <p className="m-0 max-w-[72ch] whitespace-pre-line [overflow-wrap:anywhere]">{item.text}</p>}
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {item.kind === 'question' && (
@@ -134,7 +138,9 @@ function Row({ item, actions, now }: { item: NeedsYouItem; actions: NeedsYouActi
           )}
           {item.kind === 'proposal' && <>{action(N.start, () => { void send(() => actions.start(item)); }, true)}{action(N.check, () => actions.open(item))}</>}
           {item.kind === 'stop' && <>{item.resumable ? action(N.resume, () => { void send(() => actions.resume(item)); }) : action(N.open, () => actions.open(item))}{!item.team && action(N.reassign, () => actions.reassign(item))}</>}
-          {item.kind === 'result' && !returning && <>{action(S.flow.team.accept, () => { void send(() => actions.accept(item)); }, true)}{action(N.return, () => setReturning(true))}</>}
+          {item.kind === 'result' && !returning && <>{item.team && item.report === undefined
+            ? action(N.open, () => actions.open(item))
+            : action(S.flow.team.accept, () => { void send(() => actions.accept(item)); }, true)}{action(N.return, () => setReturning(true))}</>}
           {item.kind === 'result' && returning && (
             <form className="flex min-w-0 flex-[1_1_100%] flex-col gap-1.5" onSubmit={event => {
               event.preventDefault();
@@ -158,5 +164,22 @@ function Row({ item, actions, now }: { item: NeedsYouItem; actions: NeedsYouActi
         </div>
       </div>
     </li>
+  );
+}
+
+/** Первые строки отчёта, условия и ветка: человек видит, что принимает. */
+function Report({ report }: { report: NonNullable<NeedsYouItem['report']> }): JSX.Element {
+  const N = S.flow.needs;
+  const [full, setFull] = useState(false);
+  const text = report.text ?? S.flow.team.noResultText;
+  const long = text.length > 200 || text.split('\n').length > 3;
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-1" data-needs-report>
+      <p className={`m-0 max-w-[72ch] whitespace-pre-line [overflow-wrap:anywhere] ${full ? '' : 'line-clamp-3'}`}>{text}</p>
+      {long && <button type="button" className="text-xs underline underline-offset-2" aria-expanded={full} onClick={() => setFull(!full)}>{full ? N.shortReport : N.fullReport}</button>}
+      <p className="m-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+        {N.met(report.met, report.total)}{report.branch !== null && <> · {S.flow.team.branch}: <code>{report.branch}</code></>}
+      </p>
+    </div>
   );
 }
