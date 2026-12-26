@@ -74,6 +74,8 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
   const sectionKey = `parley.flow.section:${projectPath}`;
   const [chosen, setChosen] = useState<FlowSection>(() => (localStorage.getItem(sectionKey) as FlowSection | null) ?? 'overview');
   const [metricKey, setMetricKey] = useState<MetricKey>();
+  // Растёт от щелчка по выбранной вкладке: открытая цель или цикл закрываются, остаётся список.
+  const [again, setAgain] = useState(0);
   const dashboard = useOverview(bridge, state.projectId, state.seq, chosen === 'overview' || metricKey !== undefined);
   const waiting = dashboard.needs.filter(item => item.snoozedUntil === null).length;
   const sections: FlowSection[] = [...(dashboard.supported ? ['overview' as const] : []), 'board', ...(planning.goals === null ? [] : ['goals' as const]), ...(planning.cycles === null ? [] : ['cycles' as const])];
@@ -274,7 +276,7 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
           <nav aria-label={S.flow.view.layout} className="flex shrink-0 gap-1">
             {sections.map(item => (
               <Button key={item} type="button" size="xs" variant={item === section ? 'secondary' : 'ghost'} data-flow-section={item}
-                aria-current={item === section ? 'page' : undefined} onClick={() => { setMetricKey(undefined); choose(item); }}>
+                aria-current={item === section ? 'page' : undefined} onClick={() => { setMetricKey(undefined); if (item === section) setAgain(count => count + 1); choose(item); }}>
                 {S.flow.view.sections[item]}{item === 'overview' && waiting > 0 && <span className="ml-1 text-muted-foreground" data-waiting-count="">{waiting}</span>}
               </Button>
             ))}
@@ -301,7 +303,7 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
       {(section === 'goals' || section === 'cycles') && planningProps !== null && (
         <div className="flex min-h-0 flex-1">
           <div className="min-w-0 flex-1 overflow-y-auto p-(--space-3)">
-            {section === 'goals' ? <FlowGoals {...planningProps} /> : <FlowCycles {...planningProps} />}
+            {section === 'goals' ? <FlowGoals key={again} {...planningProps} /> : <FlowCycles key={again} {...planningProps} />}
           </div>
           {panel}
         </div>

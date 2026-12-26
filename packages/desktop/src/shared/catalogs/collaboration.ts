@@ -823,7 +823,7 @@ const en = {
     },
     settings: {
       title: 'Flow settings', intro: 'These apply to this project in every window.',
-      stalled: 'Stalled after, days', stalledHint: 'A task in progress or in review with no work for longer than this counts as stalled. From 1 to 30 days.',
+      stalled: 'Stuck after, days', stalledHint: 'A task in progress or in review with no work for longer than this counts as stuck. From 1 to 30 days.',
       save: 'Save', loading: 'Loading…', needs: 'Enter a whole number of days from 1 to 30.',
       changed: 'The value was changed in another window. Check it and save again.', failed: 'It did not work.',
     },
@@ -881,6 +881,7 @@ const en = {
     },
     needs: {
       title: 'Waiting for you', empty: 'Nothing waits for you.', snoozed: 'Snoozed', backAt: (time: string): string => `back ${time}`, wake: 'Bring back',
+      met: (met: number, total: number): string => `${met} of ${total} conditions met`, fullReport: 'Show the whole report', shortReport: 'Show less',
       someone: 'The agent',
       kind: {
         question: (who: string): string => `${who} asks you`, proposal: (who: string): string => `${who} shows how it understood the task`,
@@ -2039,7 +2040,7 @@ const ru = {
       removeTitle: (name: string): string => `Удалить цель «${name}»?`, removeHint: (count: number): string => `Задачи (${count}) останутся на доске без цели. Файлы и история сохранятся.`,
     },
     overview: {
-      label: 'Обзор', back: 'Назад к обзору', inProgress: 'В работе', stalled: 'Застряло', review: 'На приёмке', doneWeek: 'Сделано за 7 дней', first: 'Принято с первого раза',
+      label: 'Обзор', back: 'Назад к обзору', inProgress: 'В работе', stalled: 'Застряло', review: 'На проверке', doneWeek: 'Сделано за 7 дней', first: 'Принято с первого раза',
       softLimit: (limit: number): string => `мягкий лимит ${limit}`, noLimit: 'без лимита', quietFor: (hours: number): string => (hours % 24 === 0 ? `тишина дольше ${hours / 24} дн.` : `тишина дольше ${hours} ч`),
       oldest: (days: number): string => `самая старая ждёт ${days} дн.`, nothingLate: 'ничего не ждёт долго', weekBefore: (count: number): string => `неделей раньше: ${count}`, allCount: 'считаются все',
       noResults: 'результатов агентов пока нет', acceptedFirst: (count: number): string => `${count} с первого раза`, ofResults: (count: number): string => `из ${count} результатов агентов`,
@@ -2059,6 +2060,7 @@ const ru = {
     },
     needs: {
       title: 'Ждёт вас', empty: 'Ничего не ждёт вас.', snoozed: 'Отложено', backAt: (time: string): string => `вернётся ${time}`, wake: 'Вернуть сейчас',
+      met: (met: number, total: number): string => `условий выполнено: ${met} из ${total}`, fullReport: 'Показать весь отчёт', shortReport: 'Свернуть',
       someone: 'Агент',
       kind: {
         question: (who: string): string => `${who}: вопрос к вам`, proposal: (who: string): string => `${who}: как понята задача`,

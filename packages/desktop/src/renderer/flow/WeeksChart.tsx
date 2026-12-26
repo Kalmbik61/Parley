@@ -2,8 +2,9 @@
  * «Добавлено и сделано» по окнам в 7 дней (8.4в). Сделанное выделено цветом, добавленное — серый фон сравнения.
  * Цифры повторены таблицей; меньше двух окон — вместо графика пояснение.
  */
+import { dayText } from './day-text.js';
 import { useLayoutEffect, useRef, useState } from 'react';
-import { displayCalendarDay, displayLocale } from '../../shared/app-locale.js';
+import { displayLocale } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
 import { Chevron, SUMMARY } from './disclosure.js';
 
@@ -68,7 +69,7 @@ export function WeeksChart({ weeks }: { weeks: readonly WeekView[] }): JSX.Eleme
         <summary className={SUMMARY}><Chevron />{O.asTable}</summary>
         <table className="mt-1 w-full max-w-md tabular-nums">
           <thead><tr className="text-left text-muted-foreground"><th className="font-normal">{O.toDay}</th><th className="font-normal">{O.added}</th><th className="font-normal">{O.done}</th></tr></thead>
-          <tbody>{weeks.map(item => <tr key={item.end}><td>{displayCalendarDay(item.end)}</td><td>{item.added}</td><td>{item.done}</td></tr>)}</tbody>
+          <tbody>{weeks.map(item => <tr key={item.end}><td>{dayText(item.end)}</td><td>{item.added}</td><td>{item.done}</td></tr>)}</tbody>
         </table>
       </details>
     </div>

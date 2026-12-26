@@ -1,7 +1,7 @@
 /** Список целей (этап 8, задача 8.2в): состояние словом и значком, сколько задач закрыто и срок. */
+import { dayText } from './day-text.js';
 import { CircleCheck, CircleDashed, CircleHelp, CircleX, Plus, TriangleAlert } from 'lucide-react';
 import { goalPace, type GoalState } from '@parley/core/task-metrics';
-import { displayCalendarDay } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
 import type { DocumentView } from './DocumentList.js';
@@ -52,7 +52,7 @@ export function Goals({ goals, today, onOpen, onNew }: { goals: readonly GoalVie
                   <span className="min-w-0 [overflow-wrap:anywhere]"><b className="font-semibold">{goal.name}</b><small className="block text-xs text-muted-foreground">{goal.result}</small></span>
                   <GoalStatus state={pace.state} />
                   <span className="flex items-center gap-2 whitespace-nowrap">{G.of(pace.done, pace.total)}<Progress done={pace.done} total={pace.total} /></span>
-                  <span className="text-muted-foreground">{goal.dueDate === null ? G.noDate : G.by(displayCalendarDay(goal.dueDate))}</span>
+                  <span className="text-muted-foreground">{goal.dueDate === null ? G.noDate : G.by(dayText(goal.dueDate))}</span>
                 </button>
               </li>
             );

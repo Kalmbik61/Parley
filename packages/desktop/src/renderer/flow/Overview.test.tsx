@@ -7,7 +7,9 @@ import { makeOverview } from '../../../test/fixtures/flow-tasks.js';
 import { NeedsYou } from './NeedsYou.js';
 import { NeedsYou } from './NeedsYou.js';
 import { metricTasks, Overview, type MetricKey } from './Overview.js';
+import { resultReport } from './result-reports.js';
 import { continuesInRow, stopText } from './stop-text.js';
+import { resultReport } from './result-reports.js';
 import { continuesInRow, stopText } from './stop-text.js';
 
 afterEach(cleanup);
@@ -106,5 +108,29 @@ describe('остановка в «Ждёт вас»', () => {
     expect(stopText('limit')).toBe(S.flow.team.reason.limit);
     expect(stopText('new-code')).toBe('new-code');
     expect([continuesInRow('limit'), continuesInRow('capture'), continuesInRow('interrupted')]).toEqual([true, false, false]);
+  });
+});
+
+describe('результат команды в «Ждёт вас»', () => {
+  const row = { cause: 'result:t', kind: 'result' as const, taskId: 't', number: 'P-1', title: 'Done work', team: true };
+  const actions = () => new Proxy({} as Record<string, ReturnType<typeof vi.fn>>, { get: (seen, name: string) => (seen[name] ??= vi.fn(async () => true)) });
+
+  it('без отчёта из строки не принимают, с отчётом видны условия и ветка', () => {
+    const view = render(<NeedsYou items={[row]} actions={actions() as never} />);
+    expect(screen.queryByText(S.flow.team.accept)).toBeNull();
+    view.unmount();
+    render(<NeedsYou items={[{ ...row, report: { text: 'Added the export', met: 1, total: 2, branch: 'parley/p-1' } }]} actions={actions() as never} />);
+    screen.getByText('Added the export');
+    screen.getByText('parley/p-1');
+    screen.getByText(S.flow.team.accept);
+  });
+
+  it('выполненным считается условие, прошедшее проверку этого кода', () => {
+    const view = {
+      run: { headSha: 'b', branch: 'x' }, criteriaVersion: 1, result: 'r',
+      criteria: [{ id: '1', removedAt: null }, { id: '2', removedAt: null }, { id: '3', removedAt: 'then' }],
+      checks: [{ criterionId: '1', codeSha: 'b', criteriaVersion: 1, verdict: 'pass' }, { criterionId: '2', codeSha: 'a', criteriaVersion: 1, verdict: 'pass' }],
+    };
+    expect(resultReport(view as never)).toEqual({ text: 'r', met: 1, total: 2, branch: 'x' });
   });
 });

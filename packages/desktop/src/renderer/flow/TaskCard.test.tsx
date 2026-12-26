@@ -1,4 +1,5 @@
 /** Карточка задачи (этап 6, 6.2в): по проверке на каждое состояние; правила — общие с прежней доской. */
+import { dayText } from './day-text.js';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DispatchView } from '@parley/protocol';
@@ -49,10 +50,10 @@ describe('TaskCard', () => {
     cleanup();
     show(makeTask(1, { priority: 'high', dueDate: '2026-12-01' }));
     expect(text()).toContain(S.flow.priority.high);
-    expect(text()).toContain(S.flow.overdue('2026-12-01'));
+    expect(text()).toContain(S.flow.overdue(dayText('2026-12-01')));
     cleanup();
     show(makeTask(1, { dueDate: '2026-12-30' }));
-    expect(text()).toContain(S.flow.due('2026-12-30'));
+    expect(text()).toContain(S.flow.due(dayText('2026-12-30')));
   });
 
   it('отсчёт до старта: полоса и «Start now»/«Cancel» в меню', () => {
@@ -185,7 +186,7 @@ describe('TaskCard', () => {
 
   it('Done: дата закрытия; правило колонки — в меню backlog', () => {
     show(makeTask(1, { column: 'done', closed: { at: '2026-12-22T10:00:00.000Z', kind: 'manual' } }));
-    expect(text()).toContain(S.board.doneOn('2026-12-22'));
+    expect(text()).toContain(S.board.doneOn(dayText('2026-12-22')));
     cleanup();
     show(makeTask(1), [], { rule: 'Developer' });
     expect(menu()).toEqual(['status', 'start-rule']);

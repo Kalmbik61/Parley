@@ -2,9 +2,9 @@
  * Таблица задач Flow (этап 6, 6.5б). Настоящая разметка таблицы; в ней только видимые строки, а высоту остальных держат
  * две пустые строки. Значения меняются тем же меню, что на карточке.
  */
+import { dayText } from './day-text.js';
 import { memo, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { displayCalendarDay } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
 import { resolveTaken } from '../board/board-model.js';
 import type { BoardBridge } from '../board/board-store.js';
@@ -65,7 +65,7 @@ const Row = memo(function Row({ bridge, projectPath, task, today, actions, rule,
       <td className={`${cell} whitespace-nowrap`}>{columnTitle(task.column)}</td>
       <td className={`${cell} whitespace-nowrap`}>{task.priority === 'none' ? '' : S.flow.priority[task.priority]}</td>
       <td className={`${cell} whitespace-nowrap ${isOverdue(task, today) ? 'text-destructive' : ''}`}>
-        {task.dueDate === null ? '' : displayCalendarDay(task.dueDate)}
+        {task.dueDate === null ? '' : dayText(task.dueDate)}
       </td>
       {([[planning.goals, task.goalId], [planning.cycles, task.cycleId]] as const).map(([list, id], at) => {
         const found = list?.find(item => item.id === id)?.name ?? '';

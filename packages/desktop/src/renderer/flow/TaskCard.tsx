@@ -2,10 +2,10 @@
  * Карточка задачи во Flow: номер, название, приоритет, срок и живая строка агента. Постоянные кнопки — только приёмка,
  * возврат и повтор; остальное в меню. Действие, которого вызывающий не дал, не рисуется.
  */
+import { dayText } from './day-text.js';
 import { memo, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { SignalHigh, SignalLow, SignalMedium, TriangleAlert } from 'lucide-react';
 import type { DispatchView } from '@parley/protocol';
-import { displayCalendarDay } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
 import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-target.js';
 import { AgentIcon } from '../components/AgentIcon.js';
@@ -194,7 +194,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
       {fields.due && task.dueDate !== null && (
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
           <span className={overdue ? 'text-destructive' : undefined} data-task-due={overdue ? 'overdue' : ''}>
-            {(overdue ? S.flow.overdue : S.flow.due)(displayCalendarDay(task.dueDate))}
+            {(overdue ? S.flow.overdue : S.flow.due)(dayText(task.dueDate))}
           </span>
         </div>
       )}
@@ -309,7 +309,7 @@ export const TaskCard = memo(function TaskCard({ bridge, projectPath, task, toda
           {S.board.reviewRunFailed(reviewFailure.detail || (reviewFailure.reason === null ? S.board.failed : S.board.dispatch.reason[reviewFailure.reason]))}
         </div>
       )}
-      {state === 'done' && task.closed !== null && <div className={muted}>{S.board.doneOn(displayCalendarDay(task.closed.at))}</div>}
+      {state === 'done' && task.closed !== null && <div className={muted}>{S.board.doneOn(dayText(task.closed.at))}</div>}
     </article>
   );
 });
