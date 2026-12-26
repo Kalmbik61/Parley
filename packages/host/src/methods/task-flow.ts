@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import {
   FlowCommandError, TASK_HUMAN, TaskStoreError, acceptFlow, answerFlow, canResumeFlow, changeFlowCriteria, changeFlowStages, continueFlow, dismissFlowProposal, editFlowProposal, flowHold, flowRemarks, flowRoundAttempts, isTaskCommandDone,
-  loadProviders, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowKeptCopies, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readLastRun,
+  loadProviders, readFlowAttempt, readFlowAttempts, flowRunChain, readFlowChecks, readFlowCriteria, readFlowKeptCopies, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readLastRun,
   readTask, readTransaction, reportsHelpers, requestFlow, resumeFlow, returnFlow, startFlow, stopFlow, workDb,
 } from '@parley/core';
 import type { FlowAttempt, FlowAttemptState, Task, TaskCommand, TaskProject } from '@parley/core';
@@ -77,6 +77,8 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
       const proposal = readFlowProposal(db(), taskId);
       const all = readFlowAttempts(db(), taskId);
       const round = run === null ? [] : flowRoundAttempts(db(), run);
+      // Запуск вместе с теми, которые он продолжает: прошлые круги не пропадают после resume и Return из Done.
+      const chain = new Set(run === null ? [] : flowRunChain(db(), run).map(({ id }) => id));
       const parse = all.find(({ id }) => id === proposal?.attemptId);
       // Отчёт команды, а без него — слова разработчика.
       const developed = round.findLast(({ stage, state }) => stage === 'report' && state === 'finished')
@@ -92,10 +94,12 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
           branch: run.branch, branchSha: run.branchSha, releasedAt: run.releasedAt, held: flowHold(db(), run), canResume: canResumeFlow(db(), run),
         },
         round: round.map(attemptView),
+        runAttempts: all.filter(({ runId }) => runId !== null && chain.has(runId))
+          .map(({ id, round: at, stage, part, state, agent, createdAt, startedAt, endedAt }) => ({ id, round: at, stage, part, state, agent, createdAt, startedAt, endedAt })),
         criteria: readFlowCriteria(db(), taskId).map(({ id, text, author, removedAt }) => ({ id, text, author, removedAt })),
         checks: readFlowChecks(db(), taskId).filter(({ attemptId }) => round.some(({ id }) => id === attemptId))
           .map(({ criterionId, verdict, codeSha, criteriaVersion, expected, actual }) => ({ criterionId, verdict, codeSha, criteriaVersion, expected, actual })),
-        returns: all.filter(({ runId, state }) => run !== null && runId === run.id && state === 'finished').flatMap(({ id, round: at, stage }) => {
+        returns: all.filter(({ runId, state }) => runId !== null && chain.has(runId) && state === 'finished').flatMap(({ id, round: at, stage }) => {
           const remarks = stage === 'test' || stage === 'review' ? flowRemarks(db(), taskId, [id]) : [];
           return remarks.length === 0 ? [] : [{ round: at, attemptId: id, stage: stage as 'test' | 'review', remarks }];
         }),
@@ -197,7 +201,7 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
       // Неготового агента назовёт сам этап, а сменить его можно и там.
       const problem = (await flow.startCheck(projectPath, [])).problems[0];
       if (problem) throw refusal('flow-not-ready', problem.text, { problems: [{ stage: null }] });
-      await resumeFlow(db(), command, { taskId, version }, runId, await flow.unfinishedWork(projectPath, runId) ?? undefined);
+      await resumeFlow(db(), command, { taskId, version }, runId);
     }),
     'tasks.flow.stopProcess': act<'tasks.flow.stopProcess'>(async ({ projectId, taskId, attemptId }, { flow, path: projectPath }) => {
       if (!STOPPABLE.includes(attemptOf(projectId, taskId, attemptId).state)) throw conflict();

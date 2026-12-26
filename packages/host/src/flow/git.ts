@@ -518,6 +518,10 @@ export async function moveFlowHead(projectPath: string, runId: string, from: str
   }
 }
 
+/** Есть ли `ancestor` в истории `commit`. */
+export const isAncestor = (projectPath: string, ancestor: string, commit: string): Promise<boolean> =>
+  holds(git(projectPath, ['merge-base', '--is-ancestor', ancestor, commit]));
+
 /**
  * Выдаёт человеку новую ветку `flow/<номер>` на проверенном SHA: занятое имя пропускается (`-2`, `-3`), прежние ветки не
  * двигаются. Ветка с нашим SHA уже есть — это она: повтор после обрыва или круг без изменений. Ветка `flow` не даёт git

@@ -115,6 +115,7 @@ import { createHostHandlers } from './methods/index.js';
 import { createCachedCatalog } from './methods/role-catalog-cache.js';
 import { createWorksService, shownWorks, type WorksService, type WorksView } from './works/works-service.js';
 import { createFlowEndpoint } from './flow/endpoint.js';
+import { createTeamTask } from './flow/team-task.js';
 import { createFlowEngine, type RunningFlowEngine } from './flow/engine.js';
 import { createFlowLaunches } from './flow/launch.js';
 import { createFlowReady } from './flow/ready.js';
@@ -886,6 +887,10 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       // Собирается ниже, вместе с обработчиками методов.
       manage: (ref, request) => manageAgents(ref, request),
       flow: createFlowEndpoint(workDb, log, () => flowEngine!),
+      teamTask: createTeamTask({
+        db: workDb, engine: () => flowEngine!, dispatcher: () => boardDispatcher, humanRequests, log,
+        map: ({ projectPath, workId }) => worksService.entry(projectPath, workId)?.map,
+      }),
       turnBoundary: turnBoundarySource(worksService, activityService),
       // Лента ёмкости заведена ниже по файлу; вызов поздний, как у `sessionsService`. Сбой снимка не должен ронять
       // инструмент: `null` — в ответе `machine: null`.

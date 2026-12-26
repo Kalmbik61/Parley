@@ -237,13 +237,14 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
     void Promise.resolve(drag.drop(task, to, before)).finally(() => setRefocus({ id: task.id, number: task.number }));
   };
   return (
-    <div className="@container flex h-full min-h-0 flex-col" onKeyDown={event => {
+    <div className="@container flex h-full min-h-0 flex-col [&:has([data-task-panel-wide])_[data-board-toolbar]]:hidden" onKeyDown={event => {
       // Esc, который уже забрали меню или перетаскивание, выбор не снимает.
       if (event.key === 'Escape' && !event.defaultPrevented && selection.ids.length > 0) { event.preventDefault(); setSelection(NO_SELECTION); }
       else onMoveKey(event);
     }}>
     {/* Панель задачи — под этим рядом: на узкой ширине она лежит поверх колонок, но не поверх этого ряда. */}
-    <div className="flex min-w-0 flex-col gap-2 px-(--space-3) pt-(--space-3) empty:hidden">
+    {/* Раскрытой на всю область задаче фильтры доски не нужны. */}
+    <div data-board-toolbar="" className="flex min-w-0 flex-col gap-2 px-(--space-3) pt-(--space-3) empty:hidden">
       {problem !== null && (
         <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span>{problem}</span>

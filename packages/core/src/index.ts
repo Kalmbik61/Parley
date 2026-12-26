@@ -861,6 +861,7 @@ export { BROWSER_TOOL_HINTS, BROWSER_TOOL_LIMITS, BROWSER_TOOL_OPS, BROWSER_TOOL
 export { contextFromEnv } from './mcp/context.js';
 export type { McpContext } from './mcp/context.js';
 export type { FlowToolRequest } from './mcp/flow-tools.js';
+export type { TeamTaskRequest, TeamTaskResult } from './mcp/team-task-tool.js';
 export type { ProviderRow } from './mcp/provider-rows.js';
 export {
   AGENT_TOOLS_PATH,
@@ -1228,7 +1229,7 @@ export { readRecentAcceptance, readTaskAcceptance, readTaskWeeks } from './work/
 export type { TaskWeek } from './work/task-overview.js';
 export { appendTaskEvent, bindTaskNumber, endTaskSegments, ensureTaskProject, readSubmittedAt, readTaskEvents, startTaskSegments, taskJournalGaps, taskProjectPath } from './work/task-events.js';
 export type { TaskEvent, TaskEventInput, TaskEventKind, TaskJournalGap } from './work/task-events.js';
-export { suggestTask } from './work/task-agent-commands.js';
+export { addAskedTask, suggestTask } from './work/task-agent-commands.js';
 export { measureTaskUsage, readTaskUsage } from './work/task-usage.js';
 export type { TaskUsage } from './work/task-usage.js';
 export { dbTaskProject, dismissTaskSuggestion, readTaskBacklog, taskBacklogSignal } from './work/task-backlog-view.js';
@@ -1255,7 +1256,7 @@ export type {
 export {
   FlowCommandError, acceptFlow, answerFlow, askFlow, beginFlowCapture, beginFlowProcess, beginFlowStage, flowReminded, keepFlowCopy, lastFlowCapture, openFlowRuns,
   projectFlowAttempts, readFlowProcess, readFlowSteps, remindFlow, settleFlowStep, changeFlowCriteria, continueFlow, dismissFlowProposal, editFlowProposal, flowAttemptListens,
-  canResumeFlow, changeFlowStages, flowHold, flowUnfinished, resumeFlow, splitFlow, finishFlowStage, finishFlowStop, interruptedFlowStarts, ownFlowAttempt, publishFlow, readFlowProcessStep, readFlowStep, recordFlowAttempt, recordFlowProcess, requestFlow, returnFlow, startFlow, stopFlow, submitFlow, waitFlow,
+  canResumeFlow, changeFlowStages, flowHold, resumeFlow, splitFlow, finishFlowStage, finishFlowStop, interruptedFlowStarts, ownFlowAttempt, publishFlow, readFlowProcessStep, readFlowStep, recordFlowAttempt, recordFlowProcess, requestFlow, returnFlow, startFlow, stopFlow, submitFlow, waitFlow,
 } from './work/flow-commands.js';
 export type {
   FlowAttemptFacts, FlowAttemptResult, FlowCapture, FlowContinue, FlowPendingStep, FlowEngineWait, FlowLaunch, FlowProcess, FlowProcessEffect, FlowProcessStep, FlowProposalResult, FlowReturnSeen, FlowRunResult, FlowSeen, FlowSeq, FlowStart, FlowSubmit,

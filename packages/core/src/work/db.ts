@@ -1036,8 +1036,8 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   { version: 43, up: (db) => addColumns(db, [['task_runs', 'waiting_since', 'TEXT']]) },
   // 44: части, на которые команда поделила задачу (этап 7, задача 7.9а.1).
   { version: 44, up: (db) => addColumns(db, [['task_runs', 'parts_json', 'TEXT']]) },
-  // 47: настройки Flow проекта (план 2026-12-24, §7.8; задача 7.6б) — JSON; NULL — всё по умолчанию.
-  { version: 47, up: (db) => addColumns(db, [['task_projects', 'flow_settings', 'TEXT']]) },
+  // 46: настройки Flow проекта (план 2026-12-24, §7.8; задача 7.6б) — JSON; NULL — всё по умолчанию.
+  { version: 46, up: (db) => addColumns(db, [['task_projects', 'flow_settings', 'TEXT']]) },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

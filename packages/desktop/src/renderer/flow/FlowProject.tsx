@@ -262,7 +262,7 @@ export function FlowProject({ bridge, project, header, fallback, visible, menu }
   const panel = opened !== undefined && state.projectId !== null && (
             <TaskPanel bridge={writer} board={bridge} projectId={state.projectId} projectPath={projectPath} task={opened}
               tasks={state.tasks} files={bridge.app} workKey={works[0]?.id}
-              actions={cardActions} team={<TaskTeam key={`team:${opened.id}`} bridge={bridge} projectPath={projectPath} task={opened} seq={state.seq} />} onClose={() => setOpenId(null)} />
+              actions={cardActions} team={wide => <TaskTeam key={`team:${opened.id}`} bridge={bridge} projectPath={projectPath} task={opened} seq={state.seq} wide={wide} />} onClose={() => setOpenId(null)} />
   );
   const planningProps = state.projectId === null ? null : {
     bridge, projectId: state.projectId, seq: state.seq, tasks: state.tasks, planning, workKey: works[0]?.id,

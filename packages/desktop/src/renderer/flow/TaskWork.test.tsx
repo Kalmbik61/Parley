@@ -1,0 +1,61 @@
+/** Полный вид задачи команды: схема, помощники из ленты сессии, круги и журнал. */
+import { act, cleanup, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { refKey, type TaskEventView, type TaskFlowView } from '@parley/protocol';
+import { S } from '../../shared/strings.js';
+import { makeTask } from '../../../test/fixtures/flow-tasks.js';
+import { useFeedStore } from '../chat/store.js';
+import { TaskTeam } from './TaskTeam.js';
+
+afterEach(() => { cleanup(); useFeedStore.setState({ feeds: {} }); });
+
+const task = makeTask(1);
+const view: TaskFlowView = {
+  projectId: task.projectId, seq: 1, criteriaVersion: 1, proposal: null,
+  run: {
+    id: 'run-1', round: 2, state: 'working', waitReason: null, waits: [], stages: [{ stage: 'develop', agent: 'dev', spares: [] }] as never,
+    headSha: 'a'.repeat(40), branch: null, branchSha: null, releasedAt: null, parts: [], held: null, canResume: false,
+  },
+  attempts: [{ id: 'a-1', stage: 'develop', state: 'running', agent: 'dev', model: null, copyPath: null, workId: 'w-1', sessionId: 's-1' }],
+  criteria: [], checks: [], questions: [], result: null, copies: [],
+  runAttempts: [{ id: 'a-0', round: 1, stage: 'develop', part: '', state: 'finished', agent: 'dev', createdAt: '2026-12-26T09:00:00.000Z', startedAt: '2026-12-26T09:00:00.000Z', endedAt: '2026-12-26T09:30:00.000Z' }],
+  returns: [{ round: 2, attemptId: 'a-0', stage: 'review', remarks: ['No tests'] }],
+  agents: [{ id: 'dev', name: 'Developer', vendor: 'Codex', model: 'gpt', permission: 'auto', reportsHelpers: true }],
+};
+const event = (seq: number, round: number, data: Record<string, unknown>, kind: TaskEventView['kind'] = 'updated'): TaskEventView => ({
+  seq, at: '2026-12-26T10:00:00.000Z', actor: 'u', kind, taskId: task.id, fromColumn: null, toColumn: kind === 'column' ? 'in-progress' : null,
+  cycleId: null, runId: 'run-1', round, attemptId: null, data,
+});
+const helper = (id: string, status: 'running' | 'done', result?: string) => ({
+  id, kind: 'agent', at: '2026-12-26T10:00:00.000Z', toolUseId: id, agentId: null, agentType: 'explorer', description: `look ${id}`,
+  prompt: null, model: null, background: false, status, toolCount: 0, children: [], ...(result === undefined ? {} : { result }),
+});
+
+describe('TaskWork', () => {
+  it('схема, помощники без итога, круг с замечанием и журнал', async () => {
+    const ref = { projectPath: '/p', workId: 'w-1', sessionId: 's-1' };
+    const open = vi.fn();
+    useFeedStore.setState({ open, close: vi.fn() });
+    const call = vi.fn(async (method: string) => (method === 'tasks.flow.get' ? view : {
+      projectId: task.projectId, nextAfter: null,
+      events: [event(1, 2, { decision: 'return', note: 'Fix the total' }, 'column'), event(2, 2, { flow: 'stage-finished', stage: 'develop' }), event(3, 2, { flow: 'process', state: 'x' })],
+    }));
+    render(<TaskTeam bridge={{ call } as never} projectPath="/p" task={task} seq={1} wide />);
+    expect((await screen.findAllByText('Developer')).length).toBeGreaterThan(0);
+    expect(open).toHaveBeenCalledWith(ref, true);
+    // Журнал помощника появился позже — список дополняется сам.
+    await act(async () => { useFeedStore.setState({ feeds: { [refKey(ref)]: { items: [helper('one', 'done'), helper('two', 'running')] } as never } }); });
+    expect(screen.getByText('look one')).toBeTruthy();
+    expect(screen.getAllByText(S.flow.team.full.noResult)).toHaveLength(1);
+    expect(screen.getByText(S.flow.team.full.helperCount(2))).toBeTruthy();
+    expect(screen.getByText('Fix the total')).toBeTruthy();
+    // Прошлый круг свёрнут, в его строке — время и причина возврата.
+    const first = document.querySelector('details[data-round="1"]')!;
+    expect(first.hasAttribute('open')).toBe(false);
+    expect(first.querySelector('[data-round-time]')?.textContent).toContain('–');
+    expect(first.querySelector('[data-round-returned]')?.textContent).toBe(S.flow.team.full.returned('Fix the total'));
+    expect(screen.getByText(/No tests/)).toBeTruthy();
+    // Служебная запись о процессе в журнал не идёт.
+    expect(document.querySelectorAll('[data-task-work] li[class*="overflow"]')).toHaveLength(2);
+  });
+});

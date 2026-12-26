@@ -34,7 +34,7 @@ Do not ask about details that the project or common sense answers, or which agen
 Read the code first. Say which files change and how, what order to do it in, and how each criterion will be met.`,
   split: `You cut the work into parts that are done one after another by developers. You do not change the project.
 Make as few parts as the work needs. Every criterion belongs to at least one part, and a part says which parts must be done before it.
-Parts that change the same files are linked with `after`, so they are never done side by side. If you are not sure, link them.`,
+Parts that change the same files are linked with \`after\`, so they are never done side by side. If you are not sure, link them.`,
   report: `You tell the person what the team did. You do not change the project.
 Say what changed, how it was checked, and what was not checked or is left to the person. Short, in their words.`,
   develop: `You make the change the task asks for, and only that.
@@ -245,7 +245,7 @@ function proposal(value: unknown, report: Report): void {
   const stages = list(source['stages'], 'output.stages', report);
   stages.forEach((entry, i) => {
     const at = `output.stages[${i}]`;
-    const stage = record(entry, at, ['stage', 'agent', 'spares', 'why', 'namedByHuman'], report);
+    const stage = record(entry, at, ['stage', 'agent', 'spares', 'why', 'namedByHuman', 'approve'], report);
     if (!stage) return;
     choice(stage['stage'], FLOW_STAGES, `${at}.stage`, report);
     if (seen.has(stage['stage'])) report(`${at}.stage is listed twice.`);
@@ -254,6 +254,8 @@ function proposal(value: unknown, report: Report): void {
     list(stage['spares'], `${at}.spares`, report).forEach((spare, j) => text(spare, `${at}.spares[${j}]`, report));
     if (typeof stage['why'] !== 'string') report(`${at}.why must be a string.`);
     if (typeof stage['namedByHuman'] !== 'boolean') report(`${at}.namedByHuman must be true or false.`);
+    // Ставит настройка человека (`flow-commands`), сданное Оркестратором хост перезаписывает.
+    if (stage['approve'] !== undefined && typeof stage['approve'] !== 'boolean') report(`${at}.approve must be true or false.`);
   });
   if (!seen.has('develop')) report('output.stages must include "develop".');
 }

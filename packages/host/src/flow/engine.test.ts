@@ -63,6 +63,8 @@ let sent: string[] = [];
 let launched: string[] = [];
 let logged: unknown[] = [];
 let problems: Record<string, FlowAgentProblem> = {};
+/** Что случилось, пока движок проверял готовность этого агента. */
+let meanwhile: { agent: string; act: () => Promise<unknown> } | null = null;
 let slow: (() => Promise<unknown>) | null = null;
 let typing: ((ref: SessionRef) => Promise<{ inserted: boolean; submitted: boolean; reason: null }>) | null = null;
 
@@ -97,7 +99,14 @@ async function boot(): Promise<void> {
     database: workDb, launches: { ...launches, prepare: async (...at) => { await slow?.(); return launches.prepare(...at); } }, pty, activity,
     sessions: { ...sessions, launch: async (ref, ...rest) => { if (crash.dead) throw new Error('the host is dead'); launched.push(ref.sessionId); return sessions.launch(ref, ...rest); } },
     send: async ({ ref, text }) => { sent.push(text); return typing === null ? { inserted: true, submitted: true, reason: null } : typing(ref); },
-    ready: async (_project, { provider, model }) => problems[model ?? provider] ?? null,
+    ready: async (_project, { provider, model }) => {
+      const now = meanwhile;
+      if (now?.agent === (model ?? provider)) {
+        meanwhile = null;
+        await now.act();
+      }
+      return problems[model ?? provider] ?? null;
+    },
     readAgent: async (stem) => (stem === 'gone' ? null : { status: 'valid', agent: { ...agent(stem), model: stem } }),
     listAgents: async () => ({ agents: [agent('dev')] }), lastReply: async () => 'I think it is done',
     log: { warn: (line, data) => { logged.push([line, data]); } }, tickMs: 60_000,
@@ -181,6 +190,7 @@ beforeEach(async () => {
   root = await realpath(await mkdtemp(path.join(tmpdir(), 'parley-flow-engine-')));
   project = path.join(root, 'project');
   blind.on = false;
+  meanwhile = null;
   [sent, launched, logged, problems, slow, typing] = [[], [], [], {}, null, null];
   for (const [name, value] of Object.entries({ HOME: root, PARLEY_HOME: path.join(root, 'home'), PARLEY_CLAUDE_BIN: STUB, PARLEY_SKILL_NAVIGATOR: '0', CLAUDE_CONFIG_DIR: undefined })) vi.stubEnv(name, value);
   execFileSync('git', ['init', '-q', '-b', 'main', project]);
@@ -263,12 +273,12 @@ describe('вмешательство человека (7.8а)', () => {
   };
   const resume = async (runId: string): Promise<string> => {
     const { taskId } = runOf(runId);
-    const { run } = await resumeFlow(db(), command(), { taskId, version: readTask(db(), projectId, taskId)!.version }, runId, await engine.unfinishedWork(project, runId) ?? undefined);
+    const { run } = await resumeFlow(db(), command(), { taskId, version: readTask(db(), projectId, taskId)!.version }, runId);
     engine.wake(project);
     return run.id;
   };
 
-  it('прерванный этап отдают другому агенту: работа прежнего в снимке, новый начинает с головы', async () => {
+  it('прерванный этап отдают другому агенту: он продолжает с правок прежнего, а заново — с головы', async () => {
     const runId = await start([plan('develop')]);
     const first = await stageOf(runId, 'develop');
     await writeFile(path.join(first.copyPath!, 'b.txt'), 'half\n');
@@ -276,11 +286,76 @@ describe('вмешательство человека (7.8а)', () => {
     await changeFlowStages(db(), command(), { taskId: first.taskId, runId, attemptId: first.id }, [{ stage: 'develop', was: 'develop', agent: 'other' }]);
     engine.wake(project);
     const second = await stageOf(runId, 'develop', 2);
-    expect([second.agent, existsSync(path.join(second.copyPath!, 'b.txt'))]).toEqual(['other', false]);
+    expect([second.agent, readFileSync(path.join(second.copyPath!, 'b.txt'), 'utf8'), second.brief.includes('## Unfinished work')]).toEqual(['other', 'half\n', true]);
     expect(attemptsOf(runId)[0]).toMatchObject({ state: 'cancelled' });
     expect(git('show', `refs/parley/flow/${runId}/${first.id}/1:b.txt`)).toBe('half');
-    await finish(second);
+    await engine.stopProcess(project, second.id);
+    await continueFlow(db(), command(), { taskId: first.taskId, kind: 'start-over', reason: 'interrupted', attemptId: second.id });
+    engine.wake(project);
+    const third = await stageOf(runId, 'develop', 3);
+    expect([existsSync(path.join(third.copyPath!, 'b.txt')), third.brief.includes('## Unfinished work')]).toEqual([false, false]);
+    await finish(third);
     await until(() => runOf(runId).state === 'review');
+  });
+
+  it('правки прерванного доходят до нового разработчика, когда бы тот ни начал: замена не готова, Stop, продолжение', async () => {
+    const runId = await start([plan('develop')]);
+    const first = await stageOf(runId, 'develop');
+    await writeFile(path.join(first.copyPath!, 'half.txt'), 'half\n');
+    await engine.stopProcess(project, first.id);
+    problems = { other: { reason: 'setup', text: 'Sign in first' } as unknown as FlowAgentProblem };
+    await changeFlowStages(db(), command(), { taskId: first.taskId, runId, attemptId: first.id }, [{ stage: 'develop', was: 'develop', agent: 'other' }]);
+    engine.wake(project);
+    await until(() => waitsOf(runId).includes('setup'));
+    await stop(runId);
+    problems = {};
+    const next = await resume(runId);
+    // Ни правок, ни сдачи от него нет: снимок прежнего не теряется и во второй раз.
+    await stageOf(next, 'develop');
+    await stop(next);
+    const again = await stageOf(await resume(next), 'develop');
+    expect([again.agent, existsSync(path.join(again.copyPath!, 'half.txt')), again.brief.includes('## Unfinished work')]).toEqual(['other', true, true]);
+  });
+
+  it('агента, который ждёт лимит, сменяет другой: двух процессов сразу нет, работа доходит', async () => {
+    const runId = await start([plan('develop')]);
+    const first = await stageOf(runId, 'develop');
+    await writeFile(path.join(first.copyPath!, 'half.txt'), 'half\n');
+    await turn(first, { need: { kind: 'limit', since: new Date().toISOString(), resetsAt: '2032-01-01T00:00:00.000Z' } as SessionActivity['need'] });
+    await until(() => waitsOf(runId).includes('limit'));
+    const { pid } = readFlowProcess(db(), first).process!;
+    expect(isAlive(pid)).toBe(true);
+    await changeFlowStages(db(), command(), { taskId: first.taskId, runId, attemptId: first.id }, [{ stage: 'develop', was: 'develop', agent: 'other' }]);
+    engine.wake(project);
+    await until(() => attemptsOf(runId).length > 1);
+    expect(isAlive(pid)).toBe(false);
+    expect(readFileSync(path.join((await stageOf(runId, 'develop', 2)).copyPath!, 'half.txt'), 'utf8')).toBe('half\n');
+  });
+
+  it.each(['develop', 'test'])('условие сменили, пока готовился этап %s: задание — по новому, и сдача проходит', async (name) => {
+    const change = async (runId: string): Promise<void> => {
+      const { taskId } = runOf(runId);
+      await changeFlowCriteria(db(), command(), { taskId, version: readTask(db(), projectId, taskId)!.version }, [{ text: 'It is green' }]);
+    };
+    if (name === 'develop') meanwhile = { agent: 'develop', act: () => change(String(db().prepare('SELECT id FROM task_runs').get()!['id'])) };
+    const runId = await start([plan('develop'), plan('test')]);
+    const developer = await stageOf(runId, 'develop');
+    if (name === 'test') meanwhile = { agent: 'test', act: () => change(runId) };
+    await finish(developer);
+    const tester = await stageOf(runId, 'test');
+    const { brief, criteriaVersion } = name === 'develop' ? developer : tester;
+    expect([meanwhile, brief.includes('It is green'), brief.includes(`criteriaVersion ${criteriaVersion},`)]).toEqual([null, true, true]);
+    await finish(tester);
+    await until(() => runOf(runId).state === 'review');
+  });
+
+  it('тесты сняли, пока готовилось ревью: рецензенту сказано судить критерии', async () => {
+    const runId = await start();
+    await finish(await stageOf(runId, 'develop'));
+    meanwhile = { agent: 'review', act: () => changeFlowStages(db(), command(), { taskId: runOf(runId).taskId, runId, attemptId: null }, [{ stage: 'test', was: 'test', agent: null }]) };
+    await finish(await stageOf(runId, 'test'));
+    expect((await stageOf(runId, 'review')).brief).toContain('There is no tester, so you also judge the criteria.');
+    expect(attemptsOf(runId)).toHaveLength(3);
   });
 
   it('продолжение после Stop: разработчик получает несданную работу, а сделанное до остановки не повторяется', async () => {
@@ -292,7 +367,9 @@ describe('вмешательство человека (7.8а)', () => {
     const second = await stageOf(next, 'develop');
     expect(readFileSync(path.join(second.copyPath!, 'half.txt'), 'utf8')).toBe('half\n');
     expect(second.brief).toContain('## Unfinished work');
-    await finish(second);
+    // Сдал без новых правок: прерванной его работа больше не считается.
+    await submitFlow(db(), command(`${second.workId}/${second.sessionId}`), { taskId: second.taskId, attemptId: second.id, criteriaVersion: second.criteriaVersion, summary: 'Done', artifacts: [] });
+    await turn(second);
     await finish(await stageOf(next, 'test'), 'fail');
     expect((await stageOf(next, 'develop', 2)).brief).not.toContain('## Unfinished work');
     await stop(next);
@@ -338,6 +415,33 @@ describe('части (7.9а.1)', () => {
     await until(() => runOf(runId).state === 'review');
     expect(attemptsOf(runId).map(({ stage, part, state }) => [stage, part, state])).toEqual([['develop', 'a', 'finished'], ['develop', 'b', 'finished'], ['test', '', 'finished']]);
     expect(git('ls-tree', '--name-only', runOf(runId).branch!)).toBe('a.txt\nb.txt\nc.txt');
+  });
+});
+
+describe('план, деление и отчёт (7.9а.2)', () => {
+  it('план доходит до деления и разработчика, отчёт идёт последним и с тем, что сдал разработчик', async () => {
+    const runId = await start([plan('plan'), plan('split'), plan('develop'), plan('report')]);
+    const hand = async (attempt: FlowAttempt, summary: string, output?: unknown): Promise<void> => {
+      await submitFlow(db(), command(`${attempt.workId}/${attempt.sessionId}`), {
+        taskId: attempt.taskId, attemptId: attempt.id, criteriaVersion: attempt.criteriaVersion, summary, artifacts: [], ...(output === undefined ? {} : { output }),
+      });
+      await turn(attempt);
+    };
+    await hand(await stageOf(runId, 'plan'), 'Paint it in theme.css');
+    const split = await stageOf(runId, 'split');
+    expect(split.brief).toContain('Paint it in theme.css');
+    const [criterion] = readFlowCriteria(db(), runOf(runId).taskId);
+    await hand(split, 'One part', { parts: [{ id: 'a', title: 'Theme', criterionIds: [criterion!.id], after: [] }] });
+    const develop = await stageOf(runId, 'develop');
+    expect(develop.brief).toContain('Paint it in theme.css');
+    expect(develop.brief).toContain('You do part 1: Theme.');
+    await writeFile(path.join(develop.copyPath!, 'b.txt'), 'blue\n');
+    await hand(develop, 'Painted the button');
+    const report = await stageOf(runId, 'report');
+    expect(report.brief).toContain('Painted the button');
+    await hand(report, 'The button is blue');
+    await until(() => runOf(runId).state === 'review');
+    expect(attemptsOf(runId).map(({ stage, state }) => [stage, state])).toEqual([['plan', 'finished'], ['split', 'finished'], ['develop', 'finished'], ['report', 'finished']]);
   });
 });
 

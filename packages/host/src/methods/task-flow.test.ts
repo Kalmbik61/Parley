@@ -38,7 +38,6 @@ const cardChanged = vi.fn();
 const engine = {
   wake: vi.fn<FlowEngine['wake']>(), planParse: vi.fn<FlowEngine['planParse']>(), startCheck: vi.fn<FlowEngine['startCheck']>(),
   candidates: vi.fn<FlowEngine['candidates']>(), stopProcess: vi.fn<FlowEngine['stopProcess']>(), removeCopy: vi.fn<FlowEngine['removeCopy']>(), branchHead: vi.fn<FlowEngine['branchHead']>(),
-  unfinishedWork: vi.fn<FlowEngine['unfinishedWork']>(),
 };
 const handlers = createTaskFlowHandlers({ engine, dispatcher: { cardChanged } });
 
@@ -233,6 +232,11 @@ describe('остановки', () => {
     const review = await stage(runId, 'review');
     await submit(review, { output: { verdict: 'changes', notes: ['Rename it'] } });
     expect((await open.call('tasks.flow.get', { projectId, taskId })).returns).toEqual([first, { round: 1, attemptId: review, stage: 'review', remarks: ['Rename it'] }]);
+    // Ход по кругам: все попытки запуска без разбора, с частью и временем.
+    const { runAttempts } = await open.call('tasks.flow.get', { projectId, taskId });
+    expect(runAttempts.slice(0, 2)).toMatchObject([{ round: 1, stage: 'develop', part: '', state: 'finished' }, { id: test, round: 1, stage: 'test' }]);
+    expect(runAttempts.map(({ stage }) => stage)).not.toContain('parse');
+    expect(runAttempts[0]).toMatchObject({ startedAt: expect.any(String), endedAt: expect.any(String) });
   });
 
   it('состояние несёт этапы текущего круга с сессиями, вердикты, итог разработчика и агентов', async () => {
@@ -337,9 +341,8 @@ describe('остановки', () => {
     const resume = { ...command(taskId), version: card(taskId).version, runId };
     engine.startCheck.mockResolvedValueOnce({ headSha: '', uncommitted: 0, problems: [{ stage: null, text: 'No commit' }] });
     expect((await send('tasks.flow.resume', resume)).error).toMatchObject({ message: 'No commit', data: { code: 'flow-not-ready' } });
-    engine.unfinishedWork.mockResolvedValueOnce(MOVED);
     const { run, attempts } = await call('tasks.flow.resume', resume);
-    expect(run).toMatchObject({ headSha: MOVED, state: 'working', canResume: false });
+    expect(run).toMatchObject({ headSha: HEAD, state: 'working', canResume: false });
     expect(attempts).toMatchObject([{ id: develop, state: 'cancelled', part: '' }]);
     expect((await call('tasks.flow.resume', resume)).run?.id).toBe(run!.id);
     expect((await send('tasks.flow.resume', { ...resume, commandId: 'again', version: card(taskId).version })).error).toMatchObject(code('task-conflict'));

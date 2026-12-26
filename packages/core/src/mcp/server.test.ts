@@ -250,6 +250,7 @@ describe('список инструментов', () => {
       'create_room',
       'get_capacity',
       'get_map',
+      'give_to_team',
       'list_roles',
       'mcp_call',
       'mcp_find',
