@@ -180,7 +180,8 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
   ];
 
   const stopOf = (reason: FlowWaitReason, wait: FlowWait | undefined): FlowStop =>
-    ({ reason, attemptId: wait !== undefined && 'attemptId' in wait ? wait.attemptId : null });
+    // У паузы своих ожиданий нет: она относится к последней попытке этапа.
+    ({ reason, attemptId: wait === undefined ? work.at(-1)?.id ?? null : 'attemptId' in wait ? wait.attemptId : null });
   const plain = (run_: ((stop: FlowStop) => Outcome) | undefined, label: string, key: string, at: string, stop: FlowStop): JSX.Element | null =>
     run_ === undefined ? null : <FlowButton key={key} pending={pending} data-flow-action={key} onClick={() => { void act(at, () => run_(stop)); }}>{label}</FlowButton>;
 

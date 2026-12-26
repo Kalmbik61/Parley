@@ -32,7 +32,7 @@ import { useNow } from '../lib/use-now.js';
 import { useActivityStore, type ActivityEntry } from '../store/activity.js';
 import { usePaletteStore } from '../palette/store.js';
 import { useUiStore } from '../store/ui.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import { BatchActions } from './BatchActions.js';
 import { GroupRail, ProjectArchivedLink, ProjectGroup } from './ProjectGroup.js';
 import type { SidebarSection } from './sort.js';
@@ -139,7 +139,7 @@ interface CardHandlers {
 export function WorkSidebar({ bridge, onActivateWork, onOpenSession, onOpenMail, onOpenRoom, onOpenBoard, onOpenAgents }: WorkSidebarProps): JSX.Element {
   const sections = useSidebarSections();
   const attention = useSidebarAttention();
-  const entries = useWorksStore((state) => state.entries);
+  const entries = useWorksStore((state) => listedWorks(state.entries));
   const branches = useWorksStore((state) => state.branches);
   const activity = useActivityStore((state) => state.byRef);
   const activeWorkKey = useLayoutStore((state) => state.activeWorkKey);

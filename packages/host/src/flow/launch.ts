@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   BRANCH_PREFIX, TASK_SYSTEM, TaskStoreError, beginFlowProcess, createPendingSession, createWork, flowAttemptListens, flowFollowUp, flowWorkId,
-  interruptedFlowStarts, knownTaskProject, loadConfig, plannedWorktree, readFlowAttempt, readFlowDecisions, readFlowProcessStep, readFlowQuestions,
+  flowAnswers, interruptedFlowStarts, knownTaskProject, loadConfig, plannedWorktree, readFlowAttempt, readFlowDecisions, readFlowProcessStep, readFlowQuestions,
   readMap, readTask, readTaskProject, recordFlowAttempt, recordFlowProcess,
   type FlowAttempt, type FlowPermissionMode, type FlowProcess, type FlowProcessStep, type TaskCommand, type WorkSession, type WorktreeInfo,
 } from '@parley/core';
@@ -97,7 +97,7 @@ export function createFlowLaunches(database: () => DatabaseSync): FlowLaunches {
       return flowFollowUp({ kind: 'answer', question: question.text, answer: effect.text });
     }
     const decision = readFlowDecisions(database(), attempt.taskId).find(({ id }) => id === effect.decisionId);
-    return flowFollowUp({ kind: effect.kind, hint: decision?.note ?? null });
+    return flowFollowUp({ kind: effect.kind, hint: decision?.note ?? null, answers: flowAnswers(database(), attempt.taskId, attempt.id) });
   }
 
   const check: FlowGate['check'] = async (ref, session, key) => {

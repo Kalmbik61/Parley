@@ -468,6 +468,9 @@ export function readFlowQuestions(db: DatabaseSync, taskId: string): FlowQuestio
     };
   });
 }
+/** Ответы человека по задаче или одной попытке: их получает каждое следующее поручение, поэтому обрыв ответ не теряет. */
+export const flowAnswers = (db: DatabaseSync, taskId: string, attemptId?: string): { question: string; answer: string }[] =>
+  readFlowQuestions(db, taskId).flatMap((one) => (one.answer === null || (attemptId !== undefined && one.attemptId !== attemptId) ? [] : [{ question: one.text, answer: one.answer }]));
 
 export function readFlowDecisions(db: DatabaseSync, taskId: string): FlowDecision[] {
   return (sql(db, 'SELECT * FROM task_decisions WHERE task_id = ? ORDER BY at, rowid').all(taskId) as Row[]).map((found) => {

@@ -17,7 +17,7 @@ import { getHostClient } from '../host-client.js';
 import { openFile } from '../files/Tree.js';
 import { useLayoutStore } from '../layout/store.js';
 import { workKey } from '../lib/tree-order.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import { MoreHorizontal } from 'lucide-react';
 import { errorText, S } from '../../shared/strings.js';
 import { cn } from '../lib/cn.js';
@@ -44,7 +44,7 @@ export interface SectionMenuProps {
 /** Use the existing project editor and its root authorization, including for notice actions. */
 export function openParleyEditor(projectPath: string, workId?: string): void {
   const layout = useLayoutStore.getState();
-  const entries = useWorksStore.getState().entries.filter((entry) => entry.projectPath === projectPath);
+  const entries = listedWorks(useWorksStore.getState().entries).filter((entry) => entry.projectPath === projectPath);
   const entry = entries.find((item) => workId === undefined
     ? workKey(projectPath, item.map.work.id) === layout.activeWorkKey : item.map.work.id === workId) ?? entries[0];
   if (entry === undefined) { toast(S.notifications.targetGone); return; }
@@ -84,7 +84,7 @@ export function SectionMenu({ sectionKey, onOpenBoard }: SectionMenuProps): JSX.
   const showDone = useUiStore((state) => state.ui.showDoneWorks);
   // Неархивная работа проекта (done тоже): пока она есть, проект из списка не убрать.
   const hasLiveWork = useWorksStore((state) =>
-    state.entries.some((entry) => entry.projectPath === sectionKey && entry.map.work.status !== 'archived'),
+    listedWorks(state.entries).some((entry) => entry.projectPath === sectionKey && entry.map.work.status !== 'archived'),
   );
   const removeProject = (): void => {
     const { ui, patchUi } = useUiStore.getState();

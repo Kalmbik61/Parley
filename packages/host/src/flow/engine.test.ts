@@ -467,6 +467,31 @@ describe('конец хода', () => {
     expect(sent).toHaveLength(1);
   });
 
+  it('агент вышел, не прочитав ответ: его получает поднятая сессия, а потом и каждое следующее поручение', async () => {
+    const runId = await start([plan('develop'), plan('review')]);
+    const attempt = await stageOf(runId, 'develop');
+    const { questionId } = await askFlow(db(), command(`${attempt.workId}/${attempt.sessionId}`), { taskId: attempt.taskId, attemptId: attempt.id, text: 'Which blue?' });
+    // Человек ответил, пока ход с вопросом ещё идёт.
+    await answerFlow(db(), command(), attempt.taskId, questionId, 'Navy');
+    await turn(attempt);
+    await until(() => sent.length === 1);
+    process.kill(pty.get(refOf(attempt))!.pid, 'SIGKILL');
+    await until(() => launched.length === 3 && pty.get(refOf(attempt)) !== undefined);
+    expect([runOf(runId).state, last(runId).state]).toEqual(['working', 'running']);
+    await until(() => !sessions.starting(refOf(attempt)));
+    // Вторая смерть — уже настоящая остановка, но ответ остаётся в силе.
+    process.kill(pty.get(refOf(attempt))!.pid, 'SIGKILL');
+    await until(() => last(runId).state === 'interrupted');
+    await continueFlow(db(), command(), { taskId: attempt.taskId, kind: 'continue', reason: 'interrupted', attemptId: attempt.id });
+    const [step] = readFlowSteps(db(), projectId).filter(({ effect }) => effect.kind === 'continue');
+    const session = (await readMap(project, attempt.workId!)).sessions.find(({ id }) => id === attempt.sessionId)!;
+    expect((await createFlowLaunches(workDb).check(refOf(attempt), session, step!.key)).prompt).toContain('Answer: Navy');
+    engine.wake(project);
+    await until(() => pty.get(refOf(attempt)) !== undefined);
+    await finish(attempt);
+    expect((await stageOf(runId, 'review')).brief).toContain('## Answers from the person\nQuestion: Which blue?\nAnswer: Navy');
+  });
+
   it('ошибка вендора останавливает этап с её текстом, движок сам не повторяет', async () => {
     const runId = await start([plan('develop')]);
     const attempt = await stageOf(runId, 'develop');

@@ -5,7 +5,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { S } from '../../shared/strings.js';
 import { useLayoutStore } from '../layout/store.js';
 import { folderName } from '../sidebar/sort.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import { cardKey } from './board-model.js';
 import { dialogWorkOf, liveTargets, openCardInDialog, scheduleSend } from './board-send.js';
 import type { SendTarget } from './board-send.js';
@@ -17,7 +17,7 @@ export interface SendToMenuProps { bridge: BoardBridge; card: BoardCard }
 
 export function SendToMenu({ bridge, card }: SendToMenuProps): JSX.Element {
   const { project } = card;
-  const entries = useWorksStore(s => s.entries);
+  const entries = useWorksStore(s => listedWorks(s.entries));
   const activeKey = useLayoutStore(s => s.activeWorkKey);
   const sending = useBoardStore(s => s.sending.has(cardKey(card)));
   const targets = useMemo(() => liveTargets(project, entries), [project, entries]);

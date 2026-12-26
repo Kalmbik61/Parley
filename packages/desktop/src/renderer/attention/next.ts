@@ -25,7 +25,7 @@ import { workKey } from '../lib/tree-order.js';
 import { workRows, type SidebarSection } from '../sidebar/sort.js';
 import { useSidebarSectionsStore } from '../sidebar/use-sidebar-sections.js';
 import { useActivityStore, type ActivityEntry } from '../store/activity.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import { attentionOf, roomAwaitsDecision, sessionAttention, type WorkAttention } from './derive.js';
 
 /** Куда ведёт «следующая»: терминал сессии или вкладка комнаты. Форма — как у цели уведомления (`FocusTarget`). */
@@ -112,7 +112,7 @@ export function nextAttentionTarget(
 /** Вкладка, на которой стоит человек: терминал сессии или комната активной группы активной работы; иначе null. */
 function currentTarget(): AttentionTarget | null {
   const layout = useLayoutStore.getState();
-  const entries = useWorksStore.getState().entries;
+  const entries = listedWorks(useWorksStore.getState().entries);
   const selected = selectedSessionOf(layout, entries);
   if (selected !== null) return { kind: 'session', ref: selected.ref };
   const key = layout.activeWorkKey;

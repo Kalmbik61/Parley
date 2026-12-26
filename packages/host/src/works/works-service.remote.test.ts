@@ -151,7 +151,7 @@ describe('снимок для моста телефона (b-024)', () => {
     expect(remote).not.toHaveProperty('boardReports');
   });
 
-  it('скрытый Workspace команды есть у служб хоста, а в снимках окна, телефона и native-окна его нет', async () => {
+  it('скрытый Workspace команды есть у служб хоста и в works.sync, а в общих снимках его нет', async () => {
     const shown = await createWork(project, { title: 'Видимая' });
     const hidden = await createWork(project, { title: 'Скрытая', flowTask: 'task-1' });
     const s = service({ sync: { enabled: true } });
@@ -160,7 +160,7 @@ describe('снимок для моста телефона (b-024)', () => {
     expect(ids(s.snapshot())).toEqual([shown.work.id, hidden.work.id]);
     for (const view of [s.windowSnapshot(), s.mailSnapshot(), s.remoteSnapshot(), s.legacySnapshot()]) expect(ids(view)).toEqual([shown.work.id]);
     expect(s.sync!.snapshot({ projectPath: project, workId: shown.work.id })).toBeDefined();
-    expect(s.sync!.snapshot({ projectPath: project, workId: hidden.work.id })).toBeUndefined();
+    expect(s.sync!.snapshot({ projectPath: project, workId: hidden.work.id })?.map.work.flowTask).toBe('task-1');
   });
 
   it('большая карта: телефон видит то же, что из снимка без писем, а кадр в разы меньше', async () => {

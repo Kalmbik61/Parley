@@ -7,7 +7,7 @@ import { S } from '../../shared/strings.js';
 import { hostMethods } from '../lib/capabilities.js';
 import { isoMs } from '../lib/iso-time.js';
 import { useHostStore } from '../store/host.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import { useNow } from '../lib/use-now.js';
 import { projectName } from '../lib/project-name.js';
 import { relativeTime } from '../lib/relative-time.js';
@@ -241,7 +241,7 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
 export function ScheduleList({ bridge, schedules, budget, readFailed, can, onNew, onEdit }: ScheduleListProps): JSX.Element {
   const L = S.parleyAgents.schedules;
   const now = useNow(60_000);
-  const entries = useWorksStore(s => s.entries);
+  const entries = useWorksStore(s => listedWorks(s.entries));
   const workTitle = (projectPath: string, workId: string | null): string | undefined =>
     entries.find(row => row.projectPath === projectPath && row.map.work.id === workId)?.map.work.title;
   // Расписания по работам, в порядке хоста.

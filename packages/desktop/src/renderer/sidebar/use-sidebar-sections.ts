@@ -18,7 +18,7 @@ import { sameWorkAttention, workAttention, type WorkAttention } from '../attenti
 import { workKey } from '../lib/tree-order.js';
 import { useActivityStore } from '../store/activity.js';
 import { useUiStore } from '../store/ui.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import { buildSections, isLiveOwnSession, type SidebarSection } from './sort.js';
 import { useDeferredOrder } from './use-deferred-order.js';
 
@@ -64,7 +64,7 @@ export function sidebarEntry(entry: WindowWorkEntry): WindowWorkEntry {
  * хватает `getState()`.
  */
 export function useSidebarSectionsSync(): SidebarSection[] {
-  const entries = useWorksStore((state) => state.entries);
+  const entries = useWorksStore((state) => listedWorks(state.entries));
   const byRef = useActivityStore((state) => state.byRef);
   const listed = useMemo(() => entries.map(sidebarEntry), [entries]);
   const pinned = useUiStore((state) => state.ui.pinnedWorks);
