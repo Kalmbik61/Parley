@@ -8,6 +8,9 @@ All notable changes to Parley are documented in this file.
 
 ### Added
 
+- **An agent has a model.** Choose it in the agent itself next to the vendor, and override it in a schedule, in "Run now" or when you put the agent on a card; an empty field means the agent's model. The list of models is a hint: you can type your own ID. Changing only the model does not pause the agent's schedules.
+- **A session can propose a whole agent.** The proposal names the vendor, model, permissions and schedule, and the card shows the first run. Accept creates the agent and its schedule together or neither; full access for a schedule stays your own tick. You can also edit the proposal, decline it or return it to its author with a note.
+- **Scheduled agents in the workspace card.** The card lists the schedules of that workspace with the agent, vendor and model, the next run and the last result, and adds a new one. A row opens the session of the last run or the history. Sessions started by a schedule no longer stand in the common session list.
 - **Tasks can live in Parley's database.** "Move tasks into Parley" in the project menu checks the project first, stops nothing by itself and shows what holds the move; "Move tasks back to files" writes the files again. Until you move a project, its tasks stay in Markdown with the previous board. Agents keep using the same task tools.
 - **Flow tab.** The Board is now called Flow. A project whose tasks are in Parley shows them as a board or a table with Backlog, In progress, Review and Done, with filters, display settings, drag and drop, bulk changes and moving cards from the keyboard. You accept a result or return it with a note.
 - **Task panel.** A task in Parley has a panel with its properties, subtasks, links, documents, labels and history.
@@ -27,7 +30,10 @@ All notable changes to Parley are documented in this file.
 
 ### Changed
 
+- **Runs and Schedules use a wide window.** Runs keeps a narrow list with the selected run beside it; Schedules groups the schedules by workspace with the next runs beside them. In a narrow window the details open on a click. Agents are named with their vendor and model in words.
+- **A new agent is created from the form.** "Describe it" and its built-in terminal are gone; ready examples are the "Start from" chips in the form.
 - **The CLI version no longer decides whether a session starts.** GLM, Qwen Code, OpenCode, Grok Build, providers with their own address and extra Claude accounts start on any version of their CLI, including one Parley cannot read. A CLI that rejects a flag or does not start shows its own answer. Features that only show more, such as Chat, still need their versions.
+- **Kimi 2.10 project trust.** Parley recognises the CLI's new question about trusting the project folder.
 - **Agents no longer check the CLI version.** A new agent starts as an ordinary session. Read-only runs and separate copies rely on what confines them (the start event of a Claude run, the Parley sandbox for the others), not on a version number. One exception: a separate copy for Claude on a subscription without a connected agent token still needs Claude Code 2.1.345, because only that CLI's own settings keep it inside the copy; connect the token or use an ordinary session.
 
 ### Fixed

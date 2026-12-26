@@ -74,7 +74,8 @@ it('показывает значок Codex в обеих темах и подс
   expect(icon.querySelector('img')?.getAttribute('src')).toMatch(/codex\.svg$/);
   act(() => useUiStore.setState({ dark: true }));
   expect(icon.querySelector('img')?.getAttribute('src')).toMatch(/codex-light\.svg$/);
-  expect(screen.queryByText('Codex')).toBeNull();
+  // Модель не выбрана — словами назван только вендор.
+  expect(screen.getByText('Codex').hasAttribute('data-agent-provider-text')).toBe(true);
 
   fireEvent.pointerMove(icon, { pointerType: 'mouse' });
   expect((await screen.findByRole('tooltip')).textContent).toBe('Codex');
@@ -156,10 +157,14 @@ it('строка расписания на карточке — как в раз
 
 it('Open as session передаёт роль и провайдера только с карточки session-агента', () => {
   mount({ agents: [agent('reviewer', { mode: 'session', provider: 'codex' }), agent('reader'), agent('fixer', { mode: 'own' })] });
-  const buttons = screen.getAllByRole('button', { name: new RegExp(S.parleyAgents.card.openAsSession) });
-  expect(buttons).toHaveLength(1);
-  expect(buttons[0]?.closest('[data-agent]')?.getAttribute('data-agent')).toBe('reviewer');
-  fireEvent.click(buttons[0]!);
+  const open = (name: string): void => { fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.card.more}: ${name}` }), { pointerType: 'mouse', button: 0, isPrimary: true }); };
+  for (const name of ['Name reader', 'Name fixer']) {
+    open(name);
+    expect(screen.queryByRole('menuitem', { name: S.parleyAgents.card.openAsSession })).toBeNull();
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+  }
+  open('Name reviewer');
+  fireEvent.click(screen.getByRole('menuitem', { name: S.parleyAgents.card.openAsSession }));
   expect(useUiStore.getState().dialogs.newSession).toEqual({
     open: true, work: null, room: false, preset: { role: 'parley:reviewer', provider: 'codex' },
   });
@@ -217,7 +222,7 @@ it('пустой результат поиска показывает понят
 it('Duplicate читает агента и отдаёт черновик копии без вызова host', async () => {
   const { bridge, onDuplicate } = mount({ agents: [agent('a', { name: 'Alpha', mode: 'session', color: 'teal', provider: 'claude', tools: ['files'] })] });
   bridge.setHandler('agents.get', () => ({ agent: { ...agent('a', { name: 'Alpha', mode: 'session', color: 'teal', provider: 'claude', tools: ['files'] }), instructions: 'Body' } }));
-  fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.edit}: Alpha` }), { pointerType: 'mouse', button: 0, isPrimary: true });
+  fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.card.more}: Alpha` }), { pointerType: 'mouse', button: 0, isPrimary: true });
   fireEvent.click(screen.getByRole('menuitem', { name: `${S.parleyAgents.menu.duplicate}: Alpha` }));
   await waitFor(() => expect(onDuplicate).toHaveBeenCalled());
   expect(onDuplicate).toHaveBeenCalledWith(expect.objectContaining({ name: 'Alpha copy', description: 'Desc a', mode: 'session', color: 'teal', provider: 'claude', tools: ['files'], instructions: 'Body' }));
@@ -228,7 +233,7 @@ it('Duplicate читает агента и отдаёт черновик коп�
 it('Delete спрашивает подтверждение; Cancel не вызывает host; подтверждение зовёт agents.delete', async () => {
   const { bridge } = mount({ agents: [agent('a')] });
   bridge.setHandler('agents.delete', () => ({ ok: true }));
-  fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.edit}: Name a` }), { pointerType: 'mouse', button: 0, isPrimary: true });
+  fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.card.more}: Name a` }), { pointerType: 'mouse', button: 0, isPrimary: true });
   fireEvent.click(screen.getByRole('menuitem', { name: `${S.parleyAgents.menu.delete}: Name a` }));
   const confirm = document.querySelector('[data-agent-confirm]') as HTMLElement;
   expect(confirm).not.toBeNull();
@@ -238,7 +243,7 @@ it('Delete спрашивает подтверждение; Cancel не вызы
   expect(document.querySelector('[data-agent-confirm]')).toBeNull();
   expect(bridge.calls.some(call => call.method === 'agents.delete')).toBe(false);
 
-  fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.edit}: Name a` }), { pointerType: 'mouse', button: 0, isPrimary: true });
+  fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.card.more}: Name a` }), { pointerType: 'mouse', button: 0, isPrimary: true });
   fireEvent.click(screen.getByRole('menuitem', { name: `${S.parleyAgents.menu.delete}: Name a` }));
   fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.deleteConfirmButton }));
   await waitFor(() => expect(bridge.calls.filter(call => call.method === 'agents.delete').length).toBe(1));
@@ -248,7 +253,7 @@ it('Delete спрашивает подтверждение; Cancel не вызы
 it('Duplicate не зовёт agents.save со старым stem', async () => {
   const { bridge, onDuplicate } = mount({ agents: [agent('a')] });
   bridge.setHandler('agents.get', () => ({ agent: { ...agent('a'), instructions: 'Body' } }));
-  fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.edit}: Name a` }), { pointerType: 'mouse', button: 0, isPrimary: true });
+  fireEvent.pointerDown(screen.getByRole('button', { name: `${S.parleyAgents.card.more}: Name a` }), { pointerType: 'mouse', button: 0, isPrimary: true });
   fireEvent.click(screen.getByRole('menuitem', { name: `${S.parleyAgents.menu.duplicate}: Name a` }));
   await waitFor(() => expect(onDuplicate).toHaveBeenCalled());
   expect(bridge.calls.some(call => call.method === 'agents.create')).toBe(false);

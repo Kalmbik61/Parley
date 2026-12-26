@@ -2084,7 +2084,7 @@ const PROPOSE_AGENT_LINES = {
   full: 'The list of agent proposals is full: the human has to review it first.',
 } as const;
 
-/** Расписание из аргументов `propose_agent`: пределы интервала проверит хост при принятии, здесь — только форма. */
+/** Расписание из аргументов `propose_agent`. Интервал — пределы хоста (`schedule-rules.ts`): негодный отклоняется сразу, автору. */
 function proposedSchedule(value: unknown, context: McpContext): ProposedSchedule {
   const fail = (): never => { throw new Error('The agent proposal is invalid: schedule needs a task and either every (minutes) or at "HH:MM" with days 1-7.'); };
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return fail();
@@ -2092,7 +2092,9 @@ function proposedSchedule(value: unknown, context: McpContext): ProposedSchedule
   if (Object.keys(rest).length > 0 || typeof task !== 'string' || !task.trim() || task.length > 2000 || task.includes('\0')) return fail();
   const place = { task, projectPath: context.projectPath, workId: context.workId };
   if (every !== undefined && at === undefined && days === undefined) {
-    return Number.isInteger(every) && (every as number) > 0 ? { ...place, when: { every: every as number } } : fail();
+    if (!Number.isInteger(every)) return fail();
+    if ((every as number) < 15 || (every as number) > 10_080) throw new Error('The agent proposal is invalid: schedule.every must be from 15 to 10080 minutes.');
+    return { ...place, when: { every: every as number } };
   }
   if (every !== undefined || typeof at !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(at) || !Array.isArray(days) || days.length === 0
     || !days.every(day => Number.isInteger(day) && day >= 1 && day <= 7)) return fail();

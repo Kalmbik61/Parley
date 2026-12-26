@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import type { ParleyAgentsMethodResults, ScheduleView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
+import { displayLocale } from '../../shared/app-locale.js';
 import { hostMethods } from '../lib/capabilities.js';
 import { isoMs } from '../lib/iso-time.js';
 import { useHostStore } from '../store/host.js';
@@ -15,7 +16,7 @@ import { Button } from '../ui/button.js';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu.js';
 import { Switch } from '../ui/switch.js';
 import { AgentAvatar } from './AgentAvatar.js';
-import { AgentProvider } from './AgentProvider.js';
+import { AgentProvider, useScheduleModel } from './AgentProvider.js';
 import { openBoard } from './open-board.js';
 import { ScheduleHistory } from './ScheduleHistory.js';
 import { useParleyAgentsStore } from './agents-store.js';
@@ -113,6 +114,7 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
   const whenForResume = timer ? schedule.when ?? { every: schedule.everyMinutes } : null;
   const cannotResume = paused && !needsResave && whenForResume !== null
     && (nextRuns(whenForResume, now.getTime())[0]?.getTime() ?? Infinity) >= scheduleExpiry(now.getTime(), schedule.expiresDays);
+  const model = useScheduleModel(schedule);
   const state = scheduleStateText(schedule, now.getTime());
   const runBlocked = timer ? scheduleRunBlocked(schedule, now.getTime()) : null;
   const waiting = isWaiting(schedule);
@@ -176,7 +178,7 @@ function ScheduleRow({ bridge, schedule, now, can, onEdit }: {
         <span className="min-w-0 truncate text-xs text-muted-foreground" title={schedule.task} data-schedule-task>
           {schedule.name ? `${agentName} · ` : ''}{schedule.task}
         </span>
-        <AgentProvider provider={schedule.provider} model={schedule.model} />
+        <AgentProvider provider={schedule.provider} model={model} />
       </div>
       <div className={`flex min-w-0 flex-1 basis-36 flex-col items-start text-xs ${waiting ? '' : 'text-muted-foreground'}`}>
         <span className="break-words" data-schedule-status>{state}</span>
@@ -293,7 +295,7 @@ export function ScheduleList({ bridge, schedules, budget, readFailed, can, onNew
                     <li key={schedule.id} className="flex min-w-0 items-center gap-2 py-1.5 text-xs" data-next-run={schedule.id}>
                       <time className="w-20 shrink-0" dateTime={schedule.nextDueAt}>
                         <span className="block font-medium">{localScheduleTime(due)}</span>
-                        <span className="block text-muted-foreground">{localScheduleDate(due)}</span>
+                        <span className="block text-muted-foreground">{due.toLocaleDateString(displayLocale(), { day: 'numeric', month: 'short' })}</span>
                       </time>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-medium">{schedule.name || schedule.agentName || schedule.agent}</span>

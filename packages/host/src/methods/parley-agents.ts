@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { mkdirSync, watch } from 'node:fs';
 import { chmod, link, lstat, mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -7,7 +8,7 @@ import {
   RULE_PROMPT_MAX, ALIVE_STATES, AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, AGENT_MODES_READY, agentFileText, agentStemExhausted, agentStemFromName, agentsDir,
   SharedStateError, TASK_HUMAN, TASK_SYSTEM, TaskStoreError, addBacklogItem, createTask, dbTaskProject, isGitRepo, removeBacklogItem, removeTask,
   sharedProjectPaths, workDb,
-  isOwnSession, agentFileUpdate, listAgentProposals, listParleyAgents, agentModel, modelIdError, parseAgentFile, readParleyAgent, returnAgentProposal, takeAgentProposal,
+  isOwnSession, agentFileUpdate, listAgentProposals, listParleyAgents, agentModel, modelIdError, parseAgentFile, readParleyAgent, markAgentProposal, returnAgentProposal, takeAgentProposal,
 } from '@parley/core';
 import type { AgentMode, BoardItem, DispatchRow, DispatchState, ParleyAgent, ProviderEntry, SessionActivity } from '@parley/core';
 import { sessionAttention } from '@parley/core/attention';
@@ -190,7 +191,7 @@ const runView = (run: AgentRun, locale: AppLocale | undefined): AgentRunView => 
 });
 const runDetail = (run: AgentRun, locale: AppLocale | undefined): AgentRunDetail => ({ ...runView(run, locale), toolRefs: run.toolRefs.map((ref) => ({ ...ref })) });
 
-type ActivityRun = Pick<AgentRun, 'id' | 'agent' | 'task' | 'trigger' | 'scheduleId' | 'state' | 'reason' | 'startedAt' | 'endedAt' | 'createdAt'>;
+type ActivityRun = Pick<AgentRun, 'id' | 'agent' | 'task' | 'trigger' | 'scheduleId' | 'state' | 'reason' | 'provider' | 'model' | 'startedAt' | 'endedAt' | 'createdAt'>;
 
 function runActivityState({ state, reason }: ActivityRun): AgentActivityState | null {
   switch (state) {
@@ -221,7 +222,7 @@ const ACTIVITY_PRIORITY: Record<AgentActivityState, number> = {
 };
 
 function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: NonNullable<AgentRunMethodDeps['activity']>): Handler<'agents.activity'> {
-  const listRuns = db.prepare(`SELECT id, agent, task, trigger, state, reason, schedule_id AS scheduleId,
+  const listRuns = db.prepare(`SELECT id, agent, task, trigger, state, reason, provider, model, schedule_id AS scheduleId,
     started_at AS startedAt, ended_at AS endedAt, created_at AS createdAt
     FROM agent_runs WHERE state <> 'skipped' ORDER BY rowid DESC`);
 
@@ -252,7 +253,7 @@ function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: 
       const mapped = runActivityState(run);
       if (mapped === null) continue;
       add({
-        kind: 'run', id: run.id, agent: agentLabel(run.agent, locale), title: run.task,
+        kind: 'run', id: run.id, agent: agentLabel(run.agent, locale), title: run.task, provider: run.provider, model: run.model,
         source: { kind: run.trigger === 'schedule' ? 'schedule' : 'run' },
         state: mapped, startedAt: run.startedAt ?? run.createdAt,
         ...(run.startedAt === null ? { notStarted: true } : {}),
@@ -299,7 +300,7 @@ function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: 
       }
       const stem = row.target.role.slice('parley:'.length);
       add({
-        kind: 'card', id: row.id, agent: stem, title: row.cardId,
+        kind: 'card', id: row.id, agent: stem, title: row.cardId, provider: row.provider, model: row.model,
         source: cardActivitySource(row.trigger), state: mapped,
         startedAt: notStarted ? row.createdAt : row.startAt,
         ...(notStarted ? { notStarted: true } : {}),
@@ -375,6 +376,19 @@ function activityHandler({ db, dispatch, activityOf, heldFor, now = Date.now }: 
 }
 
 /** Методы `agents.*` (задача 1.4): файлы `<дом>/agents/<stem>.md` — папка 0700, файлы 0600, запись через временный файл. */
+/** Предложения кладёт чужой процесс (MCP сессии): окно узнаёт о них по событию, а не по фокусу. */
+export function watchAgentProposals(home: string, changed: () => void): () => void {
+  const dir = agentsDir(home);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const watcher = watch(dir, { persistent: false }, (_event, filename) => { if (filename === null || filename === 'proposals.json') changed(); });
+    watcher.on('error', () => watcher.close());
+    return () => watcher.close();
+  } catch {
+    return () => {};
+  }
+}
+
 export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMethodDeps): Record<string, AnyHandler> {
   const dir = agentsDir(home);
 
@@ -507,13 +521,16 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
       const provider = edit?.provider ?? proposal.provider;
       const model = edit === undefined ? proposal.model : edit.model;
       const taken = await takenStems();
-      let stem = edit?.stem ?? proposal.stem;
-      if (taken.has(stem)) stem = nextFreeStem(name, taken);
+      // Прошлый Accept оборвался после записи файла: пишем в него же.
+      const { written } = proposal;
+      let stem = written ?? edit?.stem ?? proposal.stem;
+      if (stem !== written && taken.has(stem)) stem = nextFreeStem(name, taken);
       for (let attempt = 0; attempt < 3; attempt += 1) {
+        await markAgentProposal(id, stem, home);
         const result = await writeAgent({
           stem, name, description: edit?.description ?? proposal.description,
           tools: edit?.tools ?? proposal.tools, instructions: edit?.instructions ?? proposal.instructions,
-          mode: edit?.mode ?? proposal.mode, color: edit?.color, provider, model, replace: false,
+          mode: edit?.mode ?? proposal.mode, color: edit?.color, provider, model, replace: stem === written,
         });
         if (result.status === 'saved') {
           if (planned !== undefined) {
@@ -526,6 +543,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
               }, request);
             } catch (error) {
               await rm(path.join(dir, `${stem}.md`), { force: true });
+              await markAgentProposal(id, undefined, home);
               throw error;
             }
           }
@@ -537,6 +555,7 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
         taken.add(stem);
         stem = nextFreeStem(name, taken);
       }
+      await markAgentProposal(id, undefined, home);
       throw new HostError('conflict', hostText('agentCreateConflict'));
     });
 
@@ -892,7 +911,12 @@ export function createParleyAgentsHandlers(home: string, runMethods?: AgentRunMe
     return { ok: true as const };
   };
 
-  proposed.saveSchedule = saveSchedule as NonNullable<typeof proposed.saveSchedule>;
+  // Повтор Accept после обрыва не заводит второе такое же расписание, а переписывает первое.
+  proposed.saveSchedule = (params, request) => (saveSchedule as NonNullable<typeof proposed.saveSchedule>)({
+    ...params,
+    id: store.list().find((row) => row.agent === params.agent && row.projectPath === params.projectPath
+      && row.workId === params.workId && row.task.trim() === params.task.trim())?.id ?? null,
+  }, request);
   return {
     ...withRuns,
     'agents.schedules': schedulesList as AnyHandler, 'agents.saveSchedule': saveSchedule as AnyHandler,

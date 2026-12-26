@@ -6,7 +6,7 @@ import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { useParleyAgentsStore } from '../parley-agents/agents-store.js';
 import { ScheduledAgents } from './ScheduledAgents.js';
 
-afterEach(() => { cleanup(); useParleyAgentsStore.setState({ schedules: [] }); });
+afterEach(() => { cleanup(); useParleyAgentsStore.setState({ schedules: [], agents: [] }); });
 
 const row = (id: string, workId: string, patch: Partial<ScheduleView> = {}): ScheduleView => ({
   id, agent: 'a', agentName: `Agent ${id}`, name: null, projectPath: '/p', workId, task: 't', kind: 'timer', when: null,
@@ -22,7 +22,19 @@ it('показывает только расписания своей работ
   expect(screen.queryByText('Agent s2')).toBeNull();
   const button = screen.getByRole('button', { name: /Agent s1/ });
   // Пауза — без времени следующего запуска.
-  expect(button.textContent).not.toContain(' · ');
+  expect(button.textContent).not.toMatch(/\d:\d\d/);
+  // Модель не названа нигде — только вендор.
+  expect(button.querySelector('[data-agent-provider-text]')?.textContent).not.toContain('·');
   fireEvent.click(button);
   expect(card).not.toHaveBeenCalled();
+});
+
+it('расписание без своей модели показывает модель агента того же провайдера', () => {
+  useParleyAgentsStore.setState({
+    agents: [{ stem: 'a', provider: 'claude', model: 'opus' } as never],
+    schedules: [row('s1', 'w-1', { provider: 'claude', model: null })],
+  });
+  render(<ScheduledAgents bridge={createFakeBridge()} projectPath="/p" canAdd={false}
+    map={{ work: { id: 'w-1', title: 'One' } as never }} />);
+  expect(screen.getByRole('button', { name: /Agent s1/ }).querySelector('[data-agent-provider-text]')?.textContent).toBe('claude · opus');
 });

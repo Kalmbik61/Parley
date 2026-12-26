@@ -1,4 +1,4 @@
-import { Calendar, MoreVertical, Play } from 'lucide-react';
+import { Calendar, MoreVertical, SlidersHorizontal, Play } from 'lucide-react';
 import { useRef, useState } from 'react';
 import type { AgentActivityItem, AgentSummary, ScheduleView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
@@ -111,10 +111,7 @@ export function AgentCard({ agent, providerId, scheduleLines, activityState, tim
           <h3 className="truncate font-medium" title={agent.name}>{agent.name}</h3>
           <div className="flex min-w-0 flex-wrap items-center gap-1">
             <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{modeLabel}</span>
-            <AgentProvider provider={providerId} />
-            {agent.model !== undefined && agent.provider === providerId && (
-              <span className="max-w-full truncate rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground" title={agent.model} data-agent-model="">{agent.model}</span>
-            )}
+            <AgentProvider provider={providerId} model={agent.provider === providerId ? agent.model : undefined} />
           </div>
         </div>
       </div>
@@ -172,41 +169,35 @@ export function AgentCard({ agent, providerId, scheduleLines, activityState, tim
               {A.card.run}
             </Button>
           )}
-          {canRun && (timers === null || hasTimers) && (
-            <Button type="button" size="sm" variant="outline" className="px-2"
-              aria-label={`${A.card.manualRun}: ${agent.name}`} disabled={locked} onClick={onRun}>
-              {A.card.manualRun}
-            </Button>
-          )}
-          {runSchedule !== undefined && runUnavailable !== null && onViewSchedules !== undefined && (
-            <Button type="button" size="sm" variant="ghost" className="px-2" onClick={onViewSchedules}>
-              {A.card.viewSchedules}
-            </Button>
-          )}
           {canSchedule && (
             <Button type="button" size="sm" variant="outline" className="gap-1 px-2" aria-label={`${S.parleyAgents.card.schedule}: ${agent.name}`} disabled={locked} onClick={onSchedule}>
               <Calendar aria-hidden size={14} />
               {S.parleyAgents.card.schedule}
             </Button>
           )}
-          {agent.mode === 'session' && (
-            <Button type="button" size="sm" variant="outline" className="px-2" disabled={locked} onClick={() => useUiStore.getState().openNewSessionDialog(undefined, {
-              preset: { role: agent.id, provider: agent.provider },
-            })}>
-              {S.parleyAgents.card.openAsSession}
-            </Button>
-          )}
-          <span className="flex-1" />
+          <div className="ml-auto flex items-center gap-1">
+          <Button type="button" size="sm" variant="ghost" className="px-2" aria-label={`${S.parleyAgents.menu.edit}: ${agent.name}`}
+            title={S.parleyAgents.menu.edit} disabled={locked} onClick={onEdit}>
+            <SlidersHorizontal aria-hidden size={16} />
+          </Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button type="button" size="sm" variant="ghost" className="px-2" aria-label={`${S.parleyAgents.edit}: ${agent.name}`} disabled={locked} data-agent-menu>
+              <Button type="button" size="sm" variant="ghost" className="px-2" aria-label={`${A.card.more}: ${agent.name}`} disabled={locked} data-agent-menu>
                 <MoreVertical aria-hidden size={16} />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem aria-label={`${S.parleyAgents.menu.edit}: ${agent.name}`} onClick={onEdit}>
-                {S.parleyAgents.menu.edit}
-              </DropdownMenuItem>
+              {canRun && (timers === null || hasTimers) && (
+                <DropdownMenuItem aria-label={`${A.card.manualRun}: ${agent.name}`} onClick={onRun}>{A.card.manualRun}</DropdownMenuItem>
+              )}
+              {runSchedule !== undefined && runUnavailable !== null && onViewSchedules !== undefined && (
+                <DropdownMenuItem onClick={onViewSchedules}>{A.card.viewSchedules}</DropdownMenuItem>
+              )}
+              {agent.mode === 'session' && (
+                <DropdownMenuItem onClick={() => useUiStore.getState().openNewSessionDialog(undefined, { preset: { role: agent.id, provider: agent.provider } })}>
+                  {S.parleyAgents.card.openAsSession}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem aria-label={`${S.parleyAgents.menu.duplicate}: ${agent.name}`} onClick={() => void duplicate()}>
                 {S.parleyAgents.menu.duplicate}
               </DropdownMenuItem>
@@ -215,6 +206,7 @@ export function AgentCard({ agent, providerId, scheduleLines, activityState, tim
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+          </div>
         </div>
       )}
     </article>

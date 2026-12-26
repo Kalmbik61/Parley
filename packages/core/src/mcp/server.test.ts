@@ -312,6 +312,10 @@ describe('список инструментов', () => {
       const response = await call(client, 'propose_agent', { ...good, ...patch });
       expect(response.isError, JSON.stringify(patch)).toBe(true);
     }
+    // Негодный интервал отклоняется сразу, с причиной автору, а не после Accept.
+    const often = await call(client, 'propose_agent', { ...good, schedule: { every: 1, task: 'Check the diff.' } });
+    expect(often.isError).toBe(true);
+    expect(JSON.stringify(often)).toContain('schedule.every must be from 15 to 10080 minutes');
     expect((await call(await connect(null), 'propose_agent', good)).isError).toBe(true);
     expect((await call(await connect('s-99'), 'propose_agent', good)).isError).toBe(true);
     expect(await listAgentProposals(home)).toEqual([]);

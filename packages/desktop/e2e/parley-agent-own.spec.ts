@@ -154,8 +154,7 @@ test.describe('Агент own в окне 800×500 (сквозная приём�
     // ── 1. Форма агента: выбран режим own ──────────────────────────────────────────────────────────────────────
     const agent = window.locator(`[data-agent="${STEM}"]`);
     await expect(agent).toBeVisible({ timeout: 20_000 });
-    await agent.locator('[data-agent-menu]').click();
-    await window.getByRole('menuitem', { name: `Edit: ${AGENT_NAME}` }).click();
+    await agent.getByRole('button', { name: `Edit: ${AGENT_NAME}`, exact: true }).click();
     const form = window.locator('[data-agent-form]');
     await expect(form).toBeVisible();
     const ownMode = form.locator('[data-agent-mode="own"]');

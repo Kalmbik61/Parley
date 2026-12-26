@@ -75,7 +75,7 @@ it.each([
   const row = within(document.querySelector('[data-schedule]') as HTMLElement);
   const icon = row.getByRole('img', { name: label });
   expect(icon.querySelector('img[data-agent-icon]')).toBeTruthy();
-  expect(row.getByText('selected-model')).toBeTruthy();
+  expect(row.getByText(/selected-model/)).toBeTruthy();
   expect(row.queryByText(label)).toBeNull();
   expect(icon.tabIndex).toBe(0);
   act(() => icon.focus());

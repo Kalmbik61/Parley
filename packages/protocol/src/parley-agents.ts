@@ -214,6 +214,9 @@ export interface AgentActivityItem {
   /** Stem агента или метка черновика на языке клиента (`(draft)`) для пробного запуска. */
   agent: string;
   title: string;
+  /** Вендор и модель запуска; у старого хоста полей нет. */
+  provider?: string;
+  model?: string | null;
   source: { kind: 'run' | 'schedule' | 'card' | 'rule'; name?: string };
   state: AgentActivityState;
   startedAt: string;

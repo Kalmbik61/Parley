@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { chmod, mkdir, readdir, rm, symlink, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { activityOf, addBacklogItem, addSession, boardTake, createWork, markBoardReview, openTaskProject, updateMap, AGENT_COLORS, agentColor, agentFileText, AGENT_FILE_STEM, AGENTS_MAX, BOARD_START_DELAY_MS, BOARD_WAIT_MAX_MS, listAgentProposals, openMemoryDb, PROVIDERS, proposeAgent, readParleyAgent, workDb } from '@parley/core';
+import { activityOf, addBacklogItem, addSession, boardTake, createWork, markBoardReview, openTaskProject, updateMap, AGENT_COLORS, agentColor, agentFileText, AGENT_FILE_STEM, AGENTS_MAX, BOARD_START_DELAY_MS, BOARD_WAIT_MAX_MS, listAgentProposals, markAgentProposal, openMemoryDb, PROVIDERS, proposeAgent, readParleyAgent, workDb } from '@parley/core';
 import type { AgentColor, DispatchRow } from '@parley/core';
 import type { ProviderEntry } from '@parley/core';
 import { FLOW_TASKS_FEATURE, METHODS, parleyAgentsMethodSchemas, refKey } from '@parley/protocol';
@@ -21,7 +21,7 @@ import type { RunInput } from '../parley-agents/runs.js';
 import { nextDue, PAUSE_REASONS, RUN_MINUTES_PER_DAY, SCHEDULE_EVERY_MAX, SCHEDULE_EVERY_MIN, SCHEDULE_EXPIRY_DAYS, SCHEDULES_MAX } from '../parley-agents/schedule-rules.js';
 import { createScheduleStore } from '../parley-agents/schedules.js';
 import { createScheduler } from '../parley-agents/scheduler.js';
-import { AGENT_RUN_TASK_MAX, agentRunTaskHasNul, createParleyAgentsHandlers, pauseReasonsMatchProtocol, scheduleNotice, scheduleNoticeText } from './parley-agents.js';
+import { AGENT_RUN_TASK_MAX, agentRunTaskHasNul, createParleyAgentsHandlers, pauseReasonsMatchProtocol, scheduleNotice, scheduleNoticeText, watchAgentProposals } from './parley-agents.js';
 
 let home: string;
 let broadcast: ReturnType<typeof vi.fn>;
@@ -227,6 +227,17 @@ describe('agents.* хоста', () => {
     await updateMap(home, work.id, (map) => { map.sessions[0]!.lifecycle = 'closed'; });
     await expect(call('agents.returnProposal', { id, projectPath: home, note: 'again' })).rejects.toMatchObject({ code: 'bad_request' });
     expect((await call('agents.proposals', {})).proposals[0]).not.toHaveProperty('returned');
+  });
+
+  it('повторный Accept после обрыва пишет в тот же файл, а не заводит второго агента', async () => {
+    const { id } = await proposeAgent({ stem: 'half', name: 'Half', description: 'd', tools: [], instructions: 'Do.\n', why: 'w', by: null }, home) as { status: 'pending'; id: string };
+    // Обрыв: файл записан, предложение не снято.
+    await markAgentProposal(id, 'half', home);
+    await call('agents.create', create({ name: 'Half', instructions: 'Do.\n' }));
+    await call('agents.acceptProposal', { id });
+    expect(await readdir(dir())).toEqual(expect.arrayContaining(['half.md']));
+    expect((await readdir(dir())).filter((file) => file.endsWith('.md'))).toEqual(['half.md']);
+    expect(await listAgentProposals(home)).toEqual([]);
   });
 
   it('смена одной модели через save у файла, написанного вручную, не меняет хеш расписаний', async () => {
@@ -1741,11 +1752,11 @@ describe('agents.activity', () => {
       ...Object.fromEntries(cards.map((id, i) => [id, cardStates[i]![1]])),
     });
     expect(items.find(item => item.id === waitingCard)).toEqual({
-      kind: 'card', id: waitingCard, agent: 'reviewer', title: 'Review card', source: { kind: 'rule', name: 'Review' },
+      kind: 'card', id: waitingCard, provider: 'claude', model: null, agent: 'reviewer', title: 'Review card', source: { kind: 'rule', name: 'Review' },
       state: 'waits', startedAt: at(-30), cardId: backlog.id,
     });
     expect(items.find(item => item.id === 'draft')).toEqual({
-      kind: 'run', id: 'draft', agent: '(draft)', title: 'Check draft', source: { kind: 'run' }, state: 'waits',
+      kind: 'run', id: 'draft', provider: 'claude', model: null, agent: '(draft)', title: 'Check draft', source: { kind: 'run' }, state: 'waits',
       startedAt: at(-20), endedAt: at(-19),
     });
     expect(items.find(item => item.id === 'scheduled')?.source).toEqual({ kind: 'schedule' });
@@ -2037,4 +2048,15 @@ describe('model в файле агента', () => {
     const second = (await call('agents.list', {})).agents[0]!;
     expect(second).toMatchObject({ model: 'my-own', hash: first.hash });
   });
+});
+
+it('watchAgentProposals: предложение из другого процесса доходит без фокуса окна', async () => {
+  const changed = vi.fn();
+  const stop = watchAgentProposals(home, changed);
+  try {
+    await proposeAgent({ stem: 'a', name: 'A', description: 'd', tools: [], instructions: 'i', why: 'w', by: null }, home);
+    await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+  } finally {
+    stop();
+  }
 });

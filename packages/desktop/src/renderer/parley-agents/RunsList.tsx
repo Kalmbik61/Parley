@@ -17,6 +17,7 @@ import { Button } from '../ui/button.js';
 import { BLOCK, BLOCK_BODY, BLOCK_HEADING } from './block-style.js';
 import { useHostStore } from '../store/host.js';
 import { AgentAvatar } from './AgentAvatar.js';
+import { AgentProviderWords } from './AgentProvider.js';
 import { useParleyAgentsStore } from './agents-store.js';
 import { CardRunDetails } from './CardRunDetails.js';
 import { RunDetails } from './RunDetails.js';
@@ -58,6 +59,7 @@ export function RunsList({ runs, agentName, onOpen, readFailed = false }: RunsLi
                     <span className="shrink-0 text-xs text-muted-foreground">{relativeTime(run.createdAt, now)}</span>
                   </span>
                   <span className="block truncate text-xs text-muted-foreground" title={`${run.projectPath} · ${run.task}`}>{second}</span>
+                  <span className="flex min-w-0 text-xs text-muted-foreground"><AgentProviderWords provider={run.provider} model={run.model} /></span>
                   {run.summary !== '' && <span className="block truncate text-xs" title={run.summary} data-run-summary>{run.summary.replace(/\s+/g, ' ')}</span>}
                 </button>
               </li>
@@ -243,6 +245,9 @@ export function ActivityRuns({ bridge, stepsAvailable, refreshToken = 0 }: { bri
                             <span className="truncate" title={source}>{source}</span>
                             {reason !== undefined && reason !== status && <span className="min-w-0 truncate" title={reason}>· {reason}</span>}
                           </span>
+                          {item.provider !== undefined && <span className="flex w-full min-w-0 text-xs text-muted-foreground">
+                            <AgentProviderWords provider={item.provider} model={item.model} />
+                          </span>}
                         </button>
                       </li>
                     );
