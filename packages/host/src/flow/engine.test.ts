@@ -771,6 +771,16 @@ describe('Оркестратор', () => {
     await answer(unchecked);
     await until(() => readTask(db(), projectId, unchecked.taskId)!.column === 'in-progress');
     expect(readTask(db(), projectId, checked.taskId)!.column).toBe('backlog');
+
+    // Не стартовало само — ждёт человека и после перезапуска хоста, даже когда помехи уже нет.
+    const refused = await ask();
+    problems = { develop: { reason: 'setup', text: 'Sign in first' } };
+    await answer(refused);
+    await engine.settled(project);
+    problems = {};
+    await reboot();
+    await engine.settled(project);
+    expect(readTask(db(), projectId, refused.taskId)!.column).toBe('backlog');
   });
 });
 

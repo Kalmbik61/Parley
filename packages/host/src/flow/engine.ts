@@ -606,15 +606,19 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
 
   const readyProposals = (projectId: string): string[] =>
     db().prepare("SELECT task_id AS id FROM flow_proposals WHERE project_id = ? AND state = 'ready'").all(projectId).map((row) => String(row['id']));
-  /** Что не стартовало само, ждёт человека: иначе команда начала бы позже, когда он этого не ждёт. */
+  /**
+   * Что не стартовало само, ждёт человека: иначе команда начала бы позже, когда он этого не ждёт. После перезапуска хоста
+   * отказ уже не отличить, поэтому ждёт любое предложение, которое было готово до него.
+   */
   const refused = new Set<string>();
+  const autoStartId = ({ attemptId }: { attemptId: string | null }): string => `auto-start:${attemptId}`;
 
   /** «Check before the start» выключен (§7.8): готовое предложение запускается как по кнопке Start, один раз на разбор. */
   async function autoStart(projectPath: string, projectId: string, taskId: string): Promise<void> {
     const proposal = readFlowProposal(db(), taskId);
     if (proposal?.content?.route !== 'change' || proposal.attemptId === null) return;
     const input = readFlowAttempt(db(), proposal.attemptId)?.input;
-    const commandId = `auto-start:${proposal.attemptId}`;
+    const commandId = autoStartId(proposal);
     const command: TaskCommand = { projectId, commandId, actor: TASK_HUMAN, generation: readTaskProject(db(), projectId).generation };
     if (input?.autoStart !== true || refused.has(commandId) || isTaskCommandDone(db(), command)) return;
     const task = readTask(db(), projectId, taskId);
@@ -630,6 +634,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     // Копии, которые не успели убрать до обрыва.
     if (!swept.has(projectId)) {
       swept.add(projectId);
+      for (const taskId of readyProposals(projectId)) refused.add(autoStartId(readFlowProposal(db(), taskId)!));
       const branches = await sessionBranches(projectPath).catch(() => new Set<string>());
       for (const { id, copyPath, branch } of projectFlowAttempts(db(), projectId, 'ended')) if (!stopped && (existsSync(copyPath!) || branches.has(branch!))) await clean(projectPath, id);
     }
