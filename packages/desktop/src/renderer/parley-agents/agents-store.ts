@@ -4,7 +4,7 @@
  */
 import { create } from 'zustand';
 import type { UseBoundStore, StoreApi } from 'zustand';
-import type { AgentMode, AgentProposalView, AgentRunView, AgentSummary, ParleyAgentsMethodResults, ScheduleView } from '@parley/protocol';
+import type { AgentChangeView, AgentMode, AgentProposalView, AgentRunView, AgentSummary, ParleyAgentsMethodResults, ScheduleView } from '@parley/protocol';
 import { refKey } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { useWorksStore } from '../store/works.js';
@@ -54,6 +54,11 @@ export interface ParleyAgentsState {
   schedulesFailed: boolean;
   /** Предложения агентов, как их отдаёт `agents.proposals`; пусты, пока ответа не было или у хоста нет метода. */
   proposals: AgentProposalView[];
+  /** Изменения агентов, как их отдаёт `agents.changes`. */
+  changes: AgentChangeView[];
+  /** Отказ чтения — прежний список: строки с Undo не должны пропадать из-за одного сбоя. */
+  loadChanges(bridge: AgentsBridge): Promise<void>;
+  clearChanges(): void;
   load(bridge: AgentsBridge): Promise<void>;
   /** Чтение предложений: отказ — пустой список без ошибки на экране (хост старше окна). */
   loadProposals(bridge: AgentsBridge): Promise<void>;
@@ -73,6 +78,7 @@ let lastRunsRequest = 0;
 let lastActivityRequest = 0;
 let lastSchedulesRequest = 0;
 let lastProposalsRequest = 0;
+let lastChangesRequest = 0;
 
 export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = create<ParleyAgentsState>((set, get) => ({
   supported: false,
@@ -88,6 +94,20 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
   budget: null,
   schedulesFailed: false,
   proposals: [],
+  changes: [],
+  loadChanges: async (bridge) => {
+    const id = ++lastChangesRequest;
+    try {
+      const result = await bridge.call('agents.changes', {});
+      if (id === lastChangesRequest) set({ changes: result.changes });
+    } catch {
+      // Следующее событие, открытие вкладки или Refresh перечитает список.
+    }
+  },
+  clearChanges: () => {
+    lastChangesRequest += 1;
+    set({ changes: [] });
+  },
   load: async (bridge) => {
     const id = ++lastRequest;
     // Прежний список остаётся на экране, пока читается новый: «loading» только у первого чтения.
@@ -167,6 +187,7 @@ export const useParleyAgentsStore: UseBoundStore<StoreApi<ParleyAgentsState>> = 
 /** Сброс к пустому состоянию; запросы в полёте после него отбрасываются. */
 export function resetParleyAgents(): void {
   useParleyAgentsStore.getState().clearActivity();
+  useParleyAgentsStore.getState().clearChanges();
   lastRequest += 1;
   lastRunsRequest += 1;
   lastSchedulesRequest += 1;

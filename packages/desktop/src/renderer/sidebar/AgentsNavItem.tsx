@@ -16,7 +16,7 @@ export function AgentsNavItem({ onOpen, className }: { onOpen(): void; className
   const activitySupported = useHostSupports('agents.activity');
   const schedules = useParleyAgentsStore(s => s.schedules);
   const counters = useParleyAgentsStore(s => s.activity?.counters);
-  const proposals = useParleyAgentsStore(s => s.proposals.length);
+  const proposals = useParleyAgentsStore(s => s.proposals.length + s.changes.filter(row => row.state === 'proposed').length);
   const { running, waits } = agentNavCounts(schedulesSupported ? schedules : [], activitySupported ? counters : undefined);
   const A = S.parleyAgents;
   if (!supported) return null;
