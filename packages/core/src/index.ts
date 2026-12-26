@@ -1298,7 +1298,7 @@ export type { TaskExportOptions, TaskExportPlan, TaskExportResult, TaskExportSte
 export { recoverTaskSwitch, switchTasksToDb } from './work/task-switch.js';
 export type { TaskSwitchResult, TaskSwitchStep } from './work/task-switch.js';
 export { readTaskExternalEdits, taskFilesSignal } from './work/task-external.js';
-export { readTransfer, runningTransfers } from './work/task-transfers.js';
+export { lastTransfer, readTransfer, runningTransfers } from './work/task-transfers.js';
 export type { TaskTransfer } from './work/task-transfers.js';
 export type { TaskTransferProblem, TaskTransferProblemCode } from './work/task-transfers.js';
 export { TASK_PRIORITIES, newTask } from './work/task-model.js';

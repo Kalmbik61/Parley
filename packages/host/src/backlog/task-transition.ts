@@ -3,7 +3,7 @@
  * только её. Хост сам перевод не начинает: на старте он лишь заканчивает или отменяет тот, который оборвался.
  */
 import {
-  SharedStateError, ensureBoardInbox, openTaskProject, prepareTaskExport, prepareTaskImport, readTaskExternalEdits, readTaskList, readTaskProject,
+  SharedStateError, ensureBoardInbox, lastTransfer, openTaskProject, prepareTaskExport, prepareTaskImport, readTaskExternalEdits, readTaskList, readTaskProject,
   readTransfer, recoverTaskSwitch, runTaskExport, runningTransfers, sharedProjectPaths, switchTasksToDb, workDb,
 } from '@parley/core';
 import type { TaskExportStep, TaskProject, TaskSwitchResult, TaskSwitchStep, TaskTransfer, TaskTransferProblem } from '@parley/core';
@@ -144,7 +144,7 @@ export function createTaskTransitions({ gate, log, onStep }: {
         interrupted: broken ? { to: targetOf(broken), checkId: broken.id, problems: stopped.get(broken.id) ?? [] } : null,
         // У оборванной выгрузки файлы заменены наполовину самим Parley.
         external: project.mode === 'files' || broken || working.has(project.id) ? [] : await readTaskExternalEdits(workDb(), project.id),
-        inbox: await inboxFor(project) };
+        inbox: await inboxFor(project), returned: Boolean(lastTransfer(workDb(), project.id, 'export', 'done')) };
     },
     async run(projectId, checkId) {
       const { path, mode } = readTaskProject(workDb(), projectId);

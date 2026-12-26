@@ -35,7 +35,9 @@ const filterValue = (filter: BoardFilter, keys: ReadonlyMap<string, string>): st
   return 'all';
 };
 
-export function BoardView({ bridge, onMoveToParley }: {
+export function BoardView({ bridge, onMoveToParley, filesProject }: {
+  /** Открыта вместо доски Flow: задачи этого проекта ещё в файлах. */
+  filesProject?: string | undefined;
   bridge: ParleyBridge;
   onMoveToParley?: ((projectPath: string) => void) | undefined;
 }): JSX.Element {
@@ -142,7 +144,7 @@ export function BoardView({ bridge, onMoveToParley }: {
     <>
       {form !== null && (
         <NewTaskForm bridge={bridge} projects={projects} defaultPath={single !== null ? single.projectPath : null}
-          dictate={form.dictate} onClose={() => setForm(null)} />
+          dictate={form.dictate} onClose={() => setForm(null)} filesProject={filesProject} onMoveToParley={onMoveToParley} />
       )}
       <SuggestedStrip bridge={bridge} projects={filtered} />
     </>

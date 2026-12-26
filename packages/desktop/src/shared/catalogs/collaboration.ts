@@ -949,6 +949,7 @@ const en = {
   },
   board: {
     transition: {
+      teamNeeds: 'A team works only with tasks kept in Parley.', teamMove: 'Move tasks into Parley',
       title: { db: 'Move tasks into Parley', files: 'Move tasks back to files' },
       whatTitle: 'What will change',
       what: {
@@ -2127,6 +2128,7 @@ const ru = {
   },
   board: {
     transition: {
+      teamNeeds: 'Команда работает только с задачами, которые хранит Parley.', teamMove: 'Перенести задачи в Parley',
       title: { db: 'Перенос задач в Parley', files: 'Возврат задач в файлы' },
       whatTitle: 'Что изменится',
       what: {
