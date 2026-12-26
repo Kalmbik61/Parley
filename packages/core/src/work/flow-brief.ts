@@ -81,7 +81,11 @@ export interface FlowBriefInput {
   /** В папке уже лежит несданная работа остановленного разработчика. */
   unfinished?: boolean;
   /** Разработчику одной части: какая она по счёту, что в ней и какие уже готовы. */
-  part?: { title: string; criterionIds: readonly string[]; number: number; total: number; done: readonly string[] };
+  part?: {
+    title: string; criterionIds: readonly string[]; number: number; total: number; done: readonly string[];
+    /** Её уже делали, но работа не слилась: снимок и файлы, в которых разошлись. */
+    conflict?: { sha: string; files: readonly string[] };
+  };
   /** Что человек уже ответил команде об этой задаче. */
   answers?: readonly FlowAnswer[];
   /** Ревьюеру без тестов: критерии проверяет он. */
@@ -114,11 +118,15 @@ export function buildFlowBrief(input: FlowBriefInput): string {
     parts.push(section('Criteria', input.criteria.map((criterion, i) => `${i + 1}. [${criterion.id}] ${criterion.text}`).join('\n')));
   }
   if (input.part) {
-    const { title, criterionIds, number, total, done } = input.part;
-    parts.push(section('Your part', [`The task is done in ${total} parts, one after another. You do part ${number}: ${title}.`,
+    const { title, criterionIds, number, total, done, conflict } = input.part;
+    parts.push(section('Your part', [`The task is done in ${total} parts. You do part ${number}: ${title}.`,
       ...(criterionIds.length > 0 ? [`It has to meet ${criterionIds.map((id) => `[${id}]`).join(', ')}.`] : []),
       ...(done.length > 0 ? [`Already in your folder: ${done.join('; ')}.`] : []),
-      ...(number < total ? ['Leave the rest to the next parts.'] : []), 'The whole task is checked after the last part.'].join('\n')));
+      ...(done.length + 1 < total ? ['Leave the rest to the others: someone may be working on it right now in another folder.'] : []), 'The whole task is checked after the last part.'].join('\n')));
+    if (conflict) {
+      parts.push(section('Conflict', `This part was done once, but that work conflicts with the parts that are in your folder now, in: ${conflict.files.join(', ')}.
+See it with \`git diff HEAD...${conflict.sha}\` and bring it into the current code so that the other parts keep working.`));
+    }
   }
   if (input.unfinished) parts.push(section('Unfinished work', 'The developer before you was stopped before handing in. What they had done is already in your folder, in the last commit. Check it and go on from there.'));
   if (input.answers?.length) parts.push(section('Answers from the person', answered(input.answers)));

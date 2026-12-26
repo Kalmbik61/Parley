@@ -320,7 +320,7 @@ describe('остановки', () => {
     const { call, send } = open;
     const { taskId, runId } = await started(open);
     const develop = await stage(runId, 'develop');
-    expect((await call('tasks.flow.get', { projectId, taskId })).run).toMatchObject({ held: { attemptId: develop, stages: ['develop'], droppable: false }, canResume: false, parts: [] });
+    expect((await call('tasks.flow.get', { projectId, taskId })).run).toMatchObject({ held: [{ attemptId: develop, stages: ['develop'], droppable: false }], canResume: false, parts: [] });
     const change = (stage: FlowStage, agent: string | null, was: string | null = 'parley:dev') => ({ ...command(taskId), runId, attemptId: null, stages: [{ stage, was, agent }] });
     engine.startCheck.mockResolvedValueOnce({ headSha: HEAD, uncommitted: 0, problems: [{ stage: null, text: 'No commit' }, { stage: 'review', text: 'Sign in first' }] });
     expect((await send('tasks.flow.change', change('review', 'parley:ann'))).error).toMatchObject({ message: 'Sign in first', data: { code: 'flow-not-ready', problems: [{ stage: 'review' }] } });
@@ -332,7 +332,7 @@ describe('остановки', () => {
 
     await call('tasks.flow.stop', { ...command(taskId), runId, to: 'backlog' });
     await finishFlowStop(workDb(), system(), runId);
-    expect((await call('tasks.flow.get', { projectId, taskId })).run).toMatchObject({ held: null, canResume: true });
+    expect((await call('tasks.flow.get', { projectId, taskId })).run).toMatchObject({ held: [], canResume: true });
     const resume = { ...command(taskId), version: card(taskId).version, runId };
     engine.startCheck.mockResolvedValueOnce({ headSha: '', uncommitted: 0, problems: [{ stage: null, text: 'No commit' }] });
     expect((await send('tasks.flow.resume', resume)).error).toMatchObject({ message: 'No commit', data: { code: 'flow-not-ready' } });
