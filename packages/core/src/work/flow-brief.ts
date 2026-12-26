@@ -4,8 +4,9 @@
  */
 import {
   FLOW_AUTHORS, FLOW_ROUTES, FLOW_STAGES, FLOW_VERDICTS,
-  type FlowAttemptStage, type FlowProposalContent, type FlowReviewOutput, type FlowVerdict,
+  type FlowAttemptStage, type FlowProposalContent, type FlowReviewOutput, type FlowSplitOutput, type FlowVerdict,
 } from './flow-store.js';
+import { flowPartOrder } from './flow-rules.js';
 
 /** Название задачи команды — не длиннее (план, 7.1, пункт 7). */
 export const FLOW_TITLE_MAX = 60;
@@ -20,6 +21,7 @@ Title: the result the person wants, in your own words, as one short phrase. Not 
 Criteria: what someone can check by running the result or looking at it, one thing in each. Keep every condition the person gave. Do not retell the request and do not add wishes of your own.
 
 Team: always "develop", "test" and "review". Only the person can remove a stage, before the start; if they asked to skip one, keep it and say in its \`why\` that they can remove it.
+For a large task also add, only when they pay off: "plan" (an architect writes the plan first), "split" (the work is cut into parts done one after another) and "report" (a summary for the person after the checks). A small change needs none of them.
 Choose agents by what their descriptions say. If you can, give test and review to an agent of another vendor than the developer. This is a wish of Parley, not a condition of the person: if no fitting agent is of another vendor, take one of the same vendor, say so in \`why\` and go on.
 In \`spares\` put other agents that could do the stage, or [] if there are none. In \`why\` say in one sentence why this agent fits.
 
@@ -28,6 +30,13 @@ Ask the person instead of guessing when:
 - the person only wants to know something: this team can only change the project, so ask what to change and do not offer an answer without a change;
 - the person named an agent or set a condition in the request that you cannot follow, for example the agent is not available.
 Do not ask about details that the project or common sense answers, or which agent to take: that is your decision.`,
+  plan: `You write the plan for the change the task asks for. You do not change the project.
+Read the code first. Say which files change and how, what order to do it in, and how each criterion will be met.`,
+  split: `You cut the work into parts that are done one after another by developers. You do not change the project.
+Make as few parts as the work needs. Every criterion belongs to at least one part, and a part says which parts must be done before it.
+Parts that change the same files are linked with `after`, so they are never done side by side. If you are not sure, link them.`,
+  report: `You tell the person what the team did. You do not change the project.
+Say what changed, how it was checked, and what was not checked or is left to the person. Short, in their words.`,
   develop: `You make the change the task asks for, and only that.
 Read the code before you edit it, follow how the project already does things, and run its checks.
 Meet every criterion. Say in your summary what you changed and what you did not check.`,
@@ -42,8 +51,13 @@ const HAND_IN: Record<FlowAttemptStage, string> = {
   parse: `Send your proposal in \`output\`:
 {"title": string (at most ${FLOW_TITLE_MAX} characters), "route": "change",
  "criteria": [{"text": string, "author": "human" | "team"}],
- "stages": [{"stage": "develop" | "test" | "review", "agent": string, "spares": string[], "why": string, "namedByHuman": boolean}]}
+ "stages": [{"stage": "plan" | "split" | "develop" | "test" | "review" | "report", "agent": string, "spares": string[], "why": string, "namedByHuman": boolean}]}
 \`author\` is "human" for a condition the person stated. \`namedByHuman\` is true only if the person named that agent.`,
+  plan: 'Put the whole plan in `summary`: the developer reads it. Do not send `checks` or `output`.',
+  split: `Send the parts in \`output\`:
+{"parts": [{"id": string, "title": string, "criterionIds": string[], "after": string[]}]}
+\`id\` is short and unique, \`after\` lists ids of the parts that must be done first. Every criterion id appears in at least one part.`,
+  report: 'Put the report for the person in `summary`. Do not send `checks` or `output`.',
   develop: 'Put what you changed and what you did not check in `summary`. Do not send `checks` or `output`.',
   test: `Send one entry in \`checks\` for every criterion:
 {"criterionId": string, "verdict": "pass" | "fail" | "not-checked", "expected"?: string, "actual"?: string, "reason"?: string, "evidence"?: string}
@@ -58,6 +72,9 @@ const PLAIN_COMMANDS = 'Run one simple command at a time, without loops, shell v
 const WHERE: Record<FlowAttemptStage, (folder: string) => string> = {
   parse: (folder) => `Read the project in ${folder}. Nothing you write there is kept.`,
   develop: (folder) => `Work only in ${folder}. It is a separate copy of the project for this task. Add new commits on top: do not amend, rebase or reset the ones that were there. Do not use git stash: stashed work is not part of the result. Files ignored by git are not part of it either: before you submit, look at \`git status --ignored\` and add the ones the task needs with \`git add -f\`. Nothing inside .omc, .omx or .parley becomes part of the result. Do not push, merge or publish.`,
+  plan: (folder) => `Read the project in ${folder}. Nothing you write there is kept. ${PLAIN_COMMANDS}`,
+  split: (folder) => `Read the project in ${folder}. Nothing you write there is kept. ${PLAIN_COMMANDS}`,
+  report: (folder) => `Read the code in ${folder}. It is a throwaway copy: nothing you write there becomes part of the result. ${PLAIN_COMMANDS}`,
   test: (folder) => `Check the code in ${folder}. It is a throwaway copy: do not fix the code, nothing you write there becomes part of the result. ${PLAIN_COMMANDS}`,
   review: (folder) => `Review the code in ${folder}. It is a throwaway copy: do not fix the code, nothing you write there becomes part of the result. ${PLAIN_COMMANDS}`,
 };
@@ -82,6 +99,12 @@ export interface FlowBriefInput {
   unfinished?: boolean;
   /** Разработчику одной части: какая она по счёту, что в ней и какие уже готовы. */
   part?: { title: string; criterionIds: readonly string[]; number: number; total: number; done: readonly string[] };
+  /** План архитектора: деление и разработка идут по нему. */
+  plan?: string;
+  /** Человек утверждает план до работы. */
+  approvePlan?: boolean;
+  /** Отчёту: что сдали разработчики, по порядку. */
+  handIns?: readonly string[];
   /** Что человек уже ответил команде об этой задаче. */
   answers?: readonly FlowAnswer[];
   /** Ревьюеру без тестов: критерии проверяет он. */
@@ -120,6 +143,9 @@ export function buildFlowBrief(input: FlowBriefInput): string {
       ...(done.length > 0 ? [`Already in your folder: ${done.join('; ')}.`] : []),
       ...(number < total ? ['Leave the rest to the next parts.'] : []), 'The whole task is checked after the last part.'].join('\n')));
   }
+  if (input.plan) parts.push(section('Plan', input.plan));
+  if (input.handIns?.length) parts.push(section('What the developers handed in', input.handIns.join('\n\n')));
+  if (input.approvePlan) parts.push(section('Approval', 'Before you hand in, ask the person with task_ask to approve the plan: put the whole plan in `text`, with the options "Approve" and "Change it". If they ask for changes, revise the plan and ask again. Hand in the approved plan.'));
   if (input.unfinished) parts.push(section('Unfinished work', 'The developer before you was stopped before handing in. What they had done is already in your folder, in the last commit. Check it and go on from there.'));
   if (input.answers?.length) parts.push(section('Answers from the person', answered(input.answers)));
   if (input.remarks?.length) parts.push(section('Fix these', input.remarks.map((remark) => `- ${remark}`).join('\n')));
@@ -169,7 +195,7 @@ export interface FlowSubmissionInput {
 }
 
 export type FlowSubmission =
-  | { ok: true; output: FlowProposalContent | FlowReviewOutput | null; checks: FlowCheckInput[] }
+  | { ok: true; output: FlowProposalContent | FlowReviewOutput | FlowSplitOutput | null; checks: FlowCheckInput[] }
   | { ok: false; errors: string[] };
 
 type Report = (error: string) => void;
@@ -232,6 +258,34 @@ function proposal(value: unknown, report: Report): void {
   if (!seen.has('develop')) report('output.stages must include "develop".');
 }
 
+/** Деление: части по порядку зависимостей, каждый действующий критерий хотя бы в одной. */
+function split(value: unknown, criteria: readonly string[], report: Report): void {
+  const source = record(value, 'output', ['parts'], report);
+  if (!source) return;
+  const parts = list(source['parts'], 'output.parts', report);
+  if (Array.isArray(source['parts']) && parts.length === 0) report('output.parts must not be empty.');
+  const ids = new Set<unknown>();
+  const covered = new Set<unknown>();
+  let sound = true;
+  parts.forEach((entry, i) => {
+    const at = `output.parts[${i}]`;
+    const part = record(entry, at, ['id', 'title', 'criterionIds', 'after'], report);
+    if (!part) return void (sound = false);
+    text(part['id'], `${at}.id`, report);
+    text(part['title'], `${at}.title`, report);
+    if (ids.has(part['id'])) report(`${at}.id is used twice.`);
+    ids.add(part['id']);
+    for (const id of list(part['criterionIds'], `${at}.criterionIds`, report)) {
+      if (!criteria.includes(id as string)) report(`${at}.criterionIds has an unknown criterion "${String(id)}".`);
+      covered.add(id);
+    }
+    if (!Array.isArray(part['after'])) sound = false;
+    list(part['after'], `${at}.after`, report);
+  });
+  for (const id of criteria) if (!covered.has(id)) report(`No part has the criterion "${id}".`);
+  if (sound && parts.length > 0 && flowPartOrder(parts as { id: string; after: string[] }[]) === null) report('output.parts: `after` names an unknown part or makes a cycle.');
+}
+
 function review(value: unknown, report: Report): void {
   const source = record(value, 'output', ['verdict', 'notes'], report);
   if (!source) return;
@@ -271,6 +325,7 @@ export function parseFlowSubmission(input: FlowSubmissionInput): FlowSubmission 
 
   if (stage === 'parse') proposal(input.output, report);
   else if (stage === 'review') review(input.output, report);
+  else if (stage === 'split') split(input.output, input.criteria, report);
   else if (input.output !== undefined) report(`Stage "${stage}" takes no output.`);
 
   if (stage === 'test' || stage === 'review') {
@@ -281,7 +336,7 @@ export function parseFlowSubmission(input: FlowSubmissionInput): FlowSubmission 
   if (errors.length > 0) return { ok: false, errors };
   return {
     ok: true,
-    output: (input.output ?? null) as FlowProposalContent | FlowReviewOutput | null,
+    output: (input.output ?? null) as FlowProposalContent | FlowReviewOutput | FlowSplitOutput | null,
     checks: (input.checks ?? []) as FlowCheckInput[],
   };
 }

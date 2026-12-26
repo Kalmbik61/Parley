@@ -10,11 +10,11 @@ import { access, constants, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  FLOW_ROLE_DRAFTS, TASK_HUMAN, TASK_SYSTEM, beginFlowCapture, beginFlowStage, buildFlowBrief, finishFlowStage, finishFlowStop, flowAnswers, flowAttemptEnded, flowRemarks, flowReminded, flowRoundAttempts, flowUnfinished, keepFlowCopy, knownTaskProject,
+  FLOW_ROLE_DRAFTS, TASK_HUMAN, TASK_SYSTEM, beginFlowCapture, beginFlowStage, buildFlowBrief, finishFlowStage, finishFlowStop, flowAnswers, flowAttemptEnded, flowRemarks, flowReminded, flowRoundAttempts, flowRunChain, flowUnfinished, keepFlowCopy, knownTaskProject,
   lastFlowCapture, openFlowRuns, projectFlowAttempts, publishFlow, readFlowAttempt, readFlowAttempts, readFlowCriteria, readFlowDecisions,
   readFlowProcess, readFlowProcessStep, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readFlowStep, readFlowSteps, readMap, readTask, readTaskProject, recordFlowAttempt,
   isTaskCommandDone, readTaskViews, remindFlow, settleFlowStep, startFlow, waitFlow,
-  type FlowAttempt, type FlowAttemptStage, type FlowEngineWait, type FlowLaunch, type FlowPendingStep, type FlowRun, type FlowStagePlan,
+  type FlowAttempt, type FlowAttemptStage, type FlowEngineWait, type FlowLaunch, type FlowPendingStep, type FlowRun, type FlowStage, type FlowStagePlan,
   type ParsedAgent, type ParleyAgent, type SessionActivity, type SessionNeed, type TaskCommand, type WorktreeInfo,
 } from '@parley/core';
 import type { SendResult, SessionRef, TaskFlowCopyRemoval } from '@parley/protocol';
@@ -401,6 +401,17 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     ...(brief.remarks?.length || brief.hint ? { input: { ...(brief.remarks?.length ? { remarks: [...brief.remarks] } : {}), ...(brief.hint ? { hint: brief.hint } : {}) } } : {}),
   });
 
+  /** Тексты законченных сдач этапа в этом флоу, вместе с тем, что сделано до Stop. */
+  const flowChainResults = (run: FlowRun, stage: FlowStage): string[] => {
+    const chain = new Set(flowRunChain(db(), run).map(({ id }) => id));
+    return readFlowAttempts(db(), run.taskId).filter((one) => one.stage === stage && one.state === 'finished' && chain.has(one.runId!))
+      .flatMap(({ id }) => readFlowResult(db(), id)?.text ?? []);
+  };
+  const handedIn = (run: FlowRun, stage: 'plan'): { plan?: string } => {
+    const text = flowChainResults(run, stage).at(-1);
+    return text === undefined ? {} : { plan: text };
+  };
+
   /** Что разработчику исправить: провалы проверок и замечания ревью после прошлой разработки и подсказка. Замечание при Return уже стало критерием. */
   function feedback(run: FlowRun): { remarks: string[]; hint?: string } {
     const round = flowRoundAttempts(db(), run).filter(({ state }) => state === 'finished');
@@ -440,6 +451,9 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
         taskId: task.id, criteriaVersion: task.criteriaVersion, title: task.title, request: task.description,
         criteria: readFlowCriteria(db(), task.id).filter(({ removedAt }) => removedAt === null), judgesCriteria: !run.stages.some((one) => one.stage === 'test'),
         ...(stage === 'develop' ? { remarks, ...(hint === undefined ? {} : { hint }), unfinished: flowUnfinished(db(), run) } : {}),
+        ...(stage === 'split' || stage === 'develop' ? handedIn(run, 'plan') : {}),
+        ...(stage === 'plan' && plan.approve ? { approvePlan: true } : {}),
+        ...(stage === 'report' ? { handIns: flowChainResults(run, 'develop') } : {}),
         ...(at < 0 ? {} : { part: { ...run.parts[at]!, number: at + 1, total: run.parts.length, done: run.parts.slice(0, at).map(({ title }) => title) } }),
       });
       return void await beginFlowStage(db(), commandOf(run.projectId), { runId, stage, part, headSha }, { ...launch, ...(first === undefined ? {} : { instead: english(first) }) });
@@ -617,12 +631,13 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
         agents: lead.roster,
       });
       // Настройку берёт тот разбор, что начат сейчас: её смена идущие задачи не трогает.
-      return { baseSha: head.head, launch: settings.checkBeforeStart ? launch : { ...launch, input: { ...launch.input, autoStart: true } } };
+      const flags = { ...(settings.checkBeforeStart ? {} : { autoStart: true }), ...(settings.approvePlan ? { approvePlan: true } : {}) };
+      return { baseSha: head.head, launch: Object.keys(flags).length === 0 ? launch : { ...launch, input: { ...launch.input, ...flags } } };
     },
     proposalProblems(projectPath, attempt, output) {
       const criteria = readFlowCriteria(db(), attempt.taskId).filter(({ author, removedAt }) => author === 'human' && removedAt === null).map(({ text }) => text);
       const { vendors } = readTaskViews(db(), attempt.projectId).flow;
-      return orchestrator.problems(projectPath, output, [...new Set([...attempt.input?.criteria ?? [], ...criteria])], vendors);
+      return orchestrator.problems(projectPath, output, [...new Set([...attempt.input?.criteria ?? [], ...criteria])], vendors, attempt.input?.approvePlan === true);
     },
     questionProblems(projectPath, attempt, question) {
       const task = readTask(db(), attempt.projectId, attempt.taskId);

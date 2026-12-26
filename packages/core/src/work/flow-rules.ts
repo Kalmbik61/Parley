@@ -237,6 +237,8 @@ export interface FlowStepInput {
   stages: readonly FlowStage[];
   /** Ещё не сделанные части по порядку. */
   parts?: readonly string[];
+  /** Какие из `plan` и `split` уже сделаны в этом флоу: ни Return, ни продолжение их не повторяют. */
+  prepared?: readonly FlowStage[];
   criteria: readonly FlowRuleCriterion[];
   criteriaVersion: number;
   /** Внутренняя голова. */
@@ -255,6 +257,9 @@ export interface FlowStepInput {
  */
 export function nextFlowStep(input: FlowStepInput): FlowStep {
   const develop: FlowStep = { kind: 'stage', stage: 'develop' };
+  for (const stage of ['plan', 'split'] as const) {
+    if (input.stages.includes(stage) && !input.prepared?.includes(stage)) return { kind: 'stage', stage };
+  }
   if (input.parts?.[0] !== undefined) return { ...develop, part: input.parts[0] };
   const last = input.outcomes.findLastIndex((outcome) => outcome.stage === 'develop');
   if (last < 0) return develop;
@@ -279,7 +284,7 @@ export function nextFlowStep(input: FlowStepInput): FlowStep {
     if (outcome.review === 'changes' || judged.some(({ id }) => verdictOf(id) === 'fail')) {
       const stuck = flowStuck(input.criteria, input.history);
       // Возврат — разработка после проверки: части идут подряд и возвратами не считаются.
-      const reworks = input.outcomes.filter((entry, i) => entry.stage === 'develop' && i > 0 && input.outcomes[i - 1]!.stage !== 'develop').length;
+      const reworks = input.outcomes.filter((entry, i) => entry.stage === 'develop' && ['test', 'review'].includes(input.outcomes[i - 1]?.stage ?? '')).length;
       const limit = FLOW_REWORK_LIMIT * (1 + (input.reworkAllowances ?? 0));
       if (stuck.review || stuck.criterionIds.length > 0) return { kind: 'stuck', ...stuck };
       return reworks >= limit ? { kind: 'rework-limit', reworks } : develop;
@@ -287,5 +292,6 @@ export function nextFlowStep(input: FlowStepInput): FlowStep {
     const unchecked = judged.filter(({ id }) => verdictOf(id) !== 'pass').map(({ id }) => id);
     if (unchecked.length > 0) return { kind: 'not-checked', criterionIds: unchecked };
   }
+  if (input.stages.includes('report') && !current.some(({ stage }) => stage === 'report')) return { kind: 'stage', stage: 'report' };
   return { kind: 'publish', checked: checks.length > 0 };
 }

@@ -128,6 +128,10 @@ export function FlowSettings({ bridge, projectId, onClose }: { bridge: Pick<Parl
                 {words.check}
               </label>
               <p className="m-0 text-muted-foreground">{words.checkHint}</p>
+              <label className="flex items-center gap-1.5">
+                <input type="checkbox" checked={plan.approvePlan} data-flow-approve="" onChange={event => change({ approvePlan: event.target.checked })} />
+                {words.approvePlan}
+              </label>
             </>
           )}
           {error !== null && <p role="alert" className="m-0 text-destructive">{error}</p>}

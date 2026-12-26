@@ -29,8 +29,12 @@ export interface TaskFlowSettings {
   vendors: string[] | null;
   /** Команда ждёт Start; false — начинает сразу после разбора. */
   checkBeforeStart: boolean;
+  /** Человек утверждает план до работы. */
+  approvePlan: boolean;
+  /** Обсудить перед планом (маршрут `analysis-change`). Переключателя в окне нет, пока маршрут закрыт. */
+  discussBeforePlan: boolean;
 }
-export const DEFAULT_FLOW_SETTINGS: TaskFlowSettings = { lead: null, provider: null, model: null, vendors: null, checkBeforeStart: true };
+export const DEFAULT_FLOW_SETTINGS: TaskFlowSettings = { lead: null, provider: null, model: null, vendors: null, checkBeforeStart: true, approvePlan: false, discussBeforePlan: false };
 export interface TaskViews { views: TaskView[]; limits: TaskColumnLimits; stallHours: number; flow: TaskFlowSettings }
 export interface TaskViewsResult extends TaskViews { projectId: string; seq: number }
 
@@ -56,8 +60,8 @@ export function readTaskViews(db: DatabaseSync, projectId: string): TaskViews {
 }
 
 /** Один порядок ключей: настройки сравниваются строкой. */
-const flowKey = ({ lead, provider, model, vendors, checkBeforeStart }: TaskFlowSettings): string =>
-  JSON.stringify({ lead, provider, model, vendors: vendors && [...vendors].sort(), checkBeforeStart });
+const flowKey = ({ lead, provider, model, vendors, checkBeforeStart, approvePlan, discussBeforePlan }: TaskFlowSettings): string =>
+  JSON.stringify({ lead, provider, model, vendors: vendors && [...vendors].sort(), checkBeforeStart, approvePlan, discussBeforePlan });
 
 /** `change` возвращает данные события или null, если менять нечего. */
 async function edit(db: DatabaseSync, command: TaskCommand, input: object, change: (tx: TaskCommandTx) => Record<string, unknown> | null): Promise<TaskViewsResult> {

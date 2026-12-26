@@ -10,7 +10,7 @@ import type { AgentSummary } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
 
-const STAGES: readonly FlowStage[] = ['develop', 'test', 'review'];
+const STAGES: readonly FlowStage[] = ['plan', 'split', 'develop', 'test', 'review', 'report'];
 
 export interface ProposalAgent extends Pick<AgentSummary, 'id' | 'name'> {
   model: string;

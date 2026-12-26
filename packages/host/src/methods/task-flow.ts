@@ -78,7 +78,9 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
       const all = readFlowAttempts(db(), taskId);
       const round = run === null ? [] : flowRoundAttempts(db(), run);
       const parse = all.find(({ id }) => id === proposal?.attemptId);
-      const developed = round.findLast(({ stage, state }) => stage === 'develop' && state === 'finished');
+      // Отчёт команды, а без него — слова разработчика.
+      const developed = round.findLast(({ stage, state }) => stage === 'report' && state === 'finished')
+        ?? round.findLast(({ stage, state }) => stage === 'develop' && state === 'finished');
       return {
         path: project.path, attempts: [...(parse ? [parse] : []), ...round], projectId, seq: project.seq, criteriaVersion: task.criteriaVersion,
         proposal: proposal && {

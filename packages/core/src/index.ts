@@ -1242,7 +1242,7 @@ export {
 } from './work/flow-store.js';
 export type {
   FlowAttempt, FlowAttemptInput, FlowAttemptStage, FlowAttemptState, FlowCheck, FlowContested, FlowDecisionKind, FlowEvidence, FlowPermissionMode, FlowRoute, FlowWait, FlowCriterion, FlowKeptCopy, FlowDecision, FlowProposal, FlowProposalContent,
-  FlowProposalState, FlowQuestion, FlowResult, FlowPart, FlowReviewOutput, FlowRun, FlowStage, FlowStagePlan, FlowVerdict, FlowWaitReason,
+  FlowProposalState, FlowQuestion, FlowResult, FlowPart, FlowReviewOutput, FlowRun, FlowSplitOutput, FlowStage, FlowStagePlan, FlowVerdict, FlowWaitReason,
 } from './work/flow-store.js';
 export {
   FLOW_FAIL_LIMIT, FLOW_REWORK_LIMIT, FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowProposalTransition,

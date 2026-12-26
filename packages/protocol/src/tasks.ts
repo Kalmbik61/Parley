@@ -4,6 +4,7 @@
  * В `METHODS` каждый попадает вместе с обработчиком: `hello` объявляет все имена оттуда.
  */
 import { z } from 'zod';
+import { FLOW_STAGE_NAMES } from './task-flow.js';
 import type { CycleFinishResult, CyclePreview, CycleReportResult, CycleResult, Task, TaskCloseKind, TaskColumnLimits, TaskEventKind, TaskMoveRequirement, TaskMoveSummary, TaskPriority, TaskStoreErrorCode, TaskUsage, TaskView } from '@parley/core';
 import { backlogState } from './backlog.js';
 
@@ -67,7 +68,7 @@ export const taskCard = z.strictObject({
     /** Команда агентов на карточке; нет поля — её ведёт не команда (или хост старый). */
     flow: z.strictObject({
       runId: id, state: z.enum(['working', 'waiting', 'paused', 'stopping', 'review', 'released']), round: z.int().min(1),
-      stage: z.enum(['develop', 'test', 'review']).nullable(),
+      stage: z.enum(FLOW_STAGE_NAMES).nullable(),
       waitReason: z.enum(['question', 'permission', 'limit', 'not-submitted', 'criterion', 'rework', 'setup', 'capture', 'draft', 'unknown', 'interrupted']).nullable(),
       queue: z.int().min(1).nullable(), branchSha: text.nullable(),
     }).optional(),
@@ -136,7 +137,7 @@ export const taskColumnLimits = z.strictObject({ backlog: taskColumnLimit, 'in-p
 /** Настройки Flow проекта (план 2026-12-24, §7.8). `null` — по умолчанию: ведёт и выбирает Оркестратор, вендоры все. */
 export const taskFlowSettings = z.strictObject({
   lead: z.string().min(1).max(128).nullable(), provider: z.string().min(1).max(128).nullable(), model: z.string().min(1).max(256).nullable(),
-  vendors: z.array(z.string().min(1).max(128)).min(1).max(100).nullable(), checkBeforeStart: z.boolean(),
+  vendors: z.array(z.string().min(1).max(128)).min(1).max(100).nullable(), checkBeforeStart: z.boolean(), approvePlan: z.boolean(), discussBeforePlan: z.boolean(),
 });
 export const taskViewsResult = z.strictObject({ projectId: id, seq, views: z.array(taskView).max(100), limits: taskColumnLimits, stallHours: z.int().min(1).max(720), flow: taskFlowSettings.optional() });
 export const tasksChanged = z.strictObject({ projectId: id, seq });

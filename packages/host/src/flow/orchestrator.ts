@@ -84,12 +84,13 @@ export function createFlowOrchestrator(deps: FlowOrchestratorDeps) {
      * Почему предложение принять нельзя — словами для его автора, он и исправит. Неверную форму называет сама сдача.
      * `kept` — условия, которые дал человек.
      */
-    async problems(projectPath: string, output: unknown, kept: readonly string[], vendors: readonly string[] | null = null): Promise<string[]> {
+    async problems(projectPath: string, output: unknown, kept: readonly string[], vendors: readonly string[] | null = null, approvePlan = false): Promise<string[]> {
       if (!parseFlowSubmission({ stage: 'parse', output, criteria: [] }).ok) return [];
       const { criteria, stages } = output as FlowProposalContent;
       const errors = kept.filter((text) => !criteria.some((one) => one.author === 'human' && one.text.trim() === text.trim()))
         .map((text) => `output.criteria must keep the person's criterion word for word, with "author": "human": ${JSON.stringify(text)}.`);
-      for (const stage of FLOW_STAGES) {
+      // `split` и `report` выбирает Оркестратор; без `plan` обойтись нельзя, только если человек просил его утверждать.
+      for (const stage of FLOW_STAGES.filter((one) => one !== 'split' && one !== 'report' && (one !== 'plan' || approvePlan))) {
         if (!stages.some((one) => one.stage === stage)) errors.push(`output.stages must include "${stage}". Only the person can remove a stage, and they do it before the start.`);
       }
       const all = new Map((await library(projectPath, vendors)).map(({ agent, problem }) => [agent.stem, problem]));
