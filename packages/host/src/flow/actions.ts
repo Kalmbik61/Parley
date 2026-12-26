@@ -18,6 +18,8 @@ export interface FlowEngine {
    * коммита — тоже ответ, с причиной у `stage: null`.
    */
   startCheck(projectPath: string, stages: readonly FlowStagePlan[]): Promise<{ headSha: string; uncommitted: number; problems: { stage: FlowStage | null; text: HostText | string }[] }>;
+  /** Снимок работы, которую разработчик не сдал до остановки запуска; null — её нет или она осталась только в копии. */
+  unfinishedWork(projectPath: string, runId: string): Promise<string | null>;
   /** Кого человек может поставить на этап. */
   candidates(projectPath: string): Promise<FlowCandidate[]>;
   /** Закрывает группу процессов попытки, ждёт выхода и записывает исход. Не подтверждён — `HostError`, состояние прежнее. */

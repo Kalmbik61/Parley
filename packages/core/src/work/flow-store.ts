@@ -58,6 +58,15 @@ export interface FlowStagePlan {
   namedByHuman: boolean;
 }
 
+/** Часть задачи: разработку по ней сдают отдельно, а проверяют все вместе. */
+export interface FlowPart {
+  id: string;
+  title: string;
+  criterionIds: string[];
+  /** Части, после которых она идёт. */
+  after: string[];
+}
+
 /** Ответ разбора: он же содержимое предложения. */
 export interface FlowProposalContent {
   title: string;
@@ -125,6 +134,9 @@ export interface FlowRun extends TaskRun {
   branch: string | null;
   branchSha: string | null;
   stages: FlowStagePlan[];
+  /** Пусто — задача не поделена. */
+  parts: FlowPart[];
+  /** Запуск, который этот продолжает: остановленный либо принятый и возвращённый. */
   previousRunId: string | null;
 }
 
@@ -151,6 +163,7 @@ export interface FlowAttempt {
   runId: string | null;
   round: number;
   stage: FlowAttemptStage;
+  /** Часть задачи; пусто — вся. */
   part: string;
   number: number;
   parentId: string | null;
@@ -285,6 +298,7 @@ const nullOr = <T>(read: Read<T>): Read<T | null> => (value, at, fail) => (value
 const optional = <T>(read: Read<T>): Read<T | undefined> => (value, at, fail) => (value === undefined ? undefined : read(value, at, fail));
 
 const stagePlan = object<FlowStagePlan>({ stage: oneOf(FLOW_STAGES), agent: text, spares: list(text), why: string, namedByHuman: boolean });
+const part = object<FlowPart>({ id: text, title: text, criterionIds: list(text), after: list(text) });
 const proposalContent = object<FlowProposalContent>({
   title: text, route: oneOf(FLOW_ROUTES),
   criteria: list(object<FlowProposalContent['criteria'][number]>({ text, author: oneOf(FLOW_AUTHORS) })),
@@ -375,8 +389,15 @@ export function readFlowRun(db: DatabaseSync, runId: string): FlowRun | null {
     branch: c.textOrNull('branch'),
     branchSha: c.textOrNull('branch_sha'),
     stages: c.jsonOrNull('stages_json', list(stagePlan)) ?? [],
+    parts: c.jsonOrNull('parts_json', list(part)) ?? [],
     previousRunId: c.textOrNull('previous_run_id'),
   };
+}
+
+/** Запуск и все, что были до него: каждый продолжает предыдущий. */
+export function flowRunChain(db: DatabaseSync, run: FlowRun): FlowRun[] {
+  const previous = run.previousRunId === null ? null : readFlowRun(db, run.previousRunId);
+  return previous === null ? [run] : [run, ...flowRunChain(db, previous)];
 }
 
 export function readFlowProposal(db: DatabaseSync, taskId: string): FlowProposal | null {
@@ -417,6 +438,12 @@ export function readFlowAttempt(db: DatabaseSync, attemptId: string): FlowAttemp
 /** Все попытки задачи, включая разборы, в порядке создания. */
 export function readFlowAttempts(db: DatabaseSync, taskId: string): FlowAttempt[] {
   return (sql(db, 'SELECT * FROM task_attempts WHERE task_id = ? ORDER BY created_at, rowid').all(taskId) as Row[]).map(attemptOf);
+}
+
+/** Попытки текущего круга вместе со сделанными до остановки, если запуск её продолжает: у возврата после приёмки круг новый. */
+export function flowRoundAttempts(db: DatabaseSync, run: FlowRun): FlowAttempt[] {
+  const chain = new Set(flowRunChain(db, run).map(({ id }) => id));
+  return readFlowAttempts(db, run.taskId).filter(({ runId, round }) => runId !== null && chain.has(runId) && round === run.round);
 }
 
 export function readFlowResult(db: DatabaseSync, attemptId: string): FlowResult | null {

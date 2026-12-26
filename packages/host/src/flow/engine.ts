@@ -10,7 +10,7 @@ import { access, constants, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  FLOW_ROLE_DRAFTS, TASK_HUMAN, TASK_SYSTEM, beginFlowCapture, beginFlowStage, buildFlowBrief, finishFlowStage, finishFlowStop, flowAnswers, flowAttemptEnded, flowRemarks, flowReminded, keepFlowCopy, knownTaskProject,
+  FLOW_ROLE_DRAFTS, TASK_HUMAN, TASK_SYSTEM, beginFlowCapture, beginFlowStage, buildFlowBrief, finishFlowStage, finishFlowStop, flowAnswers, flowAttemptEnded, flowRemarks, flowReminded, flowRoundAttempts, flowUnfinished, keepFlowCopy, knownTaskProject,
   lastFlowCapture, openFlowRuns, projectFlowAttempts, publishFlow, readFlowAttempt, readFlowAttempts, readFlowCriteria, readFlowDecisions,
   readFlowProcess, readFlowProcessStep, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readFlowStep, readFlowSteps, readMap, readTask, readTaskProject, recordFlowAttempt,
   isTaskCommandDone, readTaskViews, remindFlow, settleFlowStep, startFlow, waitFlow,
@@ -26,7 +26,7 @@ import type { PtyManager } from '../pty/pty-manager.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
 import { duSize } from '../worktrees/worktree-sweeper.js';
 import type { FlowEngine } from './actions.js';
-import { FlowGitError, copyLeftovers, discardFlowCopy, inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, readProjectHead, removeFlowCopy, removeUnclaimedCopy, sessionBranches, takeSnapshot } from './git.js';
+import { FlowGitError, copyLeftovers, discardFlowCopy, inspectCopy, issueBranch, moveFlowHead, readCommit, readFlowHead, readProjectHead, readSnapshotCommit, removeFlowCopy, removeUnclaimedCopy, sessionBranches, takeSnapshot } from './git.js';
 import type { FlowLaunches } from './launch.js';
 import { createFlowOrchestrator, english, type FlowAgent } from './orchestrator.js';
 import { closeFlowProcess, closeLostProcess, copyProcesses } from './processes.js';
@@ -403,11 +403,11 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
 
   /** Что разработчику исправить: провалы проверок и замечания ревью после прошлой разработки и подсказка. Замечание при Return уже стало критерием. */
   function feedback(run: FlowRun): { remarks: string[]; hint?: string } {
-    const round = readFlowAttempts(db(), run.taskId).filter((one) => one.runId === run.id && one.round === run.round && one.state === 'finished');
+    const round = flowRoundAttempts(db(), run).filter(({ state }) => state === 'finished');
     const since = round.findLastIndex(({ stage }) => stage === 'develop');
     if (since < 0) return { remarks: [] };
     const remarks = flowRemarks(db(), run.taskId, round.slice(since + 1).map(({ id }) => id), true);
-    const hint = readFlowDecisions(db(), run.taskId).findLast(({ kind, runId, at }) => kind === 'hint' && runId === run.id && at >= (round[since]!.endedAt ?? ''))?.note;
+    const hint = readFlowDecisions(db(), run.taskId).findLast(({ kind, at }) => kind === 'hint' && at >= (round[since]!.endedAt ?? ''))?.note;
     return { remarks, ...(hint ? { hint } : {}) };
   }
 
@@ -421,7 +421,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       const branch = await issueBranch(projectPath, task.number, headSha);
       return void await publishFlow(db(), commandOf(run.projectId), runId, { branch, sha: headSha });
     }
-    const { stage } = step;
+    const { stage, part } = step;
     const setup = (agent: string, detail: string) =>
       waitFlow(db(), commandOf(run.projectId), { taskId: run.taskId, runId }, { reason: 'setup', stage, agent, detail });
     const plan = run.stages.find((one) => one.stage === stage)!;
@@ -435,12 +435,14 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       if ('problem' in choice) { first ??= choice.problem; continue; }
       await tidy(projectPath, task.id);
       const { remarks, hint } = feedback(run);
+      const at = run.parts.findIndex(({ id }) => id === part);
       const launch = launchOf(randomUUID(), stage, choice.agent, {
         taskId: task.id, criteriaVersion: task.criteriaVersion, title: task.title, request: task.description,
         criteria: readFlowCriteria(db(), task.id).filter(({ removedAt }) => removedAt === null), judgesCriteria: !run.stages.some((one) => one.stage === 'test'),
-        ...(stage === 'develop' ? { remarks, ...(hint === undefined ? {} : { hint }) } : {}),
+        ...(stage === 'develop' ? { remarks, ...(hint === undefined ? {} : { hint }), unfinished: flowUnfinished(db(), run) } : {}),
+        ...(at < 0 ? {} : { part: { ...run.parts[at]!, number: at + 1, total: run.parts.length, done: run.parts.slice(0, at).map(({ title }) => title) } }),
       });
-      return void await beginFlowStage(db(), commandOf(run.projectId), { runId, stage, headSha }, { ...launch, ...(first === undefined ? {} : { instead: english(first) }) });
+      return void await beginFlowStage(db(), commandOf(run.projectId), { runId, stage, part, headSha }, { ...launch, ...(first === undefined ? {} : { instead: english(first) }) });
     }
     await setup(plan.agent, english(first!));
   }
@@ -629,6 +631,12 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       return orchestrator.questionProblems(projectPath, question, said.join('\n'));
     },
     startCheck,
+    async unfinishedWork(projectPath, runId) {
+      const run = readFlowRun(db(), runId);
+      const last = run && readFlowAttempts(db(), run.taskId).findLast((one) => one.runId === runId);
+      const taken = last?.state === 'cancelled' ? snapshotOf(last) : null;
+      return taken && readSnapshotCommit(projectPath, taken);
+    },
     async candidates() {
       const { agents } = await deps.listAgents();
       return agents.flatMap(({ stem, name, provider, model }) => (provider === undefined ? [] : [{ id: stem, name, provider, model: model ?? null, permissionMode: 'ask' as const }]));

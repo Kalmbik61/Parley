@@ -5,7 +5,7 @@
  */
 import {
   FLOW_PAUSE_REASONS, FLOW_WAIT_REASONS,
-  type FlowAttemptState, type FlowProposalState, type FlowStage, type FlowVerdict,
+  type FlowAttemptState, type FlowPart, type FlowProposalState, type FlowStage, type FlowVerdict,
 } from './flow-store.js';
 
 export class FlowRuleError extends Error {
@@ -209,8 +209,20 @@ export function flowStuck(criteria: readonly FlowRuleCriterion[], events: readon
   return { criterionIds: criteria.map((criterion) => criterion.id).filter(over), review: over('review') };
 }
 
+/** Порядок частей: каждая после тех, от которых зависит. `null` — ссылка на неизвестную часть или круг. */
+export function flowPartOrder<P extends Pick<FlowPart, 'id' | 'after'>>(parts: readonly P[]): P[] | null {
+  const order: P[] = [];
+  while (order.length < parts.length) {
+    const next = parts.find((part) => !order.includes(part) && part.after.every((id) => order.some((one) => one.id === id)));
+    if (next === undefined) return null;
+    order.push(next);
+  }
+  return order;
+}
+
 export type FlowStep =
-  | { kind: 'stage'; stage: FlowStage }
+  /** `part` — часть, которую пора разрабатывать; без неё этап идёт по всей задаче. */
+  | { kind: 'stage'; stage: FlowStage; part?: string }
   /** `checked: false` — без тестов и ревью: в сдаче видно «not checked». */
   | { kind: 'publish'; checked: boolean }
   /** `waiting / question`: проверяющий не смог проверить. */
@@ -223,6 +235,8 @@ export type FlowStep =
 export interface FlowStepInput {
   /** Этапы запуска. */
   stages: readonly FlowStage[];
+  /** Ещё не сделанные части по порядку. */
+  parts?: readonly string[];
   criteria: readonly FlowRuleCriterion[];
   criteriaVersion: number;
   /** Внутренняя голова. */
@@ -241,15 +255,20 @@ export interface FlowStepInput {
  */
 export function nextFlowStep(input: FlowStepInput): FlowStep {
   const develop: FlowStep = { kind: 'stage', stage: 'develop' };
+  if (input.parts?.[0] !== undefined) return { ...develop, part: input.parts[0] };
   const last = input.outcomes.findLastIndex((outcome) => outcome.stage === 'develop');
   if (last < 0) return develop;
   const current = input.outcomes.slice(last + 1)
     .filter((outcome) => outcome.answered !== true && outcome.codeSha === input.headSha && outcome.criteriaVersion === input.criteriaVersion);
   const tests = input.stages.includes('test');
   const checks = (['test', 'review'] as const).filter((stage) => input.stages.includes(stage));
+  let checked = 0;
   for (const stage of checks) {
-    const outcome = current.findLast((entry) => entry.stage === stage);
-    if (!outcome) return { kind: 'stage', stage };
+    // Ревью, сделанное до тестов, не в счёт: тесты в команду добавили после него.
+    const at = current.findLastIndex((entry) => entry.stage === stage);
+    const outcome = current[at];
+    if (!outcome || at < checked) return { kind: 'stage', stage };
+    checked = at;
     // Такую сдачу отклоняет `parseFlowSubmission`; повторять из-за неё этап без конца нельзя.
     if (stage === 'review' && (outcome.review === undefined || (tests && outcome.verdicts.length > 0))) {
       throw new Error('A review must hand in a decision, and verdicts only when there is no test stage.');
@@ -259,7 +278,8 @@ export function nextFlowStep(input: FlowStepInput): FlowStep {
     const verdictOf = (id: string): FlowVerdict => outcome.verdicts.find((entry) => entry.criterionId === id)?.verdict ?? 'not-checked';
     if (outcome.review === 'changes' || judged.some(({ id }) => verdictOf(id) === 'fail')) {
       const stuck = flowStuck(input.criteria, input.history);
-      const reworks = input.outcomes.filter((entry) => entry.stage === 'develop').length - 1;
+      // Возврат — разработка после проверки: части идут подряд и возвратами не считаются.
+      const reworks = input.outcomes.filter((entry, i) => entry.stage === 'develop' && i > 0 && input.outcomes[i - 1]!.stage !== 'develop').length;
       const limit = FLOW_REWORK_LIMIT * (1 + (input.reworkAllowances ?? 0));
       if (stuck.review || stuck.criterionIds.length > 0) return { kind: 'stuck', ...stuck };
       return reworks >= limit ? { kind: 'rework-limit', reworks } : develop;

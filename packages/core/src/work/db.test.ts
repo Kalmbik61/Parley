@@ -1241,7 +1241,7 @@ describe('флоу (шаг 36)', () => {
     const before = { runs: rows('task_runs'), outbox: rows('task_outbox'), tasks: rows('tasks') };
     runMigrations(db);
 
-    const empty = { route: null, wait_reason: null, wait_json: null, queue_seq: null, head_sha: null, branch: null, branch_sha: null, stages_json: null, previous_run_id: null, waiting_since: null };
+    const empty = { route: null, wait_reason: null, wait_json: null, queue_seq: null, head_sha: null, branch: null, branch_sha: null, stages_json: null, previous_run_id: null, waiting_since: null, parts_json: null };
     expect(rows('task_runs')).toEqual(before.runs.map((row) => ({ ...row, ...empty })));
     expect(rows('task_outbox')).toEqual(before.outbox.map((row) => ({ ...row, receipt_json: null })));
     expect(rows('tasks')).toEqual(before.tasks);
