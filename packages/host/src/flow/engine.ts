@@ -4,7 +4,7 @@
  * проход продолжает с записанного места, а где исход не доказан, останавливается. Проект идёт одним проходом за раз, в
  * порядке Start: копию второй задачи не готовят, пока готовится копия первой.
  */
-import { RESET_UNKNOWN } from './actions.js';
+import { PROCESS_STOPPED, RESET_UNKNOWN, STOPPED_BY_PERSON } from './actions.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { access, constants, lstat, statfs } from 'node:fs/promises';
@@ -343,7 +343,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
   /** Процесс вышел. Поручение, которое напечатали в терминал, а ход по нему не начался, получит поднятая сессия; без него — остановка. */
   async function exited(attempt: FlowAttempt, pending: readonly FlowPendingStep[]): Promise<void> {
     const unread = pending.find(({ receipt }) => receipt?.['sentAt'] != null);
-    if (unread === undefined) return died(attempt, 'the process has stopped');
+    if (unread === undefined) return died(attempt, PROCESS_STOPPED);
     if (attempt.state === 'unknown') await record(attempt, 'started');
     await settle(attempt, unread.key, 'retry');
   }
@@ -411,7 +411,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
   async function end(projectPath: string, attempt: FlowAttempt): Promise<{ kept: string | undefined } | false> {
     const ref = refOf(projectPath, attempt);
     if (ref !== null && !await halt(ref, attempt, true)) return false;
-    if (attempt.state === 'unknown') await died(attempt, 'the process has stopped');
+    if (attempt.state === 'unknown') await died(attempt, PROCESS_STOPPED);
     return { kept: flowAttemptEnded(attempt.state) ? undefined : await salvage(projectPath, attempt) };
   }
 
@@ -792,7 +792,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       }
       // Сданной попытке выход процесса нужен, чтобы закончить. Выход остальных мог уже записать проход.
       const going = (): boolean => ['starting', 'running', 'unknown'].includes(readFlowAttempt(db(), attemptId)!.state);
-      if (going()) await died(readFlowAttempt(db(), attemptId)!, 'stopped by the person').catch((error: unknown) => { if (going()) throw error; });
+      if (going()) await died(readFlowAttempt(db(), attemptId)!, STOPPED_BY_PERSON).catch((error: unknown) => { if (going()) throw error; });
       wake(projectPath);
     },
     removeCopy(projectPath, attemptId, seen) {
