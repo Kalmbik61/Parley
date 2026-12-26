@@ -675,8 +675,8 @@ export function readTaskMoveStates(db: DatabaseSync, projectId: string): Map<str
       if (row['route'] !== null) known.route = row['route'] as FlowRoute;
       known.proposal = {
         state, version: Number(row['version']), ...(row['reason'] === 'question' ? { asks: true as const } : {}),
-        // Разбор не состоялся: карточка называет причину, а не молчит.
-        ...(state === 'failed' && typeof row['reason'] === 'string' ? { reason: row['reason'] } : {}),
+        // Разбор стоит или не состоялся: карточка называет причину, а не молчит.
+        ...(row['reason'] !== 'question' && typeof row['reason'] === 'string' ? { reason: row['reason'] } : {}),
       };
     }
     return states;

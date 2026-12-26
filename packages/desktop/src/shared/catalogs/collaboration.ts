@@ -681,6 +681,7 @@ const en = {
     title: 'Flow',
     team: {
       parsing: 'The team is reading the task.', parseFailed: 'The team did not read the task. Open it to try again.', defaultModel: 'default model', noSession: 'This stage has no session to open.',
+      waitsYou: (reason: string): string => `Waiting for you: ${reason}`, waitsLimit: 'Waiting for the usage limit. The work done so far is kept.',
       findings: {
         title: 'Findings', ready: 'findings to read', advised: 'advised by the team', disagreements: 'Where they disagree', unknown: 'What they could not find out',
         oneVendor: (vendor: string): string => `All agents worked on one provider: ${vendor}. Their opinions may match for that reason.`,
@@ -1910,6 +1911,7 @@ const ru = {
     title: 'Flow',
     team: {
       parsing: 'Команда разбирает задачу.', parseFailed: 'Команда не разобрала задачу. Откройте её, чтобы повторить.', defaultModel: 'модель по умолчанию', noSession: 'У этого этапа нет сессии.',
+      waitsYou: (reason: string): string => `Ждёт вас: ${reason}`, waitsLimit: 'Ждёт лимита. Сделанное сохранено.',
       findings: {
         title: 'Выводы', ready: 'выводы ждут вас', advised: 'команда советует', disagreements: 'В чём не сошлись', unknown: 'Чего выяснить не удалось',
         oneVendor: (vendor: string): string => `Все агенты работали у одного провайдера: ${vendor}. Мнения могли совпасть из-за этого.`,

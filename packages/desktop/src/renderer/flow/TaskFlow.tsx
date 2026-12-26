@@ -13,7 +13,7 @@ import { decodeIpcError } from '../../shared/ipc-error.js';
 import { displayLocale } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
-import { stopText } from './stop-text.js';
+import { waitText } from './stop-text.js';
 
 export interface TaskFlowAgent {
   id: string;
@@ -357,7 +357,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
         const at = `${reason}:${index}`;
         return (
           <div key={at} data-reason={reason} className={`flex min-w-0 flex-col gap-2 rounded-2xl border p-3 ${index === 0 ? 'border-primary bg-card' : 'border-border'}`}>
-            <p className="m-0 text-sm font-medium [overflow-wrap:anywhere]">{stopText(reason)}</p>
+            <p className="m-0 text-sm font-medium [overflow-wrap:anywhere]">{waitText(reason)}</p>
             {detail(wait, at)}
             {said(reason, wait)}
             {/* Пока исход паузы не разобран, продолжать по прочим причинам нечего. */}

@@ -273,13 +273,20 @@ describe('карточка команды (7.10а)', () => {
 
   it('этап, круг и причина ожидания одной строкой; место в очереди; предложение до Start', () => {
     show(makeTask(1, { column: 'in-progress', execution: { ...execution, flow } }));
-    expect(line()).toBe(`${S.flow.team.stageName.test} · ${S.flow.team.round(2)} · ${S.flow.team.reason.question}`);
+    expect(line()).toBe(`${S.flow.team.stageName.test} · ${S.flow.team.round(2)} · ${S.flow.team.waitsYou(S.flow.team.reason.question)}`);
     cleanup();
     show(makeTask(1, { column: 'in-progress', execution: { ...execution, flow: { ...flow, state: 'working', stage: 'develop', waitReason: null, queue: 2 } } }));
     expect(line()).toBe(`${S.flow.team.stageName.develop} · ${S.flow.team.round(2)} · ${S.flow.team.place(2)}`);
     cleanup();
     show(makeTask(1, { execution: { ...execution, owner: null, proposal: { state: 'ready', version: 1 } } }));
     expect(line()).toBe(S.flow.team.ready);
+    cleanup();
+    // Разбор стоит на экране запуска или на лимите: карточка не пишет, что команда читает задачу.
+    show(makeTask(1, { execution: { ...execution, owner: null, proposal: { state: 'parsing', version: 1, reason: 'permission' } } }));
+    expect(line()).toBe(S.flow.team.waitsYou(S.flow.team.reason.permission));
+    cleanup();
+    show(makeTask(1, { column: 'in-progress', execution: { ...execution, flow: { ...flow, waitReason: 'limit' } } }));
+    expect(line()).toContain(S.flow.team.waitsLimit);
     cleanup();
     // Принятый запуск оставляет предложение у хоста: готовая карточка про него молчит.
     show(makeTask(1, { column: 'done', execution: { ...execution, owner: null, unaccepted: false, flow: { ...flow, state: 'released', waitReason: null }, proposal: { state: 'ready', version: 1 } } }));

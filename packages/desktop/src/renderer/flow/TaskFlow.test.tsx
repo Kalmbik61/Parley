@@ -61,7 +61,7 @@ describe('панель команды', () => {
     const open = WAITS[reason];
     show({ state: open === null ? 'paused' : 'waiting', waitReason: reason, waits: open === null ? [] : [open] }, { actions: actions() });
     const card = document.querySelector(`[data-reason="${reason}"]`)!;
-    expect(card.textContent).toContain(F.reason[reason]);
+    expect(card.textContent).toContain(reason === 'limit' ? F.waitsLimit : F.waitsYou(F.reason[reason]));
     expect(card.querySelector('[data-flow-action]')).not.toBeNull();
     expect(new Set(Object.values(F.reason)).size).toBe(REASONS.length);
   });

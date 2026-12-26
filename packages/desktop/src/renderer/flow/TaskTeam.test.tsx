@@ -175,7 +175,7 @@ describe('TaskTeam', () => {
 
   it('готовое предложение с живым разбором: причина названа, процесс можно остановить', async () => {
     const call = show(view({ proposal: { ...proposal, reason: 'unknown', action: 'stop-process', attempt: { id: 'attempt-9' } as never } }));
-    expect(await screen.findByText(S.flow.team.reason.unknown)).toBeTruthy();
+    expect(await screen.findByText(S.flow.team.waitsYou(S.flow.team.reason.unknown))).toBeTruthy();
     expect(screen.getByRole('button', { name: S.flow.proposal.start })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: S.flow.team.stopProcess }));
     await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.stopProcess', { projectId: task.projectId, taskId: task.id, attemptId: 'attempt-9' }));
@@ -195,8 +195,9 @@ describe('TaskTeam', () => {
     const attempt = { id: 'attempt-9', workId: 'w-1', sessionId: 's-1' } as never;
     show(view({ proposal: { ...proposal, state: 'parsing', content: null, reason, action: 'continue', attempt } }));
     fireEvent.click(await screen.findByRole('button', { name: S.flow.team.openSession }));
-    await waitFor(() => expect(focus).toHaveBeenCalledWith({ kind: 'session', ref: { projectPath: '/p', workId: 'w-1', sessionId: 's-1' } }, {}));
-    expect(screen.getByText(S.flow.team.reason[reason])).toBeTruthy();
+    // Экран запуска и запрос Чат не показывает.
+    await waitFor(() => expect(focus).toHaveBeenCalledWith({ kind: 'session', ref: { projectPath: '/p', workId: 'w-1', sessionId: 's-1' }, view: 'terminal' }, {}));
+    expect(screen.getByText(S.flow.team.waitsYou(S.flow.team.reason[reason]))).toBeTruthy();
     expect(screen.queryByRole('button', { name: S.flow.team.startOver })).toBeNull();
   });
 

@@ -17,7 +17,7 @@ import { planningWrite, type Planning } from './planning.js';
 import type { TaskActions } from './task-actions.js';
 import type { FlowTask } from './task-model.js';
 import type { TaskCardActions } from './TaskCard.js';
-import { continuesInRow, stopText } from './stop-text.js';
+import { continuesInRow, stopText, waitsOnScreen } from './stop-text.js';
 import { useResultReports } from './result-reports.js';
 
 const command = (projectId: string): { projectId: string; commandId: string } => ({ projectId, commandId: crypto.randomUUID() });
@@ -74,7 +74,8 @@ export function FlowOverview({ bridge, project, projectId, tasks, data, planning
     open: item => onOpen(item.taskId),
     openSession: item => {
       const focus = owner(task(item)?.taken)?.focus;
-      if (focus != null) applyFocusTarget(focus, buildFocusTargetDeps());
+      const reason = data.needs.find(row => row.cause === item.cause)?.reason ?? null;
+      if (focus != null) applyFocusTarget(focus.kind === 'session' && waitsOnScreen(reason) ? { kind: 'session', ref: focus.ref, view: 'terminal' } : focus, buildFocusTargetDeps());
     },
     answer: (item, answer) => done(() => bridge.call('tasks.flow.answer', { ...command(projectId), taskId: item.taskId, questionId: item.cause.slice('question:'.length), answer })),
     start: item => done(() => bridge.call('tasks.flow.start', { ...command(projectId), taskId: item.taskId, version: version(item), proposalVersion: Number(item.cause.split(':').at(-1)) })),

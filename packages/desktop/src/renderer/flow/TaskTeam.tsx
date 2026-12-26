@@ -16,7 +16,7 @@ import { Discussion, implementQuestion } from './Discussion.js';
 import { FlowCopies } from './FlowCopies.js';
 import { MoveDialog } from './MoveDialog.js';
 import { Proposal } from './Proposal.js';
-import { stopText } from './stop-text.js';
+import { waitText, waitsOnScreen } from './stop-text.js';
 import { Send, TaskFlow, type FlowStop, type TaskFlowActions } from './TaskFlow.js';
 import { TaskWork } from './TaskWork.js';
 import { offerAcceptUndo, type MoveAnswer, type MoveQuestion } from './task-actions.js';
@@ -105,10 +105,10 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
     apply(bridge.call('tasks.flow.continue', { ...command(), kind, reason: stop.reason, attemptId: stop.attemptId, ...(note === undefined ? {} : { note }) }));
   const attemptOf = (stop: FlowStop) => view.attempts.find(item => item.id === stop.attemptId)
     ?? view.attempts.findLast(item => ['starting', 'running', 'submitted', 'unknown'].includes(item.state));
-  const openSession = (attempt: Pick<TaskFlowView['attempts'][number], 'workId' | 'sessionId'> | undefined): void => {
+  const openSession = (attempt: Pick<TaskFlowView['attempts'][number], 'workId' | 'sessionId'> | undefined, reason: string | null): void => {
     // Нечего открыть (прежний хост скрытых рабочих пространств не отдаёт) — причина строкой.
     if (attempt?.workId == null || attempt.sessionId == null
-      || !applyFocusTarget({ kind: 'session', ref: { projectPath, workId: attempt.workId, sessionId: attempt.sessionId } }, buildFocusTargetDeps())) {
+      || !applyFocusTarget({ kind: 'session', ref: { projectPath, workId: attempt.workId, sessionId: attempt.sessionId }, ...(waitsOnScreen(reason) ? { view: 'terminal' } : {}) }, buildFocusTargetDeps())) {
       throw new Error(S.flow.team.noSession);
     }
   };
@@ -139,7 +139,7 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
       ...command(), version: taskRef.current.version,
       criteria: latest.current!.criteria.filter(item => item.removedAt === null).map(item => ({ id: item.id, text: item.id === criterionId ? text : item.text })),
     })),
-    onOpenSession: stop => openSession(attemptOf(stop)),
+    onOpenSession: stop => openSession(attemptOf(stop), stop.reason),
     onStopProcess: stop => apply(bridge.call('tasks.flow.stopProcess', { projectId, taskId, attemptId: attemptOf(stop)?.id ?? '' })),
     onOpenCopy: async path => {
       const attemptId = view.attempts.find(item => item.copyPath === path)?.id ?? '';
@@ -221,7 +221,7 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
       {error !== null && <p role="alert" className="text-xs text-destructive [overflow-wrap:anywhere]">{error}</p>}
       {open && proposal !== null && (content === null || parsing || proposal.reason !== null) && (
         <div className="flex flex-col gap-1.5 rounded-lg border border-border p-3 text-sm" data-team-parsing={proposal.state}>
-          <span>{proposal.reason === null ? S.flow.team.parsing : stopText(proposal.reason)}</span>
+          <span>{proposal.reason === null ? S.flow.team.parsing : waitText(proposal.reason)}</span>
           {(proposal.reason === 'limit' || proposal.reason === 'interrupted') && proposal.attempt?.reason != null && (
             <p className="m-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{S.flow.team.vendorSaid(proposal.attempt.reason)}</p>
           )}
@@ -243,7 +243,7 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
             {proposal.attempt !== null && proposal.action !== 'stop-process'
               && (proposal.reason === 'permission' || proposal.reason === 'draft' || (proposal.reason === 'limit' && live)) && (
               <Button type="button" size="sm" data-flow-action="open-session"
-                onClick={() => { void guarded(async () => { openSession(proposal.attempt!); }); }}>{S.flow.team.openSession}</Button>
+                onClick={() => { void guarded(async () => { openSession(proposal.attempt!, proposal.reason); }); }}>{S.flow.team.openSession}</Button>
             )}
             {/* Процесс разбора жив или неизвестен: сначала остановить его, заново — после этого. */}
             {proposal.attempt !== null && (proposal.action === 'stop-process' || (proposal.reason === 'limit' && live)) && (
