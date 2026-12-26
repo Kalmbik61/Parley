@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -137,28 +137,10 @@ describe('available', () => {
     await rm(plain, { recursive: true, force: true });
   });
 
-  it('gitRoot: корень репозитория — true, его подкаталог и обычный каталог — false', async () => {
+  it('метод worktrees.available отдаёт только available', async () => {
     const service = createWorktreesService(stubSessions());
-    const sub = path.join(project, 'sub');
-    await mkdir(sub);
-    const plain = await mkdtemp(path.join(tmpdir(), 'parley-worktrees-svc-plain-'));
-    try {
-      expect({ available: await service.available(project), gitRoot: await service.gitRoot(project) }).toEqual({ available: true, gitRoot: true });
-      expect({ available: await service.available(sub), gitRoot: await service.gitRoot(sub) }).toEqual({ available: true, gitRoot: false });
-      expect({ available: await service.available(plain), gitRoot: await service.gitRoot(plain) }).toEqual({ available: false, gitRoot: false });
-    } finally {
-      await rm(plain, { recursive: true, force: true });
-    }
-  });
-
-  it('метод worktrees.available отдаёт available и gitRoot', async () => {
-    const service = createWorktreesService(stubSessions());
-    const sub = path.join(project, 'sub');
-    await mkdir(sub);
     const { worktreesAvailable } = createWorktreesHandlers({ worktrees: service });
-    const call = (projectPath: string) => worktreesAvailable({ projectPath } as never, {} as never);
-    expect(await call(project)).toEqual({ available: true, gitRoot: true });
-    expect(await call(sub)).toEqual({ available: true, gitRoot: false });
+    expect(await worktreesAvailable({ projectPath: project } as never, {} as never)).toEqual({ available: true });
   });
 });
 
