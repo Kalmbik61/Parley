@@ -6,7 +6,7 @@
  */
 import { z } from 'zod';
 import type {
-  FlowAttempt, FlowCheck, FlowCriterion, FlowPermissionMode, FlowProposal, FlowProposalContent, FlowQuestion, FlowRun, FlowStage, FlowWaitReason,
+  FlowAttempt, FlowCheck, FlowCriterion, FlowPermissionMode, FlowProposal, FlowHold, FlowProposalContent, FlowQuestion, FlowRun, FlowStage, FlowWaitReason,
 } from '@parley/core';
 
 const id = z.string().min(1).max(128);
@@ -60,6 +60,16 @@ export const taskFlowMethodSchemas = {
   }),
   /** Весь список условий: без `id` — новое, нет в списке — убрано. */
   'tasks.flow.criteria': z.strictObject({ ...command, version, criteria: z.array(z.strictObject({ id: id.optional(), text: line })).min(1).max(100) }),
+  /**
+   * Правка состава идущей команды. `was` — агент, которого видел человек, null — этапа не было; `agent: null` — убрать этап.
+   * Этапы из `run.held` меняются, только если он `droppable`: `attemptId` — попытка, которую человек согласился закрыть.
+   */
+  'tasks.flow.change': z.strictObject({
+    ...command, runId: id, attemptId: id.nullable(),
+    stages: z.array(z.strictObject({ stage: z.enum(['develop', 'test', 'review']), was: id.nullable(), agent: id.nullable() })).min(1).max(3),
+  }),
+  /** Продолжить остановленный запуск (`run.canResume`) с того же места, вместе с несданной работой. */
+  'tasks.flow.resume': z.strictObject({ ...command, version, runId: id }),
   /** «Stop the process»: повтор безопасен и без ключа. */
   'tasks.flow.stopProcess': z.strictObject({ projectId: id, taskId: id, attemptId: id }),
   /**
@@ -92,7 +102,7 @@ export interface TaskFlowAgentView {
   /** Показывает ли вендор помощников агента. */
   reportsHelpers: boolean;
 }
-export type TaskFlowAttemptView = Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath' | 'workId' | 'sessionId'>;
+export type TaskFlowAttemptView = Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath' | 'workId' | 'sessionId' | 'part'>;
 export interface TaskFlowView {
   projectId: string;
   seq: number;
@@ -100,8 +110,13 @@ export interface TaskFlowView {
   /** `attempt` — действующий разбор. */
   proposal: (Pick<FlowProposal, 'version' | 'state' | 'reason' | 'action' | 'content'> & { attempt: TaskFlowAttemptView | null }) | null;
   /** Последний запуск команды; `releasedAt` — уже закрыт. null — карточку ведёт не команда. */
-  run: Pick<FlowRun, 'id' | 'round' | 'state' | 'waitReason' | 'waits' | 'stages' | 'headSha' | 'branch' | 'branchSha' | 'releasedAt'> | null;
-  /** Попытки, вердикты — текущего круга, по времени. */
+  run: (Pick<FlowRun, 'id' | 'round' | 'state' | 'waitReason' | 'waits' | 'stages' | 'parts' | 'headSha' | 'branch' | 'branchSha' | 'releasedAt'> & {
+    /** Попытка, которая держит этапы: сменить их агента нельзя, а при `droppable` — можно, закрыв её. */
+    held: FlowHold | null;
+    /** Запуск остановлен, и его можно продолжить. */
+    canResume: boolean;
+  }) | null;
+  /** Попытки, вердикты — текущего круга, по времени; у продолженного запуска — вместе со сделанными до остановки. */
   attempts: TaskFlowAttemptView[];
   /** Попытки всех кругов запуска `run`, без разбора, по времени: когда шёл каждый круг. */
   runAttempts: Pick<FlowAttempt, 'id' | 'round' | 'stage' | 'part' | 'state' | 'agent' | 'createdAt' | 'startedAt' | 'endedAt'>[];

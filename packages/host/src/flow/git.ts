@@ -404,6 +404,10 @@ async function readSnapshot(projectPath: string, ref: string): Promise<{ sha: st
   return { sha, full, head };
 }
 
+/** Коммит снимка; `null` — снимок не взяли. */
+export const readSnapshotCommit = async (projectPath: string, { runId, attemptId, number }: Pick<SnapshotInput, 'runId' | 'attemptId' | 'number'>): Promise<string | null> =>
+  (await readSnapshot(projectPath, flowRef(runId, attemptId, String(number))))?.sha ?? null;
+
 /**
  * Снимок копии одним коммитом поверх базы. Ссылка на него уже есть — берём её и копию не читаем. Сначала сохраняются HEAD и
  * индекс исполнителя, затем все его файлы, и только потом ссылка на снимок; копия и её индекс не меняются. После обрыва

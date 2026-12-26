@@ -157,10 +157,11 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
       <section className="flex min-w-0 flex-col gap-1" aria-label={W.rounds}>
         <Heading>{W.rounds}</Heading>
         {rounds.map(round => {
-          const mine = events.filter(event => event.runId === run.id && event.round === round);
-          // Возврат человека начинает следующий круг; после Done он открывает и новый запуск.
+          // Круги нумеруются по задаче, а не по запуску: Return из Done открывает новый запуск, номер растёт дальше.
+          const mine = events.filter(event => event.round === round);
+          // Возврат человека начинает следующий круг: замечание записано на нём.
           const returnOf = (at: number): string | undefined => {
-            const found = events.findLast(event => event.data?.['decision'] === 'return' && (event.runId === run.id ? event.round === at : at === 1));
+            const found = events.findLast(event => event.data?.['decision'] === 'return' && event.round === at);
             return typeof found?.data?.['note'] === 'string' ? found.data['note'] : undefined;
           };
           const got = returnOf(round);
