@@ -52,7 +52,8 @@ export const moveState = (task: FlowTask, rule: boolean): TaskMoveState => ({
   submitted: task.execution.submitted,
   unaccepted: task.execution.unaccepted,
   analysis: task.execution.analysis,
-  proposal: task.execution.proposal?.state ?? null,
+  // Несостоявшийся разбор перенос не держит.
+  proposal: task.execution.proposal?.state === 'failed' ? null : task.execution.proposal?.state ?? null,
   rule,
 });
 

@@ -680,7 +680,7 @@ const en = {
   flow: {
     title: 'Flow',
     team: {
-      parsing: 'The team is reading the task.', defaultModel: 'default model', noSession: 'This stage has no session to open.',
+      parsing: 'The team is reading the task.', parseFailed: 'The team did not read the task. Open it to try again.', defaultModel: 'default model', noSession: 'This stage has no session to open.',
       branchMoved: 'The branch moved', acceptChecked: 'Accept the checked code', fromChecked: 'Continue from the checked code', fromBranch: 'Continue from the branch',
       title: 'The team', noHelpers: (vendors: string): string => `${vendors} does not report helpers.`, now: 'Working now', queued: 'In queue', preparing: 'Preparing the next stage.',
       ready: 'The team proposal waits for Start.', round: (count: number): string => `round ${count}`, place: (place: number): string => `in queue: #${place}`,
@@ -1856,7 +1856,7 @@ const ru = {
   flow: {
     title: 'Flow',
     team: {
-      parsing: 'Команда разбирает задачу.', defaultModel: 'модель по умолчанию', noSession: 'У этого этапа нет сессии.',
+      parsing: 'Команда разбирает задачу.', parseFailed: 'Команда не разобрала задачу. Откройте её, чтобы повторить.', defaultModel: 'модель по умолчанию', noSession: 'У этого этапа нет сессии.',
       branchMoved: 'Ветка сдвинулась', acceptChecked: 'Принять проверенный код', fromChecked: 'Продолжить от проверенного кода', fromBranch: 'Продолжить от ветки',
       title: 'Команда', noHelpers: (vendors: string): string => `${vendors}: помощники не показываются.`, now: 'Сейчас работает', queued: 'В очереди', preparing: 'Готовится следующий этап.',
       ready: 'Предложение команды ждёт Start.', round: (count: number): string => `круг ${count}`, place: (place: number): string => `в очереди: №${place}`,

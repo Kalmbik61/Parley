@@ -47,7 +47,7 @@ export interface TaskFlowActions {
 export interface FlowStop { reason: FlowWaitReason; attemptId: string | null }
 
 export interface TaskFlowProps {
-  run: Pick<FlowRun, 'state' | 'waitReason' | 'waits' | 'stages' | 'headSha' | 'branch' | 'branchSha'>;
+  run: Pick<FlowRun, 'state' | 'waitReason' | 'waits' | 'stages' | 'headSha' | 'branch' | 'branchSha'> & Partial<Pick<FlowRun, 'releasedAt'>>;
   criteriaVersion: number;
   /** Попытки текущего круга по времени. */
   attempts: readonly Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath'>[];
@@ -278,7 +278,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
 
   return (
     <section aria-label={F.title} className="flex min-w-0 flex-col gap-3" data-task-flow data-state={run.state}>
-      <h3 className="m-0 text-sm font-semibold">{F.title}<span className="ml-2 text-xs font-normal text-muted-foreground">{F.state[run.state]}</span></h3>
+      <h3 className="m-0 text-sm font-semibold">{F.title}<span className="ml-2 text-xs font-normal text-muted-foreground">{run.releasedAt == null && F.state[run.state]}</span></h3>
 
       {run.state === 'working' && (
         <p className="m-0 text-sm [overflow-wrap:anywhere]" data-flow-now>
@@ -310,7 +310,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
       {run.state === 'review' && (
         <div className="flex min-w-0 flex-col gap-2 rounded-2xl border border-primary bg-card p-3" data-flow-result>
           <p className="m-0 whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{result ?? F.noResultText}</p>
-          <p className={note}>{F.publishes}</p>
+          {run.releasedAt == null && <p className={note}>{F.publishes}</p>}
           <div className="flex flex-wrap gap-1.5">
             {actions.onAccept !== undefined && run.headSha !== null && (
               <FlowButton pending={pending} variant="default" data-flow-action="accept"

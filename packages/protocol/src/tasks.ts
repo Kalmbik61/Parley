@@ -71,7 +71,7 @@ export const taskCard = z.strictObject({
       waitReason: z.enum(['question', 'permission', 'limit', 'not-submitted', 'criterion', 'rework', 'setup', 'capture', 'unknown', 'interrupted']).nullable(),
       queue: z.int().min(1).nullable(), branchSha: text.nullable(),
     }).optional(),
-    proposal: z.strictObject({ state: z.enum(['parsing', 'ready']), version, asks: z.literal(true).optional() }).optional(),
+    proposal: z.strictObject({ state: z.enum(['parsing', 'ready', 'failed']), version, asks: z.literal(true).optional(), reason: z.string().max(512).optional() }).optional(),
   }),
   /** Метки карточки в порядке имён; сами метки — `tasks.labels`. */
   labelIds: z.array(id),

@@ -81,7 +81,8 @@ const control = `${plain} h-[30px] text-[13px] text-foreground`;
 /** Свойства — компактные строки «название — значение». */
 export function TaskProps({ projectPath, task, status, save }: { projectPath: string; task: FlowTask; status: string; save: Save }): JSX.Element {
   const entries = useWorksStore(s => s.entries);
-  const works = entries.filter(entry => entry.projectPath === projectPath);
+  // Служебные пространства команд не предлагаем; уже выбранное у задачи остаётся в списке.
+  const works = entries.filter(entry => entry.projectPath === projectPath && (entry.map.work.flowTask === undefined || entry.map.work.id === task.workId));
   const id = useId();
   const planning = usePlanningData();
   const name = 'text-[12.5px] text-muted-foreground';

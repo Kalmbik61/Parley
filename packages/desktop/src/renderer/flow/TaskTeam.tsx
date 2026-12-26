@@ -196,7 +196,8 @@ export function TaskTeam({ bridge, projectPath, task, seq }: {
           }}
           onDismiss={() => { void guarded(() => apply(bridge.call('tasks.flow.dismiss', { ...command(), version: latest.current!.proposal!.version }))); }} />
       )}
-      {run !== null && (
+      {/* Отпущенный после Stop или отказа запуск ничего не держит и ни о чём не говорит. */}
+      {run !== null && !(run.releasedAt !== null && run.state === 'stopping') && (
         <TaskFlow run={run} criteriaVersion={view.criteriaVersion} attempts={view.attempts.filter(item => item.stage !== 'parse')} criteria={view.criteria}
           checks={view.checks} questions={view.questions} result={view.result} agents={agents} actions={run.releasedAt === null ? actions : {}} />
       )}
