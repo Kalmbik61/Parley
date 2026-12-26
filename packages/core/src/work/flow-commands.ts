@@ -212,7 +212,7 @@ function cancelAttempt(db: DatabaseSync, tx: TaskCommandTx, attempt: FlowAttempt
 const activeCriteria = (db: DatabaseSync, taskId: string): FlowCriterion[] => readFlowCriteria(db, taskId).filter((criterion) => criterion.removedAt === null);
 const NOT_CHECKED = ':not-checked';
 
-/** Итоги этапов этого круга и история неудач всей задачи. */
+/** Итоги этапов этого круга и история неудач запуска: Stop и новый Start начинают счёт заново. */
 function readProgress(db: DatabaseSync, run: FlowRun): { outcomes: FlowOutcome[]; history: FlowFailEvent[]; allowances: number } {
   const criteria = activeCriteria(db, run.taskId);
   const checks = readFlowChecks(db, run.taskId);
@@ -222,7 +222,7 @@ function readProgress(db: DatabaseSync, run: FlowRun): { outcomes: FlowOutcome[]
   const history: { at: string; events: FlowFailEvent[] | 'hint' }[] = [];
   let handIn = '';
   for (const attempt of readFlowAttempts(db, run.taskId)) {
-    if (attempt.stage === 'parse' || attempt.state !== 'finished') continue;
+    if (attempt.stage === 'parse' || attempt.state !== 'finished' || attempt.runId !== run.id) continue;
     const result = readFlowResult(db, attempt.id)!;
     const codeSha = result.codeSha!;
     if (attempt.stage === 'develop') handIn = attempt.id;
@@ -232,7 +232,7 @@ function readProgress(db: DatabaseSync, run: FlowRun): { outcomes: FlowOutcome[]
       ...own.map(({ criterionId, verdict, criteriaVersion }): FlowFailEvent => ({ type: 'check', criterionId, verdict, criteriaVersion, handIn })),
       ...(review === undefined ? [] : [{ type: 'review', verdict: review, handIn } as const]),
     ] });
-    if (attempt.runId !== run.id || attempt.round !== run.round) continue;
+    if (attempt.round !== run.round) continue;
     outcomes.push({
       stage: attempt.stage, codeSha, criteriaVersion: attempt.criteriaVersion, verdicts: own.map(({ criterionId, verdict }) => ({ criterionId, verdict })),
       ...(review === undefined ? {} : { review }), ...(answered.has(attempt.id) ? { answered: true } : {}),

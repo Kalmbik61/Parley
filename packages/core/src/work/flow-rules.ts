@@ -229,7 +229,7 @@ export interface FlowStepInput {
   headSha: string;
   /** Итоги этапов текущего круга по времени: после Return список начинается заново. */
   outcomes: readonly FlowOutcome[];
-  /** История неудач всей задачи. */
+  /** История неудач запуска. */
   history: readonly FlowFailEvent[];
   /** Сколько раз в этом круге человек разрешил ещё `FLOW_REWORK_LIMIT` возвратов. */
   reworkAllowances?: number;

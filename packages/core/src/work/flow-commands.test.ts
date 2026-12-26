@@ -576,6 +576,24 @@ describe('неудачи и условия', () => {
     expect(run(runId).waits).toMatchObject([{ reason: 'criterion', criterionId: fast!.id, unchanged: true }]);
   });
 
+  it('Stop и новый Start начинают счёт неудач заново', async () => {
+    const { taskId, runId } = await started(['develop', 'test']);
+    const fail = async (id: string, sha: string): Promise<void> => {
+      await develop(id, sha);
+      await test(id, 'pass', 'fail');
+    };
+    await fail(runId, 'sha-1');
+    await fail(runId, 'sha-2');
+    await stopFlow(db, command(), runId, 'backlog');
+    await finishFlowStop(db, system(), runId);
+    const again = (await startFlow(db, command(), change(taskId), begun(taskId))).run.id;
+    await fail(again, 'sha-3');
+    await fail(again, 'sha-4');
+    expect(readFlowStep(db, again)).toEqual({ kind: 'stage', stage: 'develop' });
+    await fail(again, 'sha-5');
+    expect(kinds(again)).toEqual(['criterion']);
+  });
+
   it('шестой возврат в круге — своя причина; человек разрешает ещё шесть', async () => {
     const { taskId, runId } = await started(['develop', 'test']);
     for (let n = 1; n <= 7; n += 1) {
