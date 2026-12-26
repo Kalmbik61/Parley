@@ -38,7 +38,6 @@ const cardChanged = vi.fn();
 const engine = {
   wake: vi.fn<FlowEngine['wake']>(), planParse: vi.fn<FlowEngine['planParse']>(), startCheck: vi.fn<FlowEngine['startCheck']>(),
   candidates: vi.fn<FlowEngine['candidates']>(), stopProcess: vi.fn<FlowEngine['stopProcess']>(), removeCopy: vi.fn<FlowEngine['removeCopy']>(), branchHead: vi.fn<FlowEngine['branchHead']>(),
-  unfinishedWork: vi.fn<FlowEngine['unfinishedWork']>(),
 };
 const handlers = createTaskFlowHandlers({ engine, dispatcher: { cardChanged } });
 
@@ -337,9 +336,8 @@ describe('остановки', () => {
     const resume = { ...command(taskId), version: card(taskId).version, runId };
     engine.startCheck.mockResolvedValueOnce({ headSha: '', uncommitted: 0, problems: [{ stage: null, text: 'No commit' }] });
     expect((await send('tasks.flow.resume', resume)).error).toMatchObject({ message: 'No commit', data: { code: 'flow-not-ready' } });
-    engine.unfinishedWork.mockResolvedValueOnce(MOVED);
     const { run, attempts } = await call('tasks.flow.resume', resume);
-    expect(run).toMatchObject({ headSha: MOVED, state: 'working', canResume: false });
+    expect(run).toMatchObject({ headSha: HEAD, state: 'working', canResume: false });
     expect(attempts).toMatchObject([{ id: develop, state: 'cancelled', part: '' }]);
     expect((await call('tasks.flow.resume', resume)).run?.id).toBe(run!.id);
     expect((await send('tasks.flow.resume', { ...resume, commandId: 'again', version: card(taskId).version })).error).toMatchObject(code('task-conflict'));

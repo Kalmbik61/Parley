@@ -11,7 +11,7 @@ import { WORK_DB_FILE, closeWorkDb, workDb } from './db.js';
 import type { FlowEffect } from './flow-effects.js';
 import {
   acceptFlow, answerFlow, askFlow, beginFlowProcess, beginFlowStage, canResumeFlow, changeFlowCriteria, changeFlowStages, continueFlow, dismissFlowProposal, editFlowProposal, finishFlowStage, finishFlowStop,
-  flowAttemptListens, flowHold, flowUnfinished, interruptedFlowStarts, keepFlowCopy, publishFlow, readFlowProcessStep, readFlowStep, recordFlowAttempt, recordFlowProcess, remindFlow, requestFlow, resumeFlow, returnFlow, splitFlow, startFlow,
+  flowAttemptListens, flowHold, interruptedFlowStarts, keepFlowCopy, publishFlow, readFlowProcessStep, readFlowStep, recordFlowAttempt, recordFlowProcess, remindFlow, requestFlow, resumeFlow, returnFlow, splitFlow, startFlow,
   stopFlow, submitFlow, waitFlow,
   type FlowContinue, type FlowLaunch, type FlowReturnSeen, type FlowSubmit,
 } from './flow-commands.js';
@@ -872,7 +872,12 @@ describe('правка идущей команды (7.8а)', () => {
     expect(run(runId)).toMatchObject({ state: 'working', waits: [] });
     const at = { runId, stage: 'develop' as const, headSha: 'sha-0' };
     await expect(beginFlowStage(db, system(), at, launch('dev'))).rejects.toMatchObject(conflict);
-    expect((await beginFlowStage(db, system(), at, launch('ann'))).attempt).toMatchObject({ agent: 'ann', number: 2 });
+    // Задание писали, а карточку или состав тем временем поменяли.
+    const written = { version: now(run(runId).taskId).version, stages: run(runId).stages };
+    for (const old of [{ ...written, version: written.version - 1 }, { ...written, stages: [] }]) {
+      await expect(beginFlowStage(db, system(), { ...at, written: old }, launch('ann'))).rejects.toMatchObject(conflict);
+    }
+    expect((await beginFlowStage(db, system(), { ...at, written, baseSha: 'sha-half' }, launch('ann'))).attempt).toMatchObject({ agent: 'ann', number: 2, baseSha: 'sha-half' });
   });
 
   it('ждём лимит — тоже можно; неготовый агент заменён — ожидание снято', async () => {
@@ -935,7 +940,6 @@ describe('продолжение остановленного (7.8а)', () => {
     expect(task).toMatchObject({ column: 'in-progress', closed: null });
     expect(next).toMatchObject({ previousRunId: runId, round: 1, headSha: 'sha-3', state: 'working', stages: run(runId).stages });
     expect(readFlowStep(db, next.id)).toEqual({ kind: 'stage', stage: 'test' });
-    expect(flowUnfinished(db, next)).toBe(false);
     await test(next.id, 'pass', 'fail');
     expect(readFlowStep(db, next.id)).toEqual({ kind: 'stage', stage: 'develop' });
     await expect(resumeFlow(db, command(), change(taskId), runId)).rejects.toMatchObject(conflict);
@@ -956,23 +960,6 @@ describe('продолжение остановленного (7.8а)', () => {
     await acceptFlow(db, command(), accepted.seen);
     expect(canResumeFlow(db, run(accepted.runId))).toBe(false);
     await expect(resumeFlow(db, command(), change(accepted.taskId), accepted.runId)).rejects.toMatchObject(conflict);
-  });
-
-  it('несданная работа — с неё разработка и начинается, в том числе после второй остановки', async () => {
-    const { taskId, runId } = await started();
-    await develop(runId, 'sha-1');
-    await test(runId, 'fail');
-    await stage(runId, 'develop');
-    await stop(runId);
-    const { run: next } = await resumeFlow(db, command(), change(taskId), runId, 'sha-half');
-    expect(readFlowStep(db, next.id)).toEqual({ kind: 'stage', stage: 'develop' });
-    expect(flowUnfinished(db, next)).toBe(true);
-    await stop(next.id);
-    const { run: third } = await resumeFlow(db, command(), change(taskId), next.id);
-    expect([third.headSha, flowUnfinished(db, third)]).toEqual(['sha-half', true]);
-    await develop(third.id, 'sha-2');
-    expect(flowUnfinished(db, run(third.id))).toBe(false);
-    expect(readFlowStep(db, third.id)).toEqual({ kind: 'stage', stage: 'test' });
   });
 });
 
