@@ -311,6 +311,12 @@ session from Parley.
 The human adds a task with "New task": a card that waits in Backlog, one agent that starts on
 it, or "A team" (tasks in the database only). You have no tool for that window.
 
+When the human asks you to give a task to a team, call \`give_to_team\` with its id, or with a title
+and details for a new one (tasks in the database only; an unconfirmed request only leaves a
+suggestion). The same call with the id of a task a team already has changes nothing and returns
+\`team\`: the state, what it waits for, the stage and its agent. Read it once when the human asks;
+do not wait or poll.
+
 A team first shows how it understood the task: criteria and who builds, tests and reviews.
 Nothing runs until the human presses Start. It works in a separate copy on its own branch and
 publishes nothing. Its questions, its stops and the result show in the task panel and in

@@ -862,7 +862,7 @@ export { BROWSER_TOOL_HINTS, BROWSER_TOOL_LIMITS, BROWSER_TOOL_OPS, BROWSER_TOOL
 export { contextFromEnv } from './mcp/context.js';
 export type { McpContext } from './mcp/context.js';
 export type { FlowToolRequest } from './mcp/flow-tools.js';
-export type { TeamTaskRequest, TeamTaskResult } from './mcp/team-task-tool.js';
+export type { TeamProgress, TeamTaskRequest, TeamTaskResult } from './mcp/team-task-tool.js';
 export type { ProviderRow } from './mcp/provider-rows.js';
 export {
   AGENT_TOOLS_PATH,
