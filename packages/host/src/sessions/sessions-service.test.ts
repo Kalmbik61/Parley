@@ -40,7 +40,7 @@ import {
   taskFilesDir,
   workPaths,
 } from '@parley/core';
-import type { OwnCliAdapter, RoleCatalog, RoomPlan, WorktreeInfo } from '@parley/core';
+import type { OwnCliAdapter, RoleCatalog, WorktreeInfo } from '@parley/core';
 import { claudeTokenAdapter, clearSecret, codexOwnAdapter, PROVIDERS, writeClaudeToken, writeSecret } from '@parley/core';
 import { METHODS, type EventData, type EventName, type SessionRef } from '@parley/protocol';
 import { createActivityService } from '../activity/activity-service.js';
