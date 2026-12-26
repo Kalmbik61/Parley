@@ -1874,7 +1874,7 @@ const ru = {
       parsing: 'Команда разбирает задачу.', parseFailed: 'Команда не разобрала задачу. Откройте её, чтобы повторить.', defaultModel: 'модель по умолчанию', noSession: 'У этого этапа нет сессии.',
       branchMoved: 'Ветка сдвинулась', acceptChecked: 'Принять проверенный код', fromChecked: 'Продолжить от проверенного кода', fromBranch: 'Продолжить от ветки',
       title: 'Команда', noHelpers: (vendors: string): string => `${vendors}: помощники не показываются.`, now: 'Сейчас работает', queued: 'В очереди', preparing: 'Готовится следующий этап.',
-      ready: 'Предложение команды ждёт Start.', round: (count: number): string => `круг ${count}`, place: (place: number): string => `в очереди: №${place}`,
+      ready: 'Предложение команды ждёт «Начать».', round: (count: number): string => `круг ${count}`, place: (place: number): string => `в очереди: №${place}`,
       state: { queued: 'в очереди', working: 'работает', waiting: 'ждёт', paused: 'на паузе', stopping: 'останавливается', review: 'результат на приёмке' },
       reason: {
         question: 'У команды есть к вам вопрос.', permission: 'Агент просит разрешение в своей сессии.',
@@ -2095,7 +2095,7 @@ const ru = {
       justNow: 'только что', wasDue: (date: string): string => `срок был ${date}`,
       snooze: (number: string): string => `Отложить ${number} до завтра`, snoozeHint: 'Отложить до завтра, 09:00',
       ownWords: 'Или ответьте своими словами', answerTo: (number: string): string => `Ваш ответ по ${number}`, send: 'Отправить',
-      start: 'Запустить', check: 'Проверить и изменить', resume: 'Продолжить с того же места', reassign: 'Отдать другому агенту',
+      start: 'Начать', check: 'Проверить и изменить', resume: 'Продолжить с того же места', reassign: 'Отдать другому агенту',
       return: 'Вернуть…', note: (number: string): string => `Что изменить в ${number}`, notePlaceholder: 'Что нужно изменить', sendBack: 'Вернуть с замечанием',
       read: 'Читать выводы', close: 'Закрыть задачу', noAccept: 'Принимать нечего: код не менялся.',
       newDate: 'Новый срок', openSession: 'Открыть сессию',

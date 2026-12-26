@@ -89,7 +89,7 @@ export function Overview({ tasks, now, timeZone, stallHours, inProgressLimit, ne
   const percent = (value: number): number => (cycle === null || cycle.total === 0 ? 0 : (value / cycle.total) * 100);
   const link = 'cursor-pointer border-0 bg-transparent p-0 font-sans underline underline-offset-2 hover:text-foreground';
   return (
-    <div className="mx-auto grid w-full max-w-[1080px] min-w-0 grid-cols-1 items-start gap-3 min-[900px]:grid-cols-2" data-overview>
+    <div className="mx-auto grid w-full max-w-[1080px] min-w-0 grid-cols-1 items-start gap-3 @min-[640px]:grid-cols-2" data-overview>
       <div className="flex min-w-0 flex-col gap-3">
         {needs}
         <Box title={O.weeks} note={O.byWeek}><WeeksChart weeks={weeks} /></Box>

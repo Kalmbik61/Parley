@@ -5,16 +5,14 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ParleyBridge } from '../../../shared/bridge.js';
 import { S } from '../../../shared/strings.js';
-import { workKey } from '../../../shared/work-keys.js';
 import { BoardView } from '../../board/BoardView.js';
 import { useBoardProjects, useBoardStore } from '../../board/board-store.js';
+import { useFlowProject } from '../../flow/use-flow-project.js';
 import { FlowProject } from '../../flow/FlowProject.js';
 import { TransitionBanner } from '../../flow/TransitionBanner.js';
 import { TransitionDialog } from '../../flow/TransitionDialog.js';
 import { DropdownMenuItem } from '../../ui/dropdown-menu.js';
 import { useHostSupports } from '../../lib/capabilities.js';
-import { useWorksStore } from '../../store/works.js';
-import { useLayoutStore } from '../store.js';
 
 /**
  * Проект без единой карточки сразу работает с базой: переносить в нём нечего. С карточками или предложениями в файлах
@@ -39,13 +37,8 @@ function useEmptyProjectInParley(bridge: ParleyBridge, projectPath: string | und
 
 export function FlowBody({ bridge, active }: { bridge: ParleyBridge; active: boolean }): JSX.Element {
   const supported = useHostSupports('tasks.list');
-  const filter = useBoardStore(state => state.filter);
   const projects = useBoardProjects();
-  const entries = useWorksStore(state => state.entries);
-  const activeKey = useLayoutStore(state => state.activeWorkKey);
-  const activePath = entries.find(entry => workKey(entry.projectPath, entry.map.work.id) === activeKey)?.projectPath;
-  const path = filter.kind === 'project' ? filter.path : filter.kind === 'all' ? activePath : undefined;
-  const project = path === undefined ? undefined : projects.find(row => !row.inbox && (row.key === path || row.paths.includes(path)));
+  const project = useFlowProject();
   const transitions = useHostSupports('tasks.transition.run');
   const [transition, setTransition] = useState<{ projectPath: string; to: 'files' | 'db' } | null>(null);
   // Растёт после диалога перевода: стор задач читает проект заново.
@@ -55,8 +48,8 @@ export function FlowBody({ bridge, active }: { bridge: ParleyBridge; active: boo
   useEmptyProjectInParley(bridge, transitions ? project?.projectPath : undefined, () => setEpoch(value => value + 1));
   const header = project === undefined ? null : (
     <>
-      <h2 className="shrink-0 font-heading text-lg">{S.flow.title}</h2>
-      <select aria-label={S.board.filter} className="min-w-0 max-w-[260px] truncate rounded-md bg-background px-2 py-1 text-sm" value={project.key}
+      <h2 className="shrink-0 font-heading text-lg @max-[420px]:hidden">{S.flow.title}</h2>
+      <select aria-label={S.board.filter} className="min-w-[6.5rem] max-w-[260px] shrink truncate @max-[640px]:flex-1 @max-[640px]:basis-0 rounded-md bg-background px-2 py-1 text-sm" value={project.key}
         onChange={event => useBoardStore.getState().setFilter({ kind: 'project', path: event.target.value })}>
         {projects.filter(row => !row.inbox).map(row => <option key={row.key} value={row.key}>{row.title}</option>)}
       </select>

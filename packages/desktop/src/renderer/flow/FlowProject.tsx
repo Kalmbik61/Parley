@@ -56,6 +56,9 @@ import { decodeIpcError } from '../../shared/ipc-error.js';
 type RuleColumn = 'in-progress' | 'review';
 type FlowSection = 'overview' | 'board' | 'goals' | 'cycles';
 
+/** Вкладки сжимаются прокруткой: выбранная остаётся на виду. */
+const showTab = (node: HTMLElement | null): void => node?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+
 export function FlowProject({ bridge, project, header, fallback, visible, menu }: {
   bridge: ParleyBridge; project: BoardProject;
   /** Вкладка активна: доске достаются её клавиши. */
@@ -274,13 +277,15 @@ export function FlowProject({ bridge, project, header, fallback, visible, menu }
     <LabelsContext.Provider value={labels}>
     <PlanningContext.Provider value={planning}>
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex min-w-0 items-center gap-2 px-(--space-3) pt-(--space-3)">
+      {/* Узкая область: вкладки уходят вторым рядом, «New task» и «•••» остаются в первом. */}
+      <div className="@container min-w-0 px-(--space-3) pt-(--space-3)">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 @min-[640px]:flex-nowrap">
         {header}
         {sections.length > 1 && (
-          <nav aria-label={S.flow.view.layout} className="flex shrink-0 gap-1">
+          <nav aria-label={S.flow.view.layout} className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none] @max-[640px]:order-last @max-[640px]:w-full [&>*]:shrink-0">
             {sections.map(item => (
               <Button key={item} type="button" size="xs" variant={item === section ? 'secondary' : 'ghost'} data-flow-section={item}
-                aria-current={item === section ? 'page' : undefined} onClick={() => { setMetricKey(undefined); if (item === section) setAgain(count => count + 1); choose(item); }}>
+                aria-current={item === section ? 'page' : undefined} ref={item === section ? showTab : undefined} onClick={() => { setMetricKey(undefined); if (item === section) setAgain(count => count + 1); choose(item); }}>
                 {S.flow.view.sections[item]}{item === 'overview' && waiting > 0 && <span className="ml-1 text-muted-foreground" data-waiting-count="">{waiting}</span>}
               </Button>
             ))}
@@ -289,7 +294,7 @@ export function FlowProject({ bridge, project, header, fallback, visible, menu }
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {state.projectId !== null && (
             <Button type="button" size="sm" data-new-task="" aria-keyshortcuts="N" onClick={() => { preset.current = {}; setAdding(true); }}>
-              {S.flow.newTask.title}<KeyHint>N</KeyHint>
+              {S.flow.newTask.title}<span className="@max-[420px]:hidden"><KeyHint>N</KeyHint></span>
             </Button>
           )}
           {(menu !== undefined || settingsSupported) && (
@@ -309,11 +314,12 @@ export function FlowProject({ bridge, project, header, fallback, visible, menu }
           )}
         </div>
       </div>
+      </div>
       {settingsOpen && state.projectId !== null && <FlowSettings bridge={bridge} projectId={state.projectId} onClose={() => setSettingsOpen(false)} />}
       {/* Overview, как и доска, не размонтируется: возврат с доски сохраняет место прокрутки и набранный ответ. */}
       {dashboard.supported && state.projectId !== null && (
         <div className={section === 'overview' ? 'flex min-h-0 flex-1' : 'hidden'}>
-          <div className="min-w-0 flex-1 overflow-y-auto p-(--space-3)" data-overview-scroll="">
+          <div className="@container min-w-0 flex-1 overflow-y-auto p-(--space-3)" data-overview-scroll="">
             <FlowOverview bridge={bridge} project={project} projectId={state.projectId} tasks={state.tasks.filter(task => task.archivedAt === null)} data={dashboard}
               planning={planning} inProgressLimit={views.limits['in-progress']} actions={actions} cardActions={cardActions} onOpen={setOpenId} onAssign={task => setAssigning(task.number)}
               onMetric={key => { setShow({}); setMetricKey(key); choose('board'); }} onCycle={() => choose('cycles')}

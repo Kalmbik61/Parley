@@ -288,7 +288,7 @@ export function WorkSidebar({ bridge, onActivateWork, onOpenSession, onOpenMail,
           <span className="flex-1 text-left">{S.sidebar.addWorkspace}</span>
           <kbd className={SHORTCUT}>⌘N</kbd>
         </button>
-        <BoardNavItem onOpen={() => onOpenBoard?.()} className={NAV_ROW} />
+        <BoardNavItem bridge={bridge} onOpen={() => onOpenBoard?.()} className={NAV_ROW} />
         <AgentsNavItem onOpen={() => onOpenAgents?.()} className={NAV_ROW} />
       </div>
       {/* Один обработчик действий выделения на сайдбар (план 2026-11-30, §2.2): их зовут меню строк. */}

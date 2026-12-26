@@ -2,7 +2,7 @@
  * Перенос на настоящем хосте (этап 6, 6.3б и 6.3г): мышь, отмена, вопрос и пять переносов на 500 задачах. Проект в базе
  * синтетический, дом временный. `FLOW_SHOTS` — снимки.
  */
-import { rm } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { closeWorkDb, createTask, openTaskProject, readTaskByNumber, readTaskList, readTaskViews, updateTaskView, workDb } from '@parley/core';
@@ -314,5 +314,31 @@ test('Overview: число на плитке равно числу задач н
   }
   await expect(window.locator('[data-weeks-short]')).toBeVisible();
   if (process.env['PARLEY_E2E_SHOTS']) await window.screenshot({ path: path.join(process.env['PARLEY_E2E_SHOTS'], 'flow-overview-host.png') });
+  expect(errors).toEqual([]);
+});
+
+test('шапка Flow на узком окне с правой панелью: «New task» и «•••» на месте, название проекта читается', async () => {
+  await seed(3);
+  await mkdir(path.join(home, 'desktop'), { recursive: true });
+  await writeFile(path.join(home, 'desktop', 'ui.json'), JSON.stringify({ version: 1, locale: 'ru', appearance: 'light' }));
+  const { window, errors } = await open();
+  // Общий запуск ставит масштаб 0.6 для переносов; здесь меряется обычный.
+  await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.setZoomFactor(1));
+  await window.locator('[data-flow-section="overview"]').click();
+  for (const width of [800, 860, 1024, 1100, 1180]) {
+    await app!.evaluate(({ BrowserWindow }, w) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: w, height: 700 }), width);
+    await window.waitForTimeout(400);
+    const pane = (await window.locator('[data-overview-scroll]').boundingBox())!;
+    for (const selector of ['[data-new-task]', '[data-flow-menu]']) {
+      const box = (await window.locator(selector).boundingBox())!;
+      expect(box.x + box.width, `${selector} ${width}`).toBeLessThanOrEqual(pane.x + pane.width + 1);
+      await window.locator(selector).click({ trial: true, timeout: 3000 });
+    }
+    const select = (await window.locator('select[aria-label]').first().boundingBox())!;
+    expect(select.width, `project ${width}`).toBeGreaterThanOrEqual(100);
+    // Вкладки видны: сжатые до нуля не годятся.
+    await window.locator('[data-flow-section="overview"]').click({ trial: true, timeout: 3000 });
+    if (process.env['PARLEY_E2E_SHOTS']) await window.screenshot({ path: path.join(process.env['PARLEY_E2E_SHOTS'], `flow-header-${width}.png`) });
+  }
   expect(errors).toEqual([]);
 });
