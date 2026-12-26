@@ -43,6 +43,7 @@ const TABLE: Record<string, Hints> = {
   backlog_list: READ,
   backlog_suggest: WRITE,
   backlog_take: WRITE,
+  give_to_team: WRITE,
   remember: WRITE,
   propose_agent: WRITE,
   memory_read: READ,

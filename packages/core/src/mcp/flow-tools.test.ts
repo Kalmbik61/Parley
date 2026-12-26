@@ -53,6 +53,13 @@ describe('инструменты этапа', () => {
     expect(FLOW_TOOLS.map(({ annotations }) => annotations)).toEqual(Array(2).fill({ readOnlyHint: false, destructiveHint: false, openWorldHint: false }));
   });
 
+  it('задачу команде ставит обычная сессия: до хоста доходят запрос и ключ вызова', async () => {
+    const teamTask = vi.fn(async () => ({ status: 'asked' as const, id: 'b-001', next: '' }));
+    const result = await runner(USUAL!, { teamTask }).call('give_to_team', { title: 'Blue button' }, undefined, undefined, 'call-1');
+    expect(result.isError).not.toBe(true);
+    expect(teamTask).toHaveBeenCalledWith({ title: 'Blue button', details: '' }, 'call-1');
+  });
+
   it('хост получает аргументы как есть, а его отказ агент читает словами', async () => {
     const output = { verdict: 'approved', notes: [] };
     expect(JSON.parse((await call('task_submit', { ...submit, output })).text)).toEqual({ resultId: 'a-1' });

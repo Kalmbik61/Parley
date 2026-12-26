@@ -360,9 +360,11 @@ function parsing(db: DatabaseSync, tx: TaskCommandTx, attempt: FlowAttempt, chan
 const reparse = (proposal: FlowProposal): Partial<FlowProposal> =>
   (proposal.state === 'failed' ? { state: flowProposalTransition('failed', 'parse'), reason: null, action: null } : { reason: null, action: null });
 
-/** Просит команду прочитать запрос. Карточка остаётся свободной в Backlog, пока не нажат Start. */
+/**
+ * Просит команду прочитать запрос. Карточка остаётся свободной в Backlog, пока не нажат Start. Просить может и агент: право
+ * проверяет хост (`host/src/flow/team-task.ts`), а Start и приёмка агенту закрыты здесь.
+ */
 export async function requestFlow(db: DatabaseSync, command: TaskCommand, change: TaskChange, launch: FlowLaunch, baseSha: string): Promise<FlowProposalResult> {
-  requireHost(command);
   const { taskId, version } = change;
   return flowCommand(db, command, { op: 'flow-request', taskId, version, launch, baseSha }, (tx) => {
     const task = requireTask(db, tx.project.id, change);
