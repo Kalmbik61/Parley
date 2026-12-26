@@ -9,7 +9,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { parseFlowSubmission, type FlowCheckInput } from './flow-brief.js';
 import { FLOW_TARGET, cancelFlowAttempt, planFlowEffect, revokeFlowProposal, type FlowEffect } from './flow-effects.js';
 import {
-  FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowPartOrder, flowProposalTransition, flowRunTransition, flowRunsBeside, flowStuck, flowTalker, nextFindingsStep, nextFlowPart, nextFlowStep,
+  FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowPartOrder, flowProposalTransition, flowRunTransition, flowRunsBeside, flowStuck, flowTalker, flowTalkers, nextFindingsStep, nextFlowPart, nextFlowStep,
   type FlowAttemptEvent, type FlowFailEvent, type FlowOutcome, type FlowRunEvent, type FlowRunStatus, type FlowStep,
 } from './flow-rules.js';
 import {
@@ -263,8 +263,8 @@ function readProgress(db: DatabaseSync, run: FlowRun): { outcomes: FlowOutcome[]
       ...(answered.has(attempt.id) || (!own && verdicts.some(({ verdict }) => verdict === 'not-checked')) ? { answered: true } : {}),
     });
   }
-  // Анализ код не меняет: сказанное до остановки в силе целиком.
-  const last = run.route === 'analysis' ? 0 : before.findLastIndex(({ stage }) => stage === 'develop');
+  // До разработки код не меняют: сказанное и задуманное до остановки в силе целиком.
+  const last = Math.max(0, before.findLastIndex(({ stage }) => stage === 'develop'));
   if (before[last]?.codeSha === run.headSha) outcomes.unshift(...before.slice(last));
   const decisions = readFlowDecisions(db, run.taskId);
   for (const { kind, at } of decisions) {
@@ -289,14 +289,19 @@ function readProgress(db: DatabaseSync, run: FlowRun): { outcomes: FlowOutcome[]
 
 function stepOf(db: DatabaseSync, run: FlowRun): FlowStep | null {
   // Одна часть ждёт человека — независимым от неё это не мешает начать. Лимит и пауза останавливают всех.
-  const aside = run.state === 'waiting' && run.route === 'change' && run.waits.every(({ reason }) => reason === 'permission' || reason === 'question' || reason === 'draft');
+  const aside = run.state === 'waiting' && run.route !== 'analysis' && run.waits.every(({ reason }) => reason === 'permission' || reason === 'question' || reason === 'draft');
   if (run.releasedAt !== null || (run.state !== 'working' && !aside)) return null;
   const active = activeAttempts(db, run);
   if (aside && active.length === 0) return null;
-  if (active.some((attempt) => !flowRunsBeside(run, attempt))) return null;
+  if (active.some((attempt) => !flowRunsBeside(attempt))) return null;
   const { outcomes, history, allowances, made, prepared } = readProgress(db, run);
   const { criteriaVersion } = readTask(db, run.projectId, run.taskId)!;
-  if (run.route === 'analysis') return nextFindingsStep({ participants: run.stages.length, criteriaVersion, outcomes });
+  const participants = flowTalkers(run).length;
+  // Изменение обсуждают один раз, до плана: готовый план или начатая разработка разговор закрывают.
+  if (participants > 0 && !prepared.includes('plan')) {
+    const step = nextFindingsStep({ participants, criteriaVersion, outcomes });
+    if (run.route === 'analysis' || step.kind !== 'findings') return step;
+  }
   const planned = !run.stages.some(({ stage }) => (stage === 'plan' || stage === 'split') && !prepared.includes(stage));
   if (planned && run.parts.some(({ id }) => !made.has(id))) {
     const part = nextFlowPart(run.parts, { made, running: new Set(active.map((one) => one.part)), redo: new Set(readFlowPartConflicts(db, run).keys()) });
@@ -495,7 +500,7 @@ export async function startFlow(db: DatabaseSync, command: TaskCommand, change: 
     const proposal = requireProposal(db, tx, { taskId, version: proposalVersion });
     flowProposalTransition(proposal.state, 'start');
     const { route, title, criteria, stages } = proposal.content!;
-    if (task.column !== 'backlog' || route === 'analysis-change') throw conflict();
+    if (task.column !== 'backlog') throw conflict();
     const known = activeCriteria(db, taskId);
     const ready = setCriteria(db, tx, rename ? { ...task, ...checkedFields({ title }) } : task,
       criteria.map((one) => ({ ...one, id: known.find(({ text }) => text === one.text)?.id })));
@@ -511,9 +516,9 @@ export async function startFlow(db: DatabaseSync, command: TaskCommand, change: 
 
 // Попытка: пишет движок.
 
-/** Кто ведёт этап: у реплики анализа свой участник, а выводы сдаёт первый. */
-export const flowStagePlan = (run: Pick<FlowRun, 'route' | 'stages'>, stage: FlowStage, part = ''): FlowStagePlan | undefined =>
-  (run.route === 'analysis' ? run.stages[flowTalker(part)] : run.stages.find((one) => one.stage === stage));
+/** Кто ведёт этап: у реплики обсуждения свой участник, а выводы сдаёт первый. */
+export const flowStagePlan = (run: Pick<FlowRun, 'stages'>, stage: FlowStage, part = ''): FlowStagePlan | undefined =>
+  (stage === 'discuss' || stage === 'findings' ? flowTalkers(run)[flowTalker(part)] : run.stages.find((one) => one.stage === stage));
 
 export interface FlowBegin {
   runId: string;
@@ -569,7 +574,7 @@ export async function splitFlow(db: DatabaseSync, command: TaskCommand, runId: s
   requireSystem(command);
   return flowCommand(db, command, { op: 'flow-split', runId, parts }, (tx) => {
     const run = requireRun(db, tx, runId);
-    if (run.route !== 'change' || stepOf(db, run) === null) throw conflict();
+    if (run.route === 'analysis' || stepOf(db, run) === null) throw conflict();
     writeParts(db, tx, run, parts);
     return { projectId: tx.project.id, seq: note(db, tx, { taskId: run.taskId, run }, 'split', { parts: readFlowRun(db, runId)!.parts.map(({ id, title }) => ({ id, title })) }), run: readFlowRun(db, runId)! };
   });
@@ -581,7 +586,7 @@ function mayStart(db: DatabaseSync, attempt: FlowAttempt): boolean {
     const run = readFlowRun(db, attempt.runId);
     if (run?.state === 'working') return true;
     // Соседняя часть ждёт человека или встала: этой мешают только её собственные причины.
-    if (!run || !flowRunsBeside(run, attempt) || (run.state !== 'waiting' && run.state !== 'paused')) return false;
+    if (!run || !flowRunsBeside(attempt) || (run.state !== 'waiting' && run.state !== 'paused')) return false;
     const questions = openQuestions(db, attempt);
     return !run.waits.some((wait) => ofAttempt(attempt.id)(wait) || (wait.reason === 'question' && questions.includes(wait.questionId)));
   }
@@ -1112,7 +1117,7 @@ export async function changeFlowStages(db: DatabaseSync, command: TaskCommand, a
   return flowCommand(db, command, { op: 'flow-stages', taskId, runId, attemptId, changes }, (tx) => {
     let run = requireRun(db, tx, runId);
     const agentOf = (stage: FlowStage): string | null => run.stages.find((one) => one.stage === stage)?.agent ?? null;
-    if (run.taskId !== taskId || run.route !== 'change' || run.state === 'stopping' || run.state === 'review' || changes.some(({ stage, was }) => agentOf(stage) !== was)) throw conflict();
+    if (run.taskId !== taskId || run.route === 'analysis' || run.state === 'stopping' || run.state === 'review' || changes.some(({ stage, was }) => agentOf(stage) !== was)) throw conflict();
     const held = flowHolds(db, run).filter(({ stages }) => stages.some((stage) => changeOf.has(stage)));
     if (attemptId === null ? held.length > 0 : !held.some((hold) => hold.attemptId === attemptId && hold.droppable)) throw conflict();
     if (attemptId !== null) cancelFlowAttempt(db, tx, { id: attemptId, runId });
@@ -1156,7 +1161,7 @@ export async function resumeFlow(db: DatabaseSync, command: TaskCommand, change:
     const seq = tx.event({
       kind: 'assigned', taskId, fromColumn: task.column, toColumn: next.column, runId: run.id, round: run.round, data: { flow: 'resume', previousRunId: runId },
     });
-    if (run.route === 'change') return { projectId: tx.project.id, seq, task: next, run };
+    if (run.route !== 'analysis') return { projectId: tx.project.id, seq, task: next, run };
     // Остановили уже готовые выводы: говорить больше некому, карточка сразу возвращается в Review.
     const settled = settle(db, tx, run);
     return { projectId: tx.project.id, seq: tx.project.seq, task: readTask(db, tx.project.id, taskId)!, run: settled };

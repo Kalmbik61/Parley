@@ -11,8 +11,8 @@ import { access, constants, lstat, statfs } from 'node:fs/promises';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  FLOW_ROLE_DRAFTS, TASK_HUMAN, TASK_SYSTEM, beginFlowCapture, beginFlowStage, buildFlowBrief, finishFlowStage, finishFlowStop, flowAnswers, flowAttemptEnded, flowCopyLoad, flowRemarks, flowReminded, flowRoundAttempts, flowRunChain, flowRunsBeside, flowStagePlan, flowTalker, keepFlowCopy, knownTaskProject,
-  lastFlowCapture, openFlowRuns, projectFlowAttempts, publishFlow, readFlowAttempt, readFlowAttempts, readFlowChoice, readFlowCriteria, readFlowDecisions, readFlowDiscussion, readFlowPartConflicts,
+  FLOW_ROLE_DRAFTS, TASK_HUMAN, TASK_SYSTEM, beginFlowCapture, beginFlowStage, buildFlowBrief, finishFlowStage, finishFlowStop, flowAnswers, flowAttemptEnded, flowCopyLoad, flowRemarks, flowReminded, flowRoundAttempts, flowRunChain, flowRunsBeside, flowStagePlan, flowTalker, flowTalkers, keepFlowCopy, knownTaskProject,
+  lastFlowCapture, openFlowRuns, projectFlowAttempts, publishFlow, readFlowAttempt, readFlowAttempts, readFlowChoice, readFlowCriteria, readFlowDecisions, readFlowDiscussion, readFlowFindings, readFlowPartConflicts,
   readFlowProcess, readFlowProcessStep, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readFlowStep, readFlowSteps, readMap, readTask, readTaskProject, recordFlowAttempt,
   isTaskCommandDone, readTaskViews, redoFlowPart, remindFlow, settleFlowStep, startFlow, supportsMergeTree, waitFlow,
   type FlowAttempt, type FlowAttemptStage, type FlowChoice, type FlowEngineWait, type FlowFindings, type FlowLaunch, type FlowPendingStep, type FlowRun, type FlowStage, type FlowStagePlan,
@@ -209,7 +209,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
 
   /** Можно ли закончить сданный этап. Части чужая остановка не мешает — только своя, Stop и сбой её же слияния, о котором уже спросили человека. */
   const mayFinish = (run: FlowRun, attempt: FlowAttempt): boolean => run.state === 'working'
-    || (flowRunsBeside(run, attempt) && run.state !== 'stopping' && !run.waits.some((one) => ('attemptId' in one && one.attemptId === attempt.id) || (one.reason === 'setup' && one.saving === attempt.id)));
+    || (flowRunsBeside(attempt) && run.state !== 'stopping' && !run.waits.some((one) => ('attemptId' in one && one.attemptId === attempt.id) || (one.reason === 'setup' && one.saving === attempt.id)));
 
   /** С какого времени не удаётся сохранить работу попытки. */
   const unsaved = new Map<string, number>();
@@ -491,7 +491,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
    */
   function talkOf(run: FlowRun, part: string, agent: string, criteriaVersion: number): NonNullable<Parameters<typeof buildFlowBrief>[0]['talk']> {
     const said = readFlowDiscussion(db(), run, criteriaVersion);
-    const voices = [...run.stages.map((one, at) => ({ agent: one.agent, at })), ...[...said, { agent, part }].map((one) => ({ agent: one.agent, at: flowTalker(one.part) }))];
+    const voices = [...flowTalkers(run).map((one, at) => ({ agent: one.agent, at })), ...[...said, { agent, part }].map((one) => ({ agent: one.agent, at: flowTalker(one.part) }))];
     const speaker = (one: { agent: string; part: string }): string => {
       const at = flowTalker(one.part);
       return voices.some((voice) => voice.agent === one.agent && voice.at !== at) ? `${one.agent} (${at + 1})` : one.agent;
@@ -559,7 +559,10 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       if ('problem' in choice) { first ??= choice.problem; continue; }
       await tidy(projectPath, task.id);
       const { remarks, hint } = feedback(run);
-      const decided = run.route === 'change' ? readFlowChoice(db(), task.id) : null;
+      const decided = run.route === 'analysis' ? null : readFlowChoice(db(), task.id);
+      const talks = stage === 'discuss' || stage === 'findings';
+      // План убрали из команды — выводы читают те, кто делит работу и делает её.
+      const discussed = run.route === 'analysis-change' && (run.stages.some((one) => one.stage === 'plan') ? stage === 'plan' : stage === 'split' || stage === 'develop') ? readFlowFindings(db(), task.id) : null;
       const at = run.parts.findIndex(({ id }) => id === part);
       const baseSha = stage === 'develop' ? await baseOf(projectPath, run, part) : headSha;
       const [here, elsewhere] = [new Set<string>(), new Set<string>()];
@@ -576,7 +579,8 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
         ...(stage === 'split' || stage === 'develop' ? handedIn(run, 'plan') : {}),
         ...(stage === 'plan' && plan.approve ? { approvePlan: true } : {}),
         ...(stage === 'report' ? { handIns: flowChainResults(run, 'develop') } : {}),
-        ...(run.route === 'analysis' ? { talk: talkOf(run, part ?? '', choice.agent.stem, task.criteriaVersion) } : {}),
+        ...(talks ? { talk: talkOf(run, part ?? '', choice.agent.stem, task.criteriaVersion), ...(run.route === 'analysis' ? {} : { discussBeforePlan: true }) } : {}),
+        ...(discussed === null ? {} : { findings: discussed.findings }),
         ...(decided === null ? {} : { decided: decidedOf(decided.findings, decided.choice) }),
         ...(at < 0 ? {} : { part: { ...run.parts[at]!, number: at + 1, total: run.parts.length, done: titles(here), merged: titles(elsewhere), ...(conflict ? { conflict } : {}) } }),
       });
@@ -640,7 +644,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
   /** «Check before the start» выключен (§7.8): готовое предложение запускается как по кнопке Start, один раз на разбор. */
   async function autoStart(projectPath: string, projectId: string, taskId: string): Promise<void> {
     const proposal = readFlowProposal(db(), taskId);
-    if (proposal?.content?.route !== 'change' || proposal.attemptId === null) return;
+    if (proposal === null || proposal.content === null || proposal.content.route === 'analysis' || proposal.attemptId === null) return;
     const input = readFlowAttempt(db(), proposal.attemptId)?.input;
     const commandId = autoStartId(proposal);
     const command: TaskCommand = { projectId, commandId, actor: TASK_HUMAN, generation: readTaskProject(db(), projectId).generation };
@@ -757,20 +761,22 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
         ...(ask.wishes.trim() ? [`Wishes of the person about the team:\n${ask.wishes.trim()}`] : [])].join('\n\n');
       const found = ask.chosen && readFlowResult(db(), ask.chosen.attemptId)?.output as FlowFindings | null | undefined;
       if (ask.chosen && (!found || (ask.chosen.option !== null && found.options[ask.chosen.option] === undefined))) throw new HostError('conflict', hostText('flowChanged'));
+      // «Implement» — изменение уже обсудили.
+      const discuss = settings.discussBeforePlan && !found;
       const launch = launchOf(randomUUID(), 'parse', lead.agent, {
         // Условия анализа говорили, что должен покрыть ответ: к изменению они не относятся.
         taskId, criteriaVersion: task.criteriaVersion, title: task.title, request, criteria: found ? [] : readFlowCriteria(db(), taskId).filter(({ removedAt }) => removedAt === null),
-        agents: lead.roster, ...(found ? { decided: decidedOf(found, ask.chosen!) } : {}),
+        agents: lead.roster, ...(found ? { decided: decidedOf(found, ask.chosen!) } : {}), ...(discuss ? { discussBeforePlan: true } : {}),
       });
       // Настройку берёт тот разбор, что начат сейчас: её смена идущие задачи не трогает.
-      const flags = { ...(settings.checkBeforeStart ? {} : { autoStart: true }), ...(settings.approvePlan ? { approvePlan: true } : {}) };
+      const flags = { ...(settings.checkBeforeStart ? {} : { autoStart: true }), ...(settings.approvePlan ? { approvePlan: true } : {}), ...(discuss ? { discussBeforePlan: true } : {}) };
       return { baseSha: head.head, launch: Object.keys(flags).length === 0 ? launch : { ...launch, input: { ...launch.input, ...flags } } };
     },
     proposalProblems(projectPath, attempt, output) {
       const implement = attempt.input?.chosen !== undefined;
       const criteria = implement ? [] : readFlowCriteria(db(), attempt.taskId).filter(({ author, removedAt }) => author === 'human' && removedAt === null).map(({ text }) => text);
       const { vendors } = readTaskViews(db(), attempt.projectId).flow;
-      return orchestrator.problems(projectPath, output, [...new Set([...attempt.input?.criteria ?? [], ...criteria])], { vendors, approvePlan: attempt.input?.approvePlan === true, implement });
+      return orchestrator.problems(projectPath, output, [...new Set([...attempt.input?.criteria ?? [], ...criteria])], { vendors, approvePlan: attempt.input?.approvePlan === true, discussBeforePlan: attempt.input?.discussBeforePlan === true, implement });
     },
     questionProblems(projectPath, attempt, question) {
       const task = readTask(db(), attempt.projectId, attempt.taskId);

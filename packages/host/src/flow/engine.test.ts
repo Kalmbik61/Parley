@@ -133,7 +133,7 @@ const refOf = ({ workId, sessionId }: FlowAttempt): SessionRef => ({ projectPath
 const waitsOf = (id: string): string[] => runOf(id).waits.map(({ reason }) => reason);
 
 /** Карточка, которую команда уже разобрала, и её Start. */
-async function start(stages = ALL, route: 'change' | 'analysis' = 'change'): Promise<string> {
+async function start(stages = ALL, route: FlowRun['route'] = 'change'): Promise<string> {
   const { task } = await createTask(db(), command(), { title: 'Blue button' });
   const { launch, baseSha } = await engine.planParse(project, task.id, 'planner', { criteria: ['It is blue'], wishes: 'Be quick' });
   await requestFlow(db(), command(), { taskId: task.id, version: task.version }, launch, baseSha);
@@ -309,6 +309,42 @@ describe('анализ', () => {
     expect(git('status', '--porcelain')).toBe('');
     // Внутренний указатель запуска остаётся, ветки — нет.
     expect(git('for-each-ref', 'refs/heads')).toBe(before);
+  });
+
+  it('обсудить перед планом: выводы сами идут в план, а разработчик начинает с чистого кода', async () => {
+    const on = { ...DEFAULT_FLOW_SETTINGS, discussBeforePlan: true };
+    await setTaskSettings(db(), command(), { stallHours: 72, previous: 72, flow: on, previousFlow: DEFAULT_FLOW_SETTINGS });
+    const runId = await start([plan('discuss', { agent: 'one' }), plan('discuss', { agent: 'two' }), plan('plan'), plan('develop')], 'analysis-change');
+    const parse = readFlowAttempts(db(), runOf(runId).taskId)[0]!;
+    expect(parse).toMatchObject({ input: { discussBeforePlan: true }, brief: expect.stringContaining('"analysis-change"') });
+    expect((await speak(runId, 'position:1')).brief).toContain('You are one.');
+    expect((await speak(runId, 'position:2')).brief).toContain('The team will make this change after the discussion');
+    expect((await speak(runId, 'reply:2')).agent).toBe('two');
+    expect((await speak(runId, 'findings')).agent).toBe('one');
+    const planned = await stageOf(runId, 'plan');
+    for (const words of ['Blue is taken', '- Use navy: Close to blue\n- Keep it: No work']) expect(planned.brief).toContain(words);
+    await submitFlow(db(), command(`${planned.workId}/${planned.sessionId}`), {
+      taskId: planned.taskId, attemptId: planned.id, criteriaVersion: planned.criteriaVersion, summary: 'Paint it navy', artifacts: [],
+    });
+    await turn(planned);
+    const develop = await stageOf(runId, 'develop');
+    expect(develop.brief).toContain('Paint it navy');
+    expect(develop.brief).not.toContain('Blue is taken');
+    expect(readFileSync(path.join(develop.copyPath!, 'a.txt'), 'utf8')).toBe('a\n');
+    expect(existsSync(path.join(develop.copyPath!, 'draft.txt'))).toBe(false);
+  });
+
+  it('план из команды убрали — выводы обсуждения читают и тот, кто делит, и разработчик', async () => {
+    const runId = await start([plan('discuss', { agent: 'one' }), plan('discuss', { agent: 'two' }), plan('split'), plan('develop')], 'analysis-change');
+    for (const part of ['position:1', 'position:2', 'reply:2', 'findings']) await speak(runId, part);
+    const split = await stageOf(runId, 'split');
+    expect(split.brief).toContain('Blue is taken');
+    const [criterion] = readFlowCriteria(db(), split.taskId);
+    await submitFlow(db(), command(`${split.workId}/${split.sessionId}`), {
+      taskId: split.taskId, attemptId: split.id, criteriaVersion: split.criteriaVersion, summary: 'One part', artifacts: [], output: { parts: [{ id: 'a', title: 'Theme', criterionIds: [criterion!.id], after: [] }] },
+    });
+    await turn(split);
+    expect((await stageOf(runId, 'develop')).brief).toContain('Blue is taken');
   });
 
   it('за участника говорил запасной — ему и остальным называют его имя', async () => {

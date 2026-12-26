@@ -133,6 +133,11 @@ export function FlowSettings({ bridge, projectId, onClose }: { bridge: Pick<Parl
               </label>
               <p className="m-0 text-muted-foreground">{words.checkHint}</p>
               <label className="flex items-center gap-1.5">
+                <input type="checkbox" checked={plan.discussBeforePlan} data-flow-discuss="" onChange={event => change({ discussBeforePlan: event.target.checked })} />
+                {words.discussBeforePlan}
+              </label>
+              <p className="m-0 text-muted-foreground">{words.discussHint}</p>
+              <label className="flex items-center gap-1.5">
                 <input type="checkbox" checked={plan.approvePlan} data-flow-approve="" onChange={event => change({ approvePlan: event.target.checked })} />
                 {words.approvePlan}
               </label>

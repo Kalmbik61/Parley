@@ -98,6 +98,16 @@ describe('что принять', () => {
     expect(await orchestrator.problems('/project', proposal(analysis), [], { implement: true })).toEqual([expect.stringContaining('output.route must be "change"')]);
   });
 
+  it('обсудить перед планом: включено — изменение только с разговором и планом, выключено — без разговора; вопрос остаётся анализом', async () => {
+    const both = { route: 'analysis-change' as const, stages: [stage('discuss'), stage('discuss', { agent: 'tester' }), stage('plan'), ...proposal().stages] };
+    const asked = (extra: Partial<FlowProposalContent>) => orchestrator.problems('/project', proposal(extra), [], { discussBeforePlan: true });
+    expect(await asked(both)).toEqual([]);
+    expect(await asked({ ...both, stages: both.stages.filter((one) => one.stage !== 'plan') })).toEqual([expect.stringContaining('must include "plan"')]);
+    expect(await asked({ stages: [stage('plan'), ...proposal().stages] })).toEqual([expect.stringContaining('must be "analysis-change"')]);
+    expect(await asked({ route: 'analysis', criteria: [], stages: [stage('discuss'), stage('discuss')] })).toEqual([]);
+    expect(await problems(both)).toEqual([expect.stringContaining('did not ask to discuss')]);
+  });
+
   it('агент и запасной не из списка, без провайдера, не готовый или с негодной моделью отклонены', async () => {
     library.push(agent('Named', 'one'));
     busy = { large: { reason: 'setup', text: 'The model name is wrong.' } };

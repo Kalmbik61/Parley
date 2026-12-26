@@ -69,6 +69,30 @@ describe('анализ (7.9б)', () => {
     await waitFor(() => expect(call).toHaveBeenCalledWith('tasks.flow.closeFindings', expect.objectContaining({ version: inReview.version, runId: 'run-1' })));
   });
 
+  it('обсуждение перед планом: выводы видны вместе с вопросом об утверждении, выбирать вариант не просят; с разработкой уходят под команду', async () => {
+    const stages = [...talkers, { ...talkers[0]!, stage: 'plan' as const }, { ...talkers[0]!, stage: 'develop' as const }];
+    const both = { ...analysis, route: 'analysis-change' as const, stages };
+    const attempt = (stage: 'discuss' | 'plan' | 'develop', state: 'running' | 'finished') => ({ id: `a-${stage}`, stage, part: stage === 'discuss' ? 'position:1' : '', state, agent: 'builtin:developer', model: null, copyPath: null, workId: null, sessionId: null });
+    const card = makeTask(1, { column: 'in-progress' });
+    show(view({ run: both, attempts: [attempt('discuss', 'running')] }), undefined, card);
+    expect(await screen.findByText(D.speaks)).toBeTruthy();
+    expect([...document.querySelectorAll('[data-task-flow] [data-stage]')].map(item => item.getAttribute('data-stage'))).toEqual(['plan', 'develop']);
+    cleanup();
+    const answer = screen.queryByText('Take one');
+    expect(answer).toBeNull();
+    const above = (): boolean => (screen.getByText('Take one').compareDocumentPosition(document.querySelector('[data-task-flow]')!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    show(view({ run: { ...both, state: 'waiting', waits: [{ reason: 'question', questionId: 'q-1' }] }, discussion: done, attempts: [attempt('plan', 'finished')],
+      questions: [{ id: 'q-1', attemptId: 'a-plan', text: 'The plan', state: 'open', answer: null, approval: true }] } as never), undefined, card);
+    expect(await screen.findByText('Take one')).toBeTruthy();
+    expect(above()).toBe(true);
+    expect(screen.getByText('The plan')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: D.implement })).toBeNull();
+    cleanup();
+    show(view({ run: both, discussion: done, attempts: [attempt('develop', 'running')] }), undefined, card);
+    expect(await screen.findByText('Take one')).toBeTruthy();
+    expect(above()).toBe(false);
+  });
+
   it('из закрытого анализа «Implement» доступен, а у идущего изменения выводы только читают', async () => {
     show(view({ run: { ...analysis, state: 'review', releasedAt: '2026-01-02T00:00:00.000Z' }, discussion: done }), undefined, makeTask(1, { column: 'done' }));
     expect(await screen.findByRole('button', { name: D.implement })).toBeTruthy();

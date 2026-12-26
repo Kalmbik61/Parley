@@ -81,10 +81,11 @@ describe('настройки Flow', () => {
     expect(screen.getByRole('alert').textContent).toBe(S.flow.settings.needsVendor);
     fireEvent.click(screen.getByLabelText('Codex'));
     fireEvent.click(check);
+    fireEvent.click(screen.getByLabelText(S.flow.settings.discussBeforePlan));
     save();
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(call).toHaveBeenLastCalledWith('tasks.settings', expect.objectContaining({
-      stallHours: 72, previous: 72, previousFlow: flow, flow: { ...flow, vendors: ['codex'], checkBeforeStart: false },
+      stallHours: 72, previous: 72, previousFlow: flow, flow: { ...flow, vendors: ['codex'], checkBeforeStart: false, discussBeforePlan: true },
     }));
     useProvidersStore.setState({ providers: [] });
   });

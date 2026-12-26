@@ -123,6 +123,10 @@ export interface FlowBriefInput {
   plan?: string;
   /** Человек утверждает план до работы. */
   approvePlan?: boolean;
+  /** Изменение обсуждают перед планом: об этом знают разбор и участники. */
+  discussBeforePlan?: boolean;
+  /** Выводы этого обсуждения: по ним пишут план. */
+  findings?: FlowFindings;
   /** Отчёту: что сдали разработчики, по порядку. */
   handIns?: readonly string[];
   /** Что человек уже ответил команде об этой задаче. */
@@ -165,7 +169,7 @@ export function buildFlowBrief(input: FlowBriefInput): string {
       ...(input.stage === 'parse' ? ['So the route is "change", the title and the criteria are about this change, and there is nothing more to analyse.'] : [])].join('\n\n')));
   }
   if (input.criteria.length > 0) {
-    parts.push(section(input.talk ? 'The answer must cover' : 'Criteria', input.criteria.map((criterion, i) => `${i + 1}. [${criterion.id}] ${criterion.text}`).join('\n')));
+    parts.push(section(input.talk && !input.discussBeforePlan ? 'The answer must cover' : 'Criteria', input.criteria.map((criterion, i) => `${i + 1}. [${criterion.id}] ${criterion.text}`).join('\n')));
   }
   if (input.part) {
     const { title, criterionIds, number, total, done, merged = [], conflict } = input.part;
@@ -178,6 +182,19 @@ export function buildFlowBrief(input: FlowBriefInput): string {
       parts.push(section('Conflict', `This part was done once, but that work conflicts with the parts that are in your folder now, in: ${conflict.files.join(', ')}.
 See it with \`git diff HEAD...${conflict.sha}\` and bring it into the current code so that the other parts keep working.`));
     }
+  }
+  if (input.discussBeforePlan) {
+    parts.push(section('Discussion before the plan', input.stage === 'parse'
+      ? `The person wants several agents to discuss a change before it is planned. If the task changes the project, the route is "analysis-change", not "change": \`stages\` list "discuss" two or three times, chosen as for an analysis, then "plan" and the other stages of a change. The criteria are those of the change. A question that changes nothing is still an "analysis".`
+      : 'The team will make this change after the discussion: an architect reads the findings and writes the plan. So discuss how to do it, what can go wrong and what must not break, and do not do it yourself. The person does not choose between the options first: the architect starts from the one you advise.'));
+  }
+  if (input.findings) {
+    const { answer, options, disagreements, unknown } = input.findings;
+    parts.push(section('Findings of the discussion', [answer,
+      ...(options.length > 0 ? [`Ways to do it, the one the team advises first:\n${options.map(({ title, text: words }) => `- ${title}: ${words}`).join('\n')}`] : []),
+      ...(disagreements.length > 0 ? [`The team did not agree on:\n${disagreements.map((one) => `- ${one}`).join('\n')}`] : []),
+      ...(unknown.length > 0 ? [`Nobody could find out:\n${unknown.map((one) => `- ${one}`).join('\n')}`] : []),
+      'Start from this. If you take another way, say so and why.'].join('\n\n')));
   }
   if (input.plan) parts.push(section('Plan', input.plan));
   if (input.handIns?.length) parts.push(section('What the developers handed in', input.handIns.join('\n\n')));
@@ -200,7 +217,7 @@ See it with \`git diff HEAD...${conflict.sha}\` and bring it into the current co
   parts.push(section('Where to work', WHERE[input.stage](input.folder)));
   const handIn = input.stage === 'review' && input.judgesCriteria
     ? `${HAND_IN.review}\nThere is no tester, so you also judge the criteria.\n${HAND_IN.test}`
-    : HAND_IN[input.stage];
+    : input.stage === 'parse' && input.discussBeforePlan ? HAND_IN.parse.replace('"change"', '"analysis-change"') : HAND_IN[input.stage];
   parts.push(section('How to hand in', `Call task_submit with ${ids}, commandId "${input.attemptId}", criteriaVersion ${input.criteriaVersion}, \`summary\` and \`artifacts\` (file paths inside your folder, or []).
 ${handIn}
 If task_submit returns errors, fix them and call it again. Your work counts only when task_submit accepts it.`));
@@ -277,7 +294,6 @@ function proposal(value: unknown, report: Report): void {
   choice(source['route'], FLOW_ROUTES, 'output.route', report);
   const criteria = list(source['criteria'], 'output.criteria', report);
   const analysis = source['route'] === 'analysis';
-  if (source['route'] === 'analysis-change') report('output.route "analysis-change" is not available yet. Choose "analysis" or "change".');
   // У анализа условия не обязательны: ответа ждёт сам вопрос.
   if (!analysis && Array.isArray(source['criteria']) && criteria.length === 0) report('output.criteria must not be empty.');
   criteria.forEach((entry, i) => {
@@ -288,13 +304,16 @@ function proposal(value: unknown, report: Report): void {
     choice(criterion['author'], FLOW_AUTHORS, `${at}.author`, report);
   });
   const seen = new Set<unknown>();
+  let talkers = 0;
   const stages = list(source['stages'], 'output.stages', report);
   stages.forEach((entry, i) => {
     const at = `output.stages[${i}]`;
     const stage = record(entry, at, ['stage', 'agent', 'spares', 'why', 'namedByHuman', 'approve'], report);
     if (!stage) return;
-    choice(stage['stage'], analysis ? ['discuss'] : FLOW_CHANGE_STAGES, `${at}.stage`, report);
-    if (!analysis && seen.has(stage['stage'])) report(`${at}.stage is listed twice.`);
+    const discussed = source['route'] === 'analysis-change';
+    choice(stage['stage'], analysis ? ['discuss'] : [...(discussed ? ['discuss'] : []), ...FLOW_CHANGE_STAGES], `${at}.stage`, report);
+    if (stage['stage'] === 'discuss') talkers += 1;
+    else if (seen.has(stage['stage'])) report(`${at}.stage is listed twice.`);
     seen.add(stage['stage']);
     text(stage['agent'], `${at}.agent`, report);
     list(stage['spares'], `${at}.spares`, report).forEach((spare, j) => text(spare, `${at}.spares[${j}]`, report));
@@ -303,9 +322,8 @@ function proposal(value: unknown, report: Report): void {
     // Ставит настройка человека (`flow-commands`), сданное Оркестратором хост перезаписывает.
     if (stage['approve'] !== undefined && typeof stage['approve'] !== 'boolean') report(`${at}.approve must be true or false.`);
   });
-  if (analysis) {
-    if (stages.length < FLOW_TALKERS.min || stages.length > FLOW_TALKERS.max) report(`output.stages must list "discuss" ${FLOW_TALKERS.min} or ${FLOW_TALKERS.max} times, once for each agent that takes part.`);
-  } else if (!seen.has('develop')) report('output.stages must include "develop".');
+  if (source['route'] !== 'change' && (talkers < FLOW_TALKERS.min || talkers > FLOW_TALKERS.max)) report(`output.stages must list "discuss" ${FLOW_TALKERS.min} or ${FLOW_TALKERS.max} times, once for each agent that takes part.`);
+  if (!analysis && !seen.has('develop')) report('output.stages must include "develop".');
 }
 
 /** Деление: части по порядку зависимостей, каждый действующий критерий хотя бы в одной. */

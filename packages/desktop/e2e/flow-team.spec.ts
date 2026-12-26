@@ -207,6 +207,15 @@ test('вопрос на разборе, пауза с Continue, приёмка �
   await expect(restarted.locator('[data-flow-section="board"]')).toBeVisible({ timeout: 30_000 });
 });
 
+const hand = (attempt: FlowAttempt, summary: string, output?: unknown) => submitFlow(workDb(), command(actor(attempt)), {
+  taskId: attempt.taskId, attemptId: attempt.id, criteriaVersion: attempt.criteriaVersion, summary, artifacts: [], ...(output === undefined ? {} : { output }),
+});
+const planned = (stage: string) => ({ stage, agent: 'developer', spares: [], why: '', namedByHuman: false });
+const speaker = async (part: string): Promise<FlowAttempt> => {
+  await expect.poll(() => readFlowAttempts(workDb(), taskId()).find(item => (item.part || item.stage) === part)?.state, { timeout: 40_000 }).toBe('running');
+  return readFlowAttempts(workDb(), taskId()).find(item => (item.part || item.stage) === part)!;
+};
+
 test('«Только разобраться»: обсуждение, выводы без приёмки и «Implement» на той же карточке', async () => {
   test.setTimeout(240_000);
   await prepare();
@@ -223,10 +232,6 @@ test('«Только разобраться»: обсуждение, вывод�
   await expect(window.getByRole('dialog')).toHaveCount(0, { timeout: 20_000 });
   await window.locator('article[data-task]').click();
   const panel = window.locator('[data-task-panel]:visible');
-  const hand = (attempt: FlowAttempt, summary: string, output?: unknown) => submitFlow(workDb(), command(actor(attempt)), {
-    taskId: attempt.taskId, attemptId: attempt.id, criteriaVersion: attempt.criteriaVersion, summary, artifacts: [], ...(output === undefined ? {} : { output }),
-  });
-  const planned = (stage: string) => ({ stage, agent: 'developer', spares: [], why: '', namedByHuman: false });
 
   // Команда поняла запрос как изменение, а человек просит только разобраться.
   await hand(await attemptOf('parse'), 'Plan', { title: 'Blue', route: 'change', criteria: [{ text: 'It is blue', author: 'team' }], stages: ['develop', 'test', 'review'].map(planned) });
@@ -236,10 +241,6 @@ test('«Только разобраться»: обсуждение, вывод�
   await panel.locator('[data-proposal-start]').click();
   await expect(panel.locator('[data-proposal]')).toHaveCount(0, { timeout: 20_000 });
 
-  const speaker = async (part: string): Promise<FlowAttempt> => {
-    await expect.poll(() => readFlowAttempts(workDb(), taskId()).find(item => (item.part || item.stage) === part)?.state, { timeout: 40_000 }).toBe('running');
-    return readFlowAttempts(workDb(), taskId()).find(item => (item.part || item.stage) === part)!;
-  };
   await hand(await speaker('position:1'), 'Navy reads better on white.');
   const second = await speaker('position:2');
   await expect(panel.locator('[data-remark="position:1"]')).toBeVisible({ timeout: 30_000 });
@@ -265,5 +266,58 @@ test('«Только разобраться»: обсуждение, вывод�
   await expect(panel.locator('[data-findings]')).toBeVisible();
   await expect(window.locator('article[data-task]')).toHaveCount(1);
   expect(execFileSync('git', ['-C', project, 'status', '--porcelain'], { encoding: 'utf8' })).toBe('');
+  expect(errors).toEqual([]);
+});
+
+test('«Обсудить перед планом»: команда говорит, выводы идут в план сами и видны, когда человек его утверждает', async () => {
+  test.setTimeout(240_000);
+  await prepare();
+  const window = await open();
+  const errors: string[] = [];
+  window.on('pageerror', error => errors.push(error.message));
+  await window.locator('[data-flow-menu]:visible').click();
+  await window.locator('[data-flow-settings]').click();
+  await window.locator('[data-flow-discuss]').check();
+  await window.locator('[data-flow-approve]').check();
+  await window.screenshot({ path: test.info().outputPath('discuss-settings.png') });
+  await window.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+  await expect(window.getByRole('dialog')).toHaveCount(0);
+  await window.locator('[data-new-task]').click({ timeout: 20_000 });
+  const form = window.getByRole('dialog');
+  await form.locator('[data-new-task-box] textarea').fill('Make the button blue');
+  const team = form.getByRole('radio', { name: /A team/ });
+  await expect(team).toBeEnabled({ timeout: 40_000 });
+  await team.click();
+  await form.locator('[data-new-task-box] textarea').press('Enter');
+  await expect(window.getByRole('dialog')).toHaveCount(0, { timeout: 20_000 });
+  await window.locator('article[data-task]').click();
+  const panel = window.locator('[data-task-panel]:visible');
+
+  await hand(await attemptOf('parse'), 'Plan', { title: 'Blue', route: 'analysis-change', criteria: [{ text: 'It is blue', author: 'team' }], stages: ['discuss', 'discuss', 'plan', 'develop', 'test', 'review'].map(planned) });
+  await expect(panel.locator('[data-talker]')).toHaveCount(2, { timeout: 40_000 });
+  await window.screenshot({ path: test.info().outputPath('discuss-proposal.png') });
+  await panel.locator('[data-proposal-start]').click();
+  await hand(await speaker('position:1'), 'Navy reads better on white.');
+  const second = await speaker('position:2');
+  await expect(panel.locator('[data-remark="position:1"]')).toBeVisible({ timeout: 30_000 });
+  await expect(panel.locator('[data-speaks]')).toHaveCount(1);
+  await panel.locator('[data-remark="position:1"]').evaluate(node => node.scrollIntoView({ block: 'start' }));
+  await window.screenshot({ path: test.info().outputPath('discuss-talk.png') });
+  await hand(second, 'Sky is closer to the brand.');
+  await hand(await speaker('reply:2'), 'Navy is fine for text.');
+  await hand(await speaker('findings'), 'We compared both', { answer: 'Take navy.', options: [{ title: 'Navy', text: 'Good contrast.' }, { title: 'Sky', text: 'Closer to the brand.' }], disagreements: [], unknown: [] });
+
+  const architect = await attemptOf('plan');
+  expect(architect.brief).toContain('Take navy.');
+  await askFlow(workDb(), command(actor(architect)), { taskId: architect.taskId, attemptId: architect.id, text: 'Paint it navy in theme.css', approval: true });
+  await expect(panel.getByText('Paint it navy in theme.css')).toBeVisible({ timeout: 40_000 });
+  await expect(panel.locator('[data-findings]')).toBeVisible();
+  await expect(panel.locator('[data-flow-action="implement"]')).toHaveCount(0);
+  await panel.locator('[data-findings]').evaluate(node => node.scrollIntoView({ block: 'start' }));
+  await window.screenshot({ path: test.info().outputPath('discuss-approve.png') });
+  await panel.getByRole('button', { name: 'Approve', exact: true }).click();
+  const approved = await attemptOf('plan');
+  await hand(approved, 'Paint it navy in theme.css');
+  expect((await attemptOf('develop')).brief).toContain('Paint it navy in theme.css');
   expect(errors).toEqual([]);
 });

@@ -45,7 +45,8 @@ export const taskFlowMethodSchemas = {
       criteria: z.array(z.strictObject({ text: line, author: z.enum(['human', 'team']) })).max(100),
       stages: z.array(z.strictObject({
         stage: z.enum(FLOW_STAGE_NAMES), approve: z.boolean().optional(), agent: id, spares: z.array(id).max(100), why: z.string().max(65536), namedByHuman: z.boolean(),
-      })).max(6),
+        // Три участника обсуждения и шесть этапов изменения.
+      })).max(9),
     }),
   }),
   'tasks.flow.dismiss': z.strictObject({ ...command, version }),

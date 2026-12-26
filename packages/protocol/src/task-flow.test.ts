@@ -24,6 +24,8 @@ describe('task flow protocol', () => {
     const command = { projectId: 'p', commandId: 'c', taskId: 't' };
     const edit = { ...command, version: 1, content: { title: 'T', route: 'change', criteria: [], stages: stages.map(stage => ({ stage, agent: 'a', spares: [], why: '', namedByHuman: false })) } };
     expect(taskFlowMethodSchemas['tasks.flow.edit'].safeParse(edit).success).toBe(true);
+    const talked = [...Array.from({ length: 3 }, () => ({ ...edit.content.stages[0]!, stage: 'discuss' })), ...edit.content.stages];
+    expect(taskFlowMethodSchemas['tasks.flow.edit'].safeParse({ ...edit, content: { ...edit.content, route: 'analysis-change', stages: talked } }).success).toBe(true);
     const change = (stage: string) => taskFlowMethodSchemas['tasks.flow.change'].safeParse({ ...command, runId: 'r', attemptId: null, stages: [{ stage, was: null, agent: 'a' }] }).success;
     expect([...stages, 'discuss', 'findings'].filter(change)).toEqual(stages);
   });

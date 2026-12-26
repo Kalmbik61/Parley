@@ -57,7 +57,7 @@ export function ChangeTeam({ run, attempts, agents, onStages, onResume }: {
     );
   }
   // Участников анализа меняют до Start: идущему разговору новый собеседник не поможет.
-  if (run.route !== 'change' || run.releasedAt !== null || !['working', 'waiting', 'paused'].includes(run.state)) return null;
+  if (run.route === 'analysis' || run.releasedAt !== null || !['working', 'waiting', 'paused'].includes(run.state)) return null;
 
   const open = (): void => {
     const of = (stage: FlowStage): string | null => run.stages.find(item => item.stage === stage)?.agent ?? null;

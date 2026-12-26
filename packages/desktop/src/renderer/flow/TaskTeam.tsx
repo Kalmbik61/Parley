@@ -94,7 +94,7 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
   const change = (next: FlowProposalContent): void => {
     setDraft(next);
     // «Изменить проект» без единого критерия хост не примет: правка ждёт здесь, пока человек его не допишет.
-    if (next.route === 'change' && next.criteria.length === 0) return;
+    if (next.route !== 'analysis' && next.criteria.length === 0) return;
     void guarded(async () => {
       const { version } = latest.current!.proposal!;
       await apply(bridge.call('tasks.flow.edit', { ...command(), version, content: next }));
@@ -193,8 +193,11 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
   const findings = discussion?.findings ?? null;
   // Выводы ждут человека или уже прочитаны; после «Implement» они остаются только для чтения.
   const decides = analysis && findings !== null && (task.column === 'done' || (task.column === 'review' && run.releasedAt === null));
-  const talk = (discussion !== null || (analysis && run.releasedAt === null)) && (
-    <Discussion discussion={discussion} agents={agents} {...(analysis && run.releasedAt === null ? { stages: run.stages, attempts: view.attempts } : {})}
+  // Изменение обсуждают до плана: пока его не начали делать, разговор и выводы стоят над командой, и план утверждают, видя их.
+  const discusses = run?.route === 'analysis-change' && run.round === 1 && !view.attempts.some(({ stage }) => stage === 'split' || stage === 'develop');
+  const talking = run !== null && run.releasedAt === null && (analysis || discusses);
+  const talk = (discussion !== null || talking) && (
+    <Discussion discussion={discussion} agents={agents} {...(talking ? { stages: run.stages.filter(({ stage }) => stage === 'discuss'), attempts: view.attempts } : {})}
       {...(decides ? {
         onImplement: () => { void guarded(async () => {
           const answer = await ask(implementQuestion(`${task.number} ${task.title}`, findings));
@@ -269,7 +272,7 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
           onDismiss={() => { void guarded(() => apply(bridge.call('tasks.flow.dismiss', { ...command(), version: latest.current!.proposal!.version }))); }} />
       )}
       {/* Отпущенный после Stop или отказа запуск ничего не держит и ни о чём не говорит. */}
-      {analysis && talk}
+      {(analysis || discusses) && talk}
       {run !== null && (wide || !(run.releasedAt !== null && run.state === 'stopping')) && (() => {
         // Остановленный запуск решений не ждёт: в узкой панели его нет, в полном виде остаётся ход работы.
         // Остановленный или прочитанный анализ целиком показывает `talk`.
@@ -281,7 +284,7 @@ export function TaskTeam({ bridge, projectPath, task, seq, wide = false }: {
         return wide ? <TaskWork bridge={bridge} projectPath={projectPath} task={taskRef.current} seq={seq} view={view} run={run} agents={agents} change={run.canResume === true ? null : change_}>{flow}</TaskWork>
           : <>{flow}{run.canResume !== true && change_}</>;
       })()}
-      {!analysis && talk}
+      {!analysis && !discusses && talk}
       <FlowCopies bridge={bridge} projectId={projectId} taskId={taskId} copies={view.copies ?? []}
         onRemoved={() => { void guarded(() => apply(bridge.call('tasks.flow.get', { projectId, taskId }))); }} />
       {question !== null && <MoveDialog question={question} onAnswer={question.answer} />}

@@ -2,7 +2,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import {
-  FlowCommandError, TASK_HUMAN, TaskStoreError, acceptFlow, answerFlow, canResumeFlow, changeFlowCriteria, changeFlowStages, closeFlowFindings, continueFlow, dismissFlowProposal, editFlowProposal, flowHolds, flowRemarks, flowRoundAttempts, flowRunChain, flowTalk, implementFlow, isTaskCommandDone,
+  FlowCommandError, TASK_HUMAN, TaskStoreError, acceptFlow, answerFlow, canResumeFlow, changeFlowCriteria, changeFlowStages, closeFlowFindings, continueFlow, dismissFlowProposal, editFlowProposal, flowHolds, flowRemarks, flowRoundAttempts, flowRunChain, flowTalk, flowTalkers, implementFlow, isTaskCommandDone,
   loadProviders, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDiscussion, readFlowFindings, readFlowKeptCopies, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readLastRun,
   readTask, readTransaction, reportsHelpers, requestFlow, resumeFlow, returnFlow, startFlow, stopFlow, workDb,
 } from '@parley/core';
@@ -58,14 +58,18 @@ function discussionOf(task: Task, attempts: readonly FlowAttempt[], current: Flo
   const talk = attempts.findLast(({ stage }) => stage === 'discuss' || stage === 'findings');
   if (!talk) return null;
   // Продолженный после Stop анализ ведёт прежний разговор дальше.
-  const run = current !== null && flowRunChain(workDb(), current).some(({ id }) => id === talk.runId) ? current : readFlowRun(workDb(), talk.runId!)!;
+  const chain = new Set(current === null ? [] : flowRunChain(workDb(), current).map(({ id }) => id));
+  // Возврат начинает новый круг, а обсуждение остаётся в своём.
+  const run = { ...(chain.has(talk.runId!) ? current! : readFlowRun(workDb(), talk.runId!)!), round: talk.round };
   const said = flowRoundAttempts(workDb(), run);
   const last = readFlowFindings(workDb(), task.id);
   const closed = said.find(({ id }) => id === last?.attemptId);
-  const version = run.releasedAt === null ? task.criteriaVersion : closed?.criteriaVersion ?? talk.criteriaVersion;
+  // С готовым планом или начатой разработкой разговор закрыт: новые условия его не продолжают.
+  const over = run.releasedAt !== null || attempts.some(({ stage, state, runId }) => chain.has(runId!) && (stage === 'develop' || (stage === 'plan' && state === 'finished')));
+  const version = !over ? task.criteriaVersion : closed?.criteriaVersion ?? talk.criteriaVersion;
   const own = said.filter((one) => one.criteriaVersion === version && one.stage === 'discuss' && one.state === 'finished');
   return {
-    runId: run.id, remarks: readFlowDiscussion(workDb(), run, version), total: flowTalk(run.stages.length).length,
+    runId: run.id, remarks: readFlowDiscussion(workDb(), run, version), total: flowTalk(flowTalkers(run).length).length,
     providers: own.map(({ provider }) => provider), findings: closed?.criteriaVersion === version ? { ...last!.findings, attemptId: closed.id } : null,
   };
 }
