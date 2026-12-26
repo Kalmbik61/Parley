@@ -1453,7 +1453,7 @@ describe('процессы', () => {
     writeFileSync(bin, `#!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-const helper = spawn(process.execPath, ['-e', "process.on('SIGHUP', () => {}); process.on('SIGTERM', () => {}); let n = 0; setInterval(() => require('fs').writeFileSync('helper.txt', String(++n)), 20)"], { stdio: 'ignore' });
+const helper = spawn(process.execPath, ['-e', "process.on('SIGHUP', () => {}); process.on('SIGTERM', () => {}); setInterval(() => require('fs').appendFileSync('helper.txt', 'x'), 20)"], { stdio: 'ignore' });
 writeFileSync(${JSON.stringify(path.join(root, 'helper.pid'))}, String(helper.pid));
 process.stdin.resume();
 `, { mode: 0o755 });
@@ -1465,13 +1465,15 @@ process.stdin.resume();
     await continueFlow(db(), command(), { taskId: first.taskId, kind: 'continue', reason: 'interrupted', attemptId: first.id });
     engine.wake(project);
     const attempt = await stageOf(runId, 'develop');
-    await until(() => existsSync(path.join(attempt.copyPath!, 'helper.txt')));
+    // Только дописывание: `writeFileSync` сначала обнуляет файл, и помощник, убитый в этот миг, оставил бы пустой.
+    const written = path.join(attempt.copyPath!, 'helper.txt');
+    await until(() => existsSync(written) && statSync(written).size > 0);
     const pid = Number(await readFile(path.join(root, 'helper.pid'), 'utf8'));
     expect(isAlive(pid)).toBe(true);
     await finish(attempt);
     await until(() => runOf(runId).state === 'review');
     expect(isAlive(pid)).toBe(false);
-    expect(Number(git('show', `${runOf(runId).branch}:helper.txt`))).toBeGreaterThan(0);
+    expect(git('show', `${runOf(runId).branch}:helper.txt`)).toMatch(/^x+$/);
   });
 
   it('процесс пережил хост: исход неизвестен, пока человек не остановит его; второго старта нет', async () => {
