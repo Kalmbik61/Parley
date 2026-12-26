@@ -54,7 +54,7 @@ const HAND_IN: Record<FlowAttemptStage, string> = {
 
 const WHERE: Record<FlowAttemptStage, (folder: string) => string> = {
   parse: (folder) => `Read the project in ${folder}. Nothing you write there is kept.`,
-  develop: (folder) => `Work only in ${folder}. It is a separate copy of the project for this task. Add new commits on top: do not amend, rebase or reset the ones that were there. Do not push, merge or publish.`,
+  develop: (folder) => `Work only in ${folder}. It is a separate copy of the project for this task. Add new commits on top: do not amend, rebase or reset the ones that were there. Do not use git stash: stashed work is not part of the result. Files ignored by git are not part of it either: before you submit, look at \`git status --ignored\` and add the ones the task needs with \`git add -f\`. Nothing inside .omc, .omx or .parley becomes part of the result. Do not push, merge or publish.`,
   test: (folder) => `Check the code in ${folder}. It is a throwaway copy: do not fix the code, nothing you write there becomes part of the result.`,
   review: (folder) => `Review the code in ${folder}. It is a throwaway copy: do not fix the code, nothing you write there becomes part of the result.`,
 };

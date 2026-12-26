@@ -101,24 +101,59 @@ describe('снимок', () => {
     expect([git(project, 'status', '--porcelain'), git(project, 'rev-parse', 'HEAD'), git(project, 'branch', '--list', 'main')]).toEqual(before);
   });
 
-  it('файлы хуков человека снимок не берёт и уборка не считает работой, а закоммиченное исполнителем остаётся', async () => {
+  it('файлы хуков на любой глубине снимок не берёт; добавленное исполнителем в git называет, и копия ждёт человека', async () => {
+    write(project, '.omc/tracked.json', 'v1\n');
+    git(project, 'add', '-A');
+    git(project, 'commit', '-q', '-m', 'hook file');
+    copy = await newCopy('s-02');
     write(copy.path, '.omc/project-memory.json', '{}');
+    write(copy.path, 'packages/core/.omc/state.json', '{}');
     write(copy.path, '.nx/workspace-data/cache.db', 'cache');
     appendFileSync(path.join(project, '.git/info/exclude'), '\n.omx/\n');
-    write(copy.path, '.omx/state.json', '{}');
+    write(copy.path, 'packages/.omx/state.json', '{}');
     expect(await taken()).toBe(copy.base);
+    expect(await removeFlowCopy(project, copy, snapshot)).toEqual({ removed: true, branchDeleted: true });
+
+    copy = await newCopy('s-03');
     write(copy.path, 'a.txt', 'one\n');
     write(copy.path, '.claude/commands/check.md', 'check\n');
-    write(copy.path, '.omc/agreed.md', 'agreed\n');
-    git(copy.path, 'add', '.omc/agreed.md');
-    const sha = await taken({ number: 2 });
-    expect(files(sha)).toEqual(expect.arrayContaining(['.claude/commands/check.md', '.omc/agreed.md']));
-    expect(files(sha)).not.toContain('.omc/project-memory.json');
-    expect(await removeFlowCopy(project, copy, { ...snapshot, number: 2 })).toEqual({ removed: true, branchDeleted: true });
+    write(copy.path, 'sub/.omc/committed.md', 'committed\n');
+    git(copy.path, 'add', '-A');
+    git(copy.path, 'commit', '-q', '-m', 'agent');
+    write(copy.path, '.omx/staged.json', '{}');
+    write(copy.path, '.omc/gone.json', 'gone');
+    git(copy.path, 'add', '-f', '.omx/staged.json', '.omc/gone.json');
+    rmSync(path.join(copy.path, '.omc/gone.json'));
+    write(copy.path, '.omc/tracked.json', 'v2\n');
+    write(copy.path, '.omc/noise.json', '{}');
+    const excluded = ['.omc/tracked.json', '.omx/staged.json', 'sub/.omc/committed.md'];
+    const result = await takeSnapshot(input({ number: 2 }));
+    expect(result).toMatchObject({ status: 'taken', excluded });
+    expect(git(project, 'diff', '--name-only', copy.base, result.status === 'taken' ? result.sha : '').split('\n')).toEqual(['.claude/commands/check.md', 'a.txt']);
+    expect(await removeFlowCopy(project, copy, { ...snapshot, number: 2 })).toEqual({ removed: false, reason: 'excluded', files: excluded });
+    expect(await removeFlowCopy(project, copy, { ...snapshot, number: 2, discardExcluded: true })).toEqual({ removed: true, branchDeleted: true });
 
-    copy = await newCopy();
-    write(copy.path, '.omc/project-memory.json', '{}');
+    copy = await newCopy('s-04');
+    write(copy.path, 'sub/.omc/project-memory.json', '{}');
     expect(await removeFlowCopy(project, copy, 'none')).toEqual({ removed: true, branchDeleted: true });
+  });
+
+  it('новое под .gitignore уборка называет и оставляет, а зависимости, сборку и журналы — нет', async () => {
+    write(copy.path, '.gitignore', 'node_modules/\ndist/\n*.log\n.env\nlocal/\n.claude/\n.agents/\n');
+    for (const name of ['node_modules/x/i.js', 'packages/new/node_modules/y.js', 'dist/new.js', 'debug.log', '.claude/settings.local.json', '.claude/skills/parley/SKILL.md', '.agents/skills/parley/SKILL.md']) write(copy.path, name, 'x');
+    await taken();
+    expect(await removeFlowCopy(project, copy, snapshot)).toEqual({ removed: true, branchDeleted: true });
+
+    copy = await newCopy('s-02');
+    appendFileSync(path.join(project, '.git/info/exclude'), '\n.env\nlocal/\n.claude/\n');
+    write(copy.path, '.env', 'KEY=1');
+    write(copy.path, 'local/data.json', '{}');
+    write(copy.path, '.claude/commands/mine.md', 'mine');
+    const kept = { removed: false, reason: 'excluded', files: ['.env', 'local/', '.claude/commands/mine.md'] };
+    expect(await removeFlowCopy(project, copy, 'none')).toEqual(kept);
+    await taken({ number: 2 });
+    expect(await removeFlowCopy(project, copy, { ...snapshot, number: 2 })).toEqual(kept);
+    expect(await removeFlowCopy(project, copy, { ...snapshot, number: 2, discardExcluded: true })).toEqual({ removed: true, branchDeleted: true });
   });
 
   it('повтор берёт ту же ссылку и копию не читает; без изменений снимок — сама база', async () => {
@@ -413,7 +448,7 @@ describe('уборка', () => {
     write(copy.path, 'new.txt', 'n\n');
     write(copy.path, 'x.log', 'forced\n');
     git(copy.path, 'add', '-f', 'x.log');
-    write(copy.path, 'ignored/build.txt', 'b\n');
+    write(copy.path, 'build.log', 'b\n');
     const head = git(copy.path, 'rev-parse', 'HEAD');
     await taken();
     expect(await removeFlowCopy(project, copy, snapshot)).toEqual({ removed: true, branchDeleted: true });

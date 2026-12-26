@@ -8,11 +8,11 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  FLOW_ROLE_DRAFTS, TASK_SYSTEM, beginFlowCapture, beginFlowStage, buildFlowBrief, finishFlowStage, finishFlowStop, flowAnswers, flowAttemptEnded, flowReminded, keepFlowCopy, knownTaskProject,
-  lastFlowCapture, openFlowRuns, projectFlowAttempts, publishFlow, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDecisions,
+  FLOW_ROLE_DRAFTS, TASK_SYSTEM, beginFlowCapture, beginFlowStage, buildFlowBrief, finishFlowStage, finishFlowStop, flowAnswers, flowAttemptEnded, flowRemarks, flowReminded, keepFlowCopy, knownTaskProject,
+  lastFlowCapture, openFlowRuns, projectFlowAttempts, publishFlow, readFlowAttempt, readFlowAttempts, readFlowCriteria, readFlowDecisions,
   readFlowProcess, readFlowProcessStep, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun, readFlowStep, readFlowSteps, readMap, readTask, readTaskProject, recordFlowAttempt,
   remindFlow, settleFlowStep, waitFlow,
-  type FlowAttempt, type FlowAttemptStage, type FlowEngineWait, type FlowLaunch, type FlowPendingStep, type FlowReviewOutput, type FlowRun,
+  type FlowAttempt, type FlowAttemptStage, type FlowEngineWait, type FlowLaunch, type FlowPendingStep, type FlowRun,
   type ParsedAgent, type ParleyAgent, type SessionActivity, type SessionNeed, type TaskCommand, type WorktreeInfo,
 } from '@parley/core';
 import type { SendResult, SessionRef } from '@parley/protocol';
@@ -203,8 +203,8 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
         unsaved.set(attempt.id, since);
         if (Date.now() - since >= RESEND_MS) {
           unsaved.delete(attempt.id);
-          // Команду git целиком человеку не показываем: причина — в строках после неё.
-          const said = (error as Error).message.split('\n').filter((line) => line.trim() !== '' && !line.startsWith('Command failed:')).slice(0, 3).join(' ').slice(0, 500);
+          // Команду git и его советы человеку не показываем: причина — в строках между ними, имена файлов — в последних.
+          const said = (error as Error).message.split('\n').filter((line) => line.trim() !== '' && !/^(?:Command failed|hint):/.test(line)).slice(0, 8).join(' ').slice(0, 500);
           await wait(attempt, { reason: 'setup', stage: attempt.stage, agent: attempt.agent, detail: hostText('flowSaveFailed', { error: said }).english });
         }
         throw error;
@@ -235,7 +235,7 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       await sessions.close(ref);
       const number = attempt.stage === 'develop' ? lastFlowCapture(db(), attempt) : null;
       const removed = await removeFlowCopy(projectPath, copy, attempt.stage !== 'develop' ? null : number === null ? 'none' : { runId: attempt.runId!, attemptId, number });
-      const reason = removed.removed ? null : `copy kept: ${removed.reason}`;
+      const reason = removed.removed ? null : `copy kept: ${removed.reason}${removed.reason === 'excluded' ? ` ${removed.files.join(', ')}` : ''}`.slice(0, 500);
       if (reason !== null && attempt.reason !== reason) await keepFlowCopy(db(), commandOf(attempt.projectId), attemptId, reason);
     } catch (error) {
       deps.log.warn('копия этапа не убрана', { attemptId, error: String(error) });
@@ -389,16 +389,9 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     const round = readFlowAttempts(db(), run.taskId).filter((one) => one.runId === run.id && one.round === run.round && one.state === 'finished');
     const since = round.findLastIndex(({ stage }) => stage === 'develop');
     if (since < 0) return { remarks: [] };
-    const checked = new Set(round.slice(since + 1).map(({ id }) => id));
-    const text = new Map(readFlowCriteria(db(), run.taskId).map((one) => [one.id, one.text]));
-    const failed = readFlowChecks(db(), run.taskId).filter((check) => checked.has(check.attemptId) && check.verdict === 'fail')
-      .map((check) => `${text.get(check.criterionId) ?? check.criterionId}: expected ${check.expected}, got ${check.actual}`);
-    const notes = [...checked].flatMap((id) => {
-      const output = readFlowResult(db(), id)?.output as FlowReviewOutput | null | undefined;
-      return output?.verdict === 'changes' ? output.notes : [];
-    });
+    const remarks = flowRemarks(db(), run.taskId, round.slice(since + 1).map(({ id }) => id));
     const hint = readFlowDecisions(db(), run.taskId).findLast(({ kind, runId, at }) => kind === 'hint' && runId === run.id && at >= (round[since]!.endedAt ?? ''))?.note;
-    return { remarks: [...failed, ...notes], ...(hint ? { hint } : {}) };
+    return { remarks, ...(hint ? { hint } : {}) };
   }
 
   async function advance(projectPath: string, runId: string): Promise<void> {
