@@ -1,4 +1,5 @@
 /** Доска Flow: четыре колонки по задачам из стора. Данные и записи даёт вызывающий. */
+import { ChevronLeft, X } from 'lucide-react';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { TaskColumn } from '@parley/core';
 import { S } from '../../shared/strings.js';
@@ -65,9 +66,11 @@ export interface FlowBoardProps {
   keys?: boolean | undefined;
   /** Фильтр по цели или циклу, заданный извне; новый объект применяется заново. */
   show?: Pick<FlowFilters, 'goalId' | 'cycleId'> | undefined;
+  /** Список за числом Overview: доска показывает только его, сверху — название и «назад». */
+  metric?: { label: string; ids: ReadonlySet<string>; back(): void; clear(): void } | undefined;
 }
 
-export function FlowBoard({ bridge, projectPath, tasks, status, offline = false, today, onRefresh, actions, rules, ruleFor, suggestions, onAdd, panel, drag, onSortChange, bulk, views, keys = false, show }: FlowBoardProps): JSX.Element {
+export function FlowBoard({ bridge, projectPath, tasks, status, offline = false, today, onRefresh, actions, rules, ruleFor, suggestions, onAdd, panel, drag, onSortChange, bulk, views, keys = false, show, metric }: FlowBoardProps): JSX.Element {
   const [filters, setFilters] = useState(NO_FILTERS);
   // «Show on the board» со страницы цели или цикла: один фильтр вместо прежних.
   useEffect(() => { if (show !== undefined) setFilters({ ...NO_FILTERS, ...show }); }, [show]);
@@ -97,8 +100,9 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
   }, [live, whoOf, rows, entries, projectPath]);
   const labels = useContext(LabelsContext);
   // Удалённая метка из фильтра не участвует.
-  const filtered = useMemo(() => filterTasks(live, { ...filters, labelIds: filters.labelIds.filter(id => labels.some(label => label.id === id)) }, whoOf),
+  const matching = useMemo(() => filterTasks(live, { ...filters, labelIds: filters.labelIds.filter(id => labels.some(label => label.id === id)) }, whoOf),
     [live, filters, labels, whoOf]);
+  const filtered = useMemo(() => (metric === undefined ? matching : matching.filter(task => metric.ids.has(task.id))), [matching, metric]);
   const totals = useMemo(() => tasksByColumn(live), [live]);
   const [viewId, setViewId] = useState<string | null>(null);
   const columns = useMemo(() => {
@@ -271,6 +275,16 @@ export function FlowBoard({ bridge, projectPath, tasks, status, offline = false,
               onSortChange?.(next.display.sort);
             }} />
           )}
+        </div>
+      )}
+      {!unread && metric !== undefined && (
+        <div className="flex flex-wrap items-center gap-1.5" data-metric-filter="">
+          <Button type="button" size="sm" variant="secondary" data-back-to-overview="" onClick={metric.back}><ChevronLeft aria-hidden="true" />{S.flow.overview.back}</Button>
+          <span className="inline-flex items-center gap-1 rounded-full bg-foreground/10 px-2.5 py-0.5 text-xs">
+            {metric.label}
+            <button type="button" className="inline-flex" aria-label={S.flow.view.remove(metric.label)} title={S.flow.view.remove(metric.label)} onClick={metric.clear}><X className="size-3" aria-hidden="true" /></button>
+          </span>
+          <span className="text-xs text-muted-foreground" data-metric-count="">{S.flow.view.shown(filtered.length, live.length)}</span>
         </div>
       )}
       {bulk !== undefined && selection.ids.length > 0 && (

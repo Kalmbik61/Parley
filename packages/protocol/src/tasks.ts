@@ -357,6 +357,8 @@ const taskUsage = z.strictObject({
 });
 export const taskOverviewResult = z.strictObject({
   projectId: id, seq,
+  /** Пояс и порог застоя проекта: по ним окно считает числа из своих строк. */
+  timeZone: z.string().max(128), stallHours: z.int().min(1).max(720),
   usage: z.array(taskUsage),
   weeks: z.array(z.strictObject({ start: z.string(), end: z.string(), added: z.int().min(0), done: z.int().min(0) })).max(6),
 });

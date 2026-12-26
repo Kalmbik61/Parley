@@ -31,6 +31,10 @@ import { localDay } from '../../shared/local-day.js';
 import { LabelsContext, useLabels } from './task-extras.js';
 import { useViews } from './views.js';
 import { FlowCycles, FlowGoals } from './FlowPlanning.js';
+import { FlowOverview } from './FlowOverview.js';
+import { useOverview } from './overview-data.js';
+import { metricLabel, metricTasks, type MetricKey } from './Overview.js';
+import { taskMetrics } from '@parley/core/task-metrics';
 import { PlanningContext, usePlanning } from './planning.js';
 import { NewTask, type NewTaskRequest } from './NewTask.js';
 import { FlowBoard } from './FlowBoard.js';
@@ -48,7 +52,7 @@ import { TaskTeam } from './TaskTeam.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 
 type RuleColumn = 'in-progress' | 'review';
-type FlowSection = 'board' | 'goals' | 'cycles';
+type FlowSection = 'overview' | 'board' | 'goals' | 'cycles';
 
 export function FlowProject({ bridge, project, header, fallback, visible }: {
   bridge: ParleyBridge; project: BoardProject;
@@ -66,13 +70,16 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
   const labels = useLabels(bridge, state.projectId, state.seq);
   const views = useViews(bridge, state.projectId, state.seq);
   const planning = usePlanning(bridge, state.projectId, state.seq);
+  const dashboard = useOverview(bridge, state.projectId, state.seq);
+  const waiting = dashboard.needs.filter(item => item.snoozedUntil === null).length;
   // Выбранный раздел окно помнит по проекту; раздел, которого хост не умеет, не показывается.
   const sectionKey = `parley.flow.section:${projectPath}`;
-  const [chosen, setChosen] = useState<FlowSection>(() => (localStorage.getItem(sectionKey) as FlowSection | null) ?? 'board');
-  const sections: FlowSection[] = ['board', ...(planning.goals === null ? [] : ['goals' as const]), ...(planning.cycles === null ? [] : ['cycles' as const])];
-  const section = sections.includes(chosen) ? chosen : 'board';
+  const [chosen, setChosen] = useState<FlowSection>(() => (localStorage.getItem(sectionKey) as FlowSection | null) ?? 'overview');
+  const sections: FlowSection[] = [...(dashboard.supported ? ['overview' as const] : []), 'board', ...(planning.goals === null ? [] : ['goals' as const]), ...(planning.cycles === null ? [] : ['cycles' as const])];
+  const section = sections.includes(chosen) ? chosen : sections[0]!;
   const choose = useCallback((next: FlowSection): void => { localStorage.setItem(sectionKey, next); setChosen(next); }, [sectionKey]);
   const [show, setShow] = useState<{ goalId?: string; cycleId?: string }>();
+  const [metricKey, setMetricKey] = useState<MetricKey>();
   /** Цель и цикл задачи, которую добавляют со страницы цели или цикла. */
   const preset = useRef<{ goalId?: string; cycleId?: string }>({});
   const limits = useRef(views.limits);
@@ -245,8 +252,17 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
     actions: {
       openTask: setOpenId,
       addTask: (to: { goalId?: string; cycleId?: string }) => { preset.current = to; setAdding(true); },
-      showOnBoard: (filter: { goalId?: string; cycleId?: string }) => { setShow(filter); choose('board'); },
+      showOnBoard: (filter: { goalId?: string; cycleId?: string }) => { setMetricKey(undefined); setShow(filter); choose('board'); },
     },
+  };
+  // Список за числом считается из тех же строк, что и плитка: после Return на открытой доске меняются оба.
+  const numbers = dashboard.overview;
+  const metric = metricKey === undefined || numbers === null ? undefined : {
+    label: metricLabel(metricKey),
+    ids: new Set(metricTasks(taskMetrics(state.tasks.filter(task => task.archivedAt === null),
+      { now: dashboard.now, timeZone: numbers.timeZone, stallHours: numbers.stallHours }), metricKey).map(task => task.id)),
+    back: () => { setMetricKey(undefined); choose('overview'); },
+    clear: () => setMetricKey(undefined),
   };
   return (
     <LabelsContext.Provider value={labels}>
@@ -258,7 +274,9 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
           <nav aria-label={S.flow.view.layout} className="flex shrink-0 gap-1">
             {sections.map(item => (
               <Button key={item} type="button" size="xs" variant={item === section ? 'secondary' : 'ghost'} data-flow-section={item}
-                aria-current={item === section ? 'page' : undefined} onClick={() => choose(item)}>{S.flow.view.sections[item]}</Button>
+                aria-current={item === section ? 'page' : undefined} onClick={() => { setMetricKey(undefined); choose(item); }}>
+                {S.flow.view.sections[item]}{item === 'overview' && waiting > 0 && <span className="ml-1 text-muted-foreground" data-waiting-count="">{waiting}</span>}
+              </Button>
             ))}
           </nav>
         )}
@@ -268,7 +286,19 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
         )}
       </div>
       {settingsOpen && state.projectId !== null && <FlowSettings bridge={bridge} projectId={state.projectId} onClose={() => setSettingsOpen(false)} />}
-      {section !== 'board' && planningProps !== null && (
+      {/* Overview, как и доска, не размонтируется: возврат с доски сохраняет место прокрутки и набранный ответ. */}
+      {dashboard.supported && state.projectId !== null && (
+        <div className={section === 'overview' ? 'flex min-h-0 flex-1' : 'hidden'}>
+          <div className="min-w-0 flex-1 overflow-y-auto p-(--space-3)" data-overview-scroll="">
+            <FlowOverview bridge={bridge} project={project} projectId={state.projectId} tasks={state.tasks.filter(task => task.archivedAt === null)} data={dashboard}
+              planning={planning} inProgressLimit={views.limits['in-progress']} actions={actions} cardActions={cardActions} onOpen={setOpenId} onAssign={task => setAssigning(task.number)}
+              onMetric={key => { setShow({}); setMetricKey(key); choose('board'); }} onCycle={() => choose('cycles')}
+              onNewTask={() => { preset.current = {}; setAdding(true); }} onNewGoal={() => choose('goals')} />
+          </div>
+          {section === 'overview' && panel}
+        </div>
+      )}
+      {(section === 'goals' || section === 'cycles') && planningProps !== null && (
         <div className="flex min-h-0 flex-1">
           <div className="min-w-0 flex-1 overflow-y-auto p-(--space-3)">
             {section === 'goals' ? <FlowGoals {...planningProps} /> : <FlowCycles {...planningProps} />}
@@ -281,7 +311,7 @@ export function FlowProject({ bridge, project, header, fallback, visible }: {
         <FlowBoard keys={visible === true && section === 'board'} bridge={bridge} projectPath={projectPath} tasks={state.tasks} status={state.status} offline={state.offline}
           today={localDay()} onRefresh={() => { void store.refresh(); }} actions={cardActions} ruleFor={ruleFor}
           rules={{ 'in-progress': control('in-progress', inProgress), review: control('review', review) }}
-          onAdd={() => { preset.current = {}; setAdding(true); }} views={views} show={show} bulk={bulk} drag={drag} onSortChange={sort => setSorted(sort !== 'manual')}
+          onAdd={() => { preset.current = {}; setAdding(true); }} views={views} show={show} metric={metric} bulk={bulk} drag={drag} onSortChange={sort => setSorted(sort !== 'manual')}
           suggestions={<SuggestedStrip bridge={bridge} projects={[project]} />}
           panel={section === 'board' && panel} />
       </div>

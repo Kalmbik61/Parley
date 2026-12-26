@@ -126,7 +126,7 @@ describe('методы', () => {
     // История решений нужна только принятым на этой неделе.
     expect(created.task).not.toHaveProperty('acceptance');
     // Журнал моложе недели: окон для графика ещё нет.
-    expect(await call('tasks.overview', { projectId: id })).toEqual({ projectId: id, seq: created.seq, weeks: [], usage: [] });
+    expect(await call('tasks.overview', { projectId: id })).toEqual({ projectId: id, seq: created.seq, timeZone: expect.any(String), stallHours: 72, weeks: [], usage: [] });
     const { task } = await call('tasks.update', { ...command(id), taskId: created.task.id, version: 1, patch: { description: 'Text' } });
     expect(cardChanged.mock.calls).toEqual([[project, 'b-001']]);
     expect((await send('tasks.update', { ...command(id), taskId: task.id, version: 1, patch: { title: 'Stale' } })).error).toMatchObject({ code: 'conflict', data: { code: 'task-conflict' } });

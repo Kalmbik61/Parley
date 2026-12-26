@@ -97,6 +97,8 @@ for (const locale of ['en', 'ru'] as const) {
       .parley.call('works.create', { projectPath, title: 'e2e-flow', goal: '' }), project);
     await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ position: { x: 40, y: 16 }, timeout: 20_000 });
     await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
+    // Flow открывается на Overview, сценарий идёт по доске.
+    await window.locator('[data-flow-section="board"]').click({ timeout: 20_000 });
     await expect(window.locator('[data-flow-column]')).toHaveCount(4, { timeout: 20_000 });
 
     const second = await secondClient();
@@ -160,6 +162,8 @@ test('New task с файлом: хост копирует приложенное
     .parley.call('works.create', { projectPath, title: 'e2e-flow', goal: '' }), project);
   await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ position: { x: 40, y: 16 }, timeout: 20_000 });
   await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
+  // Flow открывается на Overview, сценарий идёт по доске.
+  await window.locator('[data-flow-section="board"]').click({ timeout: 20_000 });
   await window.locator('[data-new-task]').click({ timeout: 20_000 });
   const form = window.getByRole('dialog');
   const attach = (): Promise<void> => form.getByRole('button', { name: 'Attach' }).first().click();

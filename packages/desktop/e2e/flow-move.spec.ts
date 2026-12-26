@@ -69,6 +69,8 @@ async function open(extra: Record<string, string> = {}, again = false): Promise<
     .parley.call('works.create', { projectPath, title: 'e2e-move', goal: '' }), project);
   await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ position: { x: 40, y: 16 }, timeout: 20_000 });
   await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
+  // Flow открывается на Overview, сценарий идёт по доске.
+  await window.locator('[data-flow-section="board"]').click({ timeout: 20_000 });
   await expect(window.locator('article[data-task]').first()).toBeVisible({ timeout: 20_000 });
   return { window, errors };
 }

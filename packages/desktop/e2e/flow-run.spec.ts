@@ -77,6 +77,8 @@ test('создать → назначить → перенести с отмен
   await call(window, 'works.create', { projectPath: project, title: 'e2e-flow-run', goal: '' });
   await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ position: { x: 40, y: 16 }, timeout: 20_000 });
   await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
+  // Flow открывается на Overview, сценарий идёт по доске.
+  await window.locator('[data-flow-section="board"]').click({ timeout: 20_000 });
   await expect(window.locator('[data-flow-column]')).toHaveCount(4, { timeout: 20_000 });
 
   await window.locator('[data-new-task]').click();

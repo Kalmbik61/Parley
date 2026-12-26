@@ -4,7 +4,7 @@ import path from 'node:path';
 import {
   SharedStateError, TASK_HUMAN, TaskStoreError,
   addGoalDocument, addTaskDocument, addTaskItem, addTaskLink, createCycle, createGoal, createLabel, createTask, createTaskView, finishCycle, isTaskCommandDone,
-  markChangedRead, moveGoalDocument, moveTaskDocument, moveTaskItem, noExtras, previewCycleFinish, readAttention, readChanged, readCycleReport, readCycles, readGoals,
+  markChangedRead, moveGoalDocument, moveTaskDocument, moveTaskItem, noExtras, previewCycleFinish, projectZone, readAttention, readChanged, readCycleReport, readCycles, readGoals,
   relinkGoalDocument, removeCycle, removeGoal, removeGoalDocument, snoozeAttention, startCycle, updateCycle, updateGoal,
   openTaskProject, readLabels, readSubmittedAt, readTask, readRecentAcceptance, readTaskWeeks, measureTaskUsage, type TaskUsage, readTaskDetails, readTaskEvents, readTaskExtras, readTaskList, readTaskMoveStates, readTaskProject,
   readTaskViews, readTransaction, removeLabel, removeTask, removeTaskDocument, removeTaskItem, removeTaskLink, removeTaskView, setColumnLimit, setStallHours, setTaskLabels,
@@ -166,7 +166,8 @@ export function createTaskHandlers(service?: TasksService, dispatcher?: Pick<Boa
     'tasks.overview': async ({ projectId }) => {
       storedProject(projectId);
       const usage = await usageOf(projectId);
-      return readTransaction(workDb(), () => ({ projectId, seq: storedProject(projectId).seq, weeks: readTaskWeeks(workDb(), projectId), usage }));
+      return readTransaction(workDb(), () => ({ projectId, seq: storedProject(projectId).seq, timeZone: projectZone(workDb(), projectId),
+        stallHours: readTaskViews(workDb(), projectId).stallHours, weeks: readTaskWeeks(workDb(), projectId), usage }));
     },
     'tasks.history': async ({ projectId, taskId, after }) => readTransaction(workDb(), () => {
       readTaskProject(workDb(), projectId);
