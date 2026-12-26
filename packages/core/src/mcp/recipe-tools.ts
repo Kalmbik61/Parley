@@ -4,7 +4,7 @@ import type { AgentChannel } from '../work/mcp-config.js';
 /** Спека «рецепт по просьбе сессии», 4.1: здесь только константа инструмента и вызов канала хоста; правила — на хосте. */
 export const START_RECIPE_TOOL: Tool = {
   name: 'start_recipe',
-  description: 'Start a Parley recipe in checklist, verified or autonomous mode: the host creates its sessions and a room you own and gives the lead your goal; the lead proposes a room plan and the human accepts it before work starts. A person\'s "Parley workflow", "pipeline" or "recipe" means this tool, not your CLI\'s Workflow tool or subagents (Parley does not show them). Find recipes with list_roles {recipes: ""}.',
+  description: 'Start a Parley recipe in checklist or verified mode: the host creates its sessions and a room you own and gives the lead your goal; the lead proposes a room plan and the human accepts it before work starts. A person\'s "Parley workflow", "pipeline" or "recipe" means this tool, not your CLI\'s Workflow tool or subagents (Parley does not show them). Find recipes with list_roles {recipes: ""}.',
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   inputSchema: {
     type: 'object',

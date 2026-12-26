@@ -286,6 +286,9 @@ export function createRecipeStarter(deps: RecipeStarterDeps): RecipeStarter {
     const roles = await deps.roleCatalog(caller?.worktree?.path ?? projectPath);
     const catalog = await listRecipeCatalog({ projectPath, roles });
     const entry = catalog.entries.find((candidate) => candidate.status === 'valid' && candidate.recipe.id === input.recipeId);
+    if (catalog.entries.some((candidate) => candidate.status === 'invalid' && candidate.id === input.recipeId && candidate.diagnostic.code === 'retired-mode')) {
+      throw refusal('mode', `mode: recipe ${input.recipeId} uses the Autonomous mode, which was removed; ask the human to set another mode in its file.`);
+    }
     if (entry === undefined || entry.status !== 'valid') {
       throw refusal('recipe-missing', `recipe-missing: there is no valid recipe ${input.recipeId}; find one with list_roles {recipes: ""}.`);
     }
