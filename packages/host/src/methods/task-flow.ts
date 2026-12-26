@@ -126,7 +126,7 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
           return folder === null || !existsSync(folder) ? [] : [{ attemptId, stage, round: at, why, files, total, path: folder, bytes }];
         }),
         questions: readFlowQuestions(db(), taskId).filter(({ runId, attemptId }) => (runId === null ? attemptId === parse?.id : runId === run?.id))
-          .map(({ id, attemptId, text, options, state, answer }) => ({ id, attemptId, text, options, state, answer })),
+          .map(({ id, attemptId, text, options, approval, state, answer }) => ({ id, attemptId, text, options, approval, state, answer })),
         talk: discussionOf(task, all, run),
         result: developed ? readFlowResult(db(), developed.id)?.text ?? null : null,
       };

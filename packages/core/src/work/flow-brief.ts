@@ -181,7 +181,7 @@ See it with \`git diff HEAD...${conflict.sha}\` and bring it into the current co
   }
   if (input.plan) parts.push(section('Plan', input.plan));
   if (input.handIns?.length) parts.push(section('What the developers handed in', input.handIns.join('\n\n')));
-  if (input.approvePlan) parts.push(section('Approval', 'Before you hand in, ask the person with task_ask to approve the plan: put the whole plan in `text`, with the options "Approve" and "Change it". If they ask for changes, revise the plan and ask again. Hand in the approved plan.'));
+  if (input.approvePlan) parts.push(section('Approval', 'The person approves the plan before any work. Ask with task_ask, `approval: true` and the whole plan in `text`; Parley offers them "Approve" or "Rework". Any answer but "Approve" says what to change: revise the plan and ask again. After "Approve", hand in with `summary` equal to the approved text. Other questions do not approve anything.'));
   if (input.unfinished) parts.push(section('Unfinished work', `The developer before you was stopped before handing in. What they had done is already in your folder: see it with \`git diff ${input.unfinished}...HEAD\`. Check it and go on from there.`));
   if (input.answers?.length) parts.push(section('Answers from the person', answered(input.answers)));
   if (input.remarks?.length) parts.push(section('Fix these', input.remarks.map((remark) => `- ${remark}`).join('\n')));

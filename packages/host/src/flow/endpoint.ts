@@ -83,7 +83,7 @@ export function createFlowEndpoint(database: () => DatabaseSync, log: Pick<Log, 
           throw invalid(problems);
         }
       }
-      const { questionId, state } = await askFlow(db, command, { taskId, attemptId, text: request.text, options: request.options });
+      const { questionId, state } = await askFlow(db, command, { taskId, attemptId, text: request.text, options: request.options, approval: request.approval });
       return { questionId, state, next: 'End your turn now. The answer comes back to you.' };
     }
     const { criteriaVersion, summary, artifacts: names, checks, output } = request;

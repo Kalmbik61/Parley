@@ -401,6 +401,15 @@ describe('план, деление и отчёт', () => {
     expect(step(runId)).toEqual({ kind: 'publish', checked: true });
   });
 
+  it('новые условия останавливают идущее деление, и оно начинается заново', async () => {
+    const { taskId, runId } = await started(['split', 'develop']);
+    const split = await stage(runId, 'split');
+    await changeFlowCriteria(db, command(), change(taskId), [...criteria(taskId).map(({ id, text }) => ({ id, text })), { text: 'Has a test' }]);
+    expect(effects('cancel').filter((effect) => 'attemptId' in effect && effect.attemptId === split)).toHaveLength(1);
+    await recordFlowAttempt(db, system(), split, 'cancel');
+    expect(step(runId)).toEqual({ kind: 'stage', stage: 'split' });
+  });
+
   it('деление без критерия или с циклом отклонено и ничего не записывает', async () => {
     const { taskId, runId } = await started(['split', 'develop']);
     const [first, second] = criteria(taskId).map(({ id }) => id) as [string, string];
@@ -413,7 +422,7 @@ describe('план, деление и отчёт', () => {
     expect(run(runId).parts).toEqual([]);
   });
 
-  it('с утверждением плана сдать его можно только после ответа человека', async () => {
+  it('с утверждением плана сдать можно только тот план, который человек утвердил', async () => {
     const approve = content(['plan', 'develop']);
     approve.stages[0] = { ...approve.stages[0]!, approve: true };
     const { taskId } = await proposed(approve);
@@ -422,11 +431,27 @@ describe('план, деление и отчёт', () => {
     await editFlowProposal(db, command(), { taskId, version: readFlowProposal(db, taskId)!.version }, approve);
     const { run: { id: runId } } = await startFlow(db, command(), change(taskId), begun(taskId));
     const plan = await stage(runId, 'plan');
-    await expect(submitFlow(db, agent(plan), submission(taskId, plan))).rejects.toMatchObject({ code: 'flow-invalid' });
-    await askFlow(db, agent(plan), { taskId, attemptId: plan, text: 'The plan', options: ['Approve', 'Change it'] });
-    const [question] = readFlowQuestions(db, taskId);
-    await answerFlow(db, command(), taskId, question!.id, 'Approve');
-    await submitFlow(db, agent(plan), submission(taskId, plan));
+    const hand = (summary: string) => submitFlow(db, agent(plan), submission(taskId, plan, { summary }));
+    const ask = async (text: string, answer: string, approval = true): Promise<void> => {
+      const { questionId } = await askFlow(db, agent(plan), { taskId, attemptId: plan, text, approval });
+      await answerFlow(db, command(), taskId, questionId, answer);
+    };
+    const refused = { code: 'flow-invalid' };
+    await expect(hand('Plan one')).rejects.toMatchObject(refused);
+    // Вопрос не про план ничего не утверждает, даже если ответить «Approve».
+    await ask('Plan one', 'Approve', false);
+    await expect(hand('Plan one')).rejects.toMatchObject(refused);
+    await ask('Plan one', 'Rework: use the theme');
+    await expect(hand('Plan one')).rejects.toMatchObject(refused);
+    await ask('Plan two', 'Approve');
+    // Утверждён именно этот текст.
+    await expect(hand('Plan three')).rejects.toMatchObject(refused);
+    // Новая просьба без ответа «Approve» прежнее согласие отменяет.
+    await ask('Plan three', 'no');
+    await expect(hand('Plan two')).rejects.toMatchObject(refused);
+    await ask('Plan four', 'Approve');
+    await hand('Plan four');
+    expect(readFlowQuestions(db, taskId).find(({ text }) => text === 'Plan four')!.options).toEqual(['Approve', 'Rework']);
   });
 });
 
