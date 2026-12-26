@@ -88,6 +88,15 @@ it('новому вендору без ключа — «Add key» в сущес�
   expect(open).toHaveBeenCalledWith('providers', { provider: 'custom-acme' });
 });
 
+it('у созданного только новое значение, у удалённого только прежнее', () => {
+  const fields = [{ field: 'agent', before: 'old', after: 'new' }];
+  for (const [action, text] of [['create', 'new'], ['delete', 'old']] as const) {
+    render(<ChangeList bridge={bridgeWith([])} changes={[change({ action, fields })]} />);
+    expect(document.querySelector('[data-change-field="agent"]')!.textContent).toBe(`${C.fields.agent}${text}`);
+    cleanup();
+  }
+});
+
 it('отказ чтения списка оставляет прежние строки; сброс очищает', async () => {
   useParleyAgentsStore.setState({ changes: [change()] });
   const bridge = createFakeBridge();

@@ -509,6 +509,8 @@ describe('Undo, Accept и Dismiss', () => {
     await expect(call('agents.acceptChange', { id: 'chg-02' })).rejects.toMatchObject({ code: 'conflict' });
     expect(store.get('sch')).toMatchObject({ task: 'Accepted task' });
     await expect(call('agents.acceptChange', { id: 'chg-01' })).rejects.toThrow('already been decided');
+    // Человек видит отказ на своём языке, сообщение для агента остаётся английским.
+    await expect(call('agents.acceptChange', { id: 'chg-01' }).catch((error: HostError) => error.displayMessage('ru'))).resolves.toBe('По этому предложению уже принято решение.');
     await call('agents.dismissChange', { id: 'chg-02' });
     const { changes } = await call<{ changes: { id: string; state: string; fields: unknown[] }[] }>('agents.changes');
     expect(changes).toMatchObject([{ id: 'chg-01', state: 'applied', fields: [{ field: 'task', before: 'Look at the diff', after: 'Accepted task' }] }]);
