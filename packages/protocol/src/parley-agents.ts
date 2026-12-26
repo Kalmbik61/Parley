@@ -174,6 +174,8 @@ export interface AgentChangeView {
   action: 'create' | 'edit' | 'delete' | 'run' | 'pause' | 'resume';
   object: 'agent' | 'schedule' | 'vendor';
   objectId: string | null;
+  /** Имя записи на момент изменения; `null` — тогда оно не записано (у расписания без имени, у запуска). */
+  name: string | null;
   why: string;
   /** Слова человека, по которым действие выполнено. */
   request: string | null;

@@ -6,7 +6,7 @@
 import { useState } from 'react';
 import type { AgentChangeView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
-import { S } from '../../shared/strings.js';
+import { providerName, S } from '../../shared/strings.js';
 import { isLoopbackAddress } from '../components/providers/custom-provider-draft.js';
 import { relativeTimeAgo } from '../lib/relative-time.js';
 import { useProvidersStore } from '../store/providers.js';
@@ -17,27 +17,44 @@ import { useParleyAgentsStore } from './agents-store.js';
 import { BLOCK, BLOCK_HEADING } from './block-style.js';
 import { FullAccessConsent } from './FullAccessConsent.js';
 import { hostSentence } from './run-text.js';
-import { everyText, SCHEDULE_DAYS } from './schedule-text.js';
+import { everyText, SCHEDULE_DAYS, scheduleColumnText } from './schedule-text.js';
 
-/** Имя записи: из изменённых полей, а когда имя не менялось — из списков окна или сам id. */
-function useSubject(change: AgentChangeView): string {
-  const key = change.object === 'vendor' ? 'label' : change.object === 'agent' ? 'name' : 'agent';
-  const field = change.fields.find((row) => row.field === key);
-  const agent = useParleyAgentsStore((s) => s.agents.find((row) => row.stem === change.objectId)?.name);
-  const vendor = useProvidersStore((s) => s.providers.find((row) => row.id === change.objectId)?.label);
-  const schedule = useParleyAgentsStore((s) => s.schedules.find((row) => row.id === change.objectId));
-  const named = field?.after ?? field?.before;
-  if (typeof named === 'string') return named;
-  if (change.object === 'agent') return agent ?? change.objectId ?? '';
-  if (change.object === 'vendor') return vendor ?? change.objectId ?? '';
-  return schedule?.name ?? schedule?.agent ?? change.objectId ?? '';
+/** Внутренние id агентов и провайдеров — их нынешними названиями; незнакомый остаётся как есть. */
+function useLabels(): { agent(id: string): string; provider(id: string): string } {
+  const agents = useParleyAgentsStore((s) => s.agents);
+  const providers = useProvidersStore((s) => s.providers);
+  return {
+    agent: (id) => agents.find((row) => row.stem === id)?.name ?? id,
+    provider: (id) => {
+      const found = providers.find((row) => row.id === id);
+      return found === undefined ? id : providerName(found.id, found.label);
+    },
+  };
 }
 
-function valueText(field: string, value: unknown): string {
+type Labels = ReturnType<typeof useLabels>;
+
+/** Имя записи на момент изменения; когда хост его не знает — нынешнее или сам id. */
+function useSubject(change: AgentChangeView, labels: Labels): string {
+  const schedule = useParleyAgentsStore((s) => s.schedules.find((row) => row.id === change.objectId));
+  if (change.name !== null) return change.name;
+  const id = change.objectId ?? '';
+  if (change.object === 'agent') return labels.agent(id);
+  if (change.object === 'vendor') return labels.provider(id);
+  const agent = change.fields.find((row) => row.field === 'agent');
+  const of = agent?.after ?? agent?.before ?? schedule?.agent;
+  return schedule?.name ?? (typeof of === 'string' ? labels.agent(of) : id);
+}
+
+function valueText(field: string, value: unknown, labels: Labels): string {
   const C = S.parleyAgents.changes;
   if (value === null || value === undefined || value === '') return C.nothing;
   if (typeof value === 'boolean') return value ? C.yes : C.no;
   if (field === 'mode') return S.parleyAgents.modes[value as keyof typeof S.parleyAgents.modes] ?? String(value);
+  if (field === 'agent') return labels.agent(String(value));
+  if (field === 'provider') return labels.provider(String(value));
+  if (field === 'kind') return value === 'column' ? S.parleyAgents.schedules.form.column : S.parleyAgents.schedules.form.timer;
+  if (field === 'columnKey') return scheduleColumnText(value as 'in-progress' | 'review');
   if (field === 'state') return C.states[value as 'active' | 'paused'] ?? String(value);
   if (Array.isArray(value)) return value.length === 0 ? C.nothing : value.join(', ');
   if (field === 'when') {
@@ -53,15 +70,16 @@ function valueText(field: string, value: unknown): string {
 /** «Было → стало» — только у правки: у созданного прежнего нет, у удалённого нет нового. */
 function Diff({ action, fields }: { action: AgentChangeView['action']; fields: AgentChangeView['fields'] }): JSX.Element {
   const names: Record<string, string> = S.parleyAgents.changes.fields;
+  const labels = useLabels();
   return (
     <dl className="flex min-w-0 flex-col gap-1 text-xs">
       {fields.map((row) => (
         <div key={row.field} className="flex min-w-0 flex-wrap gap-x-1.5" data-change-field={row.field}>
           <dt className="shrink-0 text-muted-foreground">{names[row.field] ?? row.field}</dt>
           {(action === 'create' || action === 'run' ? [row.after] : action === 'delete' ? [row.before] : [row.before, row.after]).map((value, index) => (
-            <dd key={index} className="line-clamp-3 min-w-0 break-words" title={valueText(row.field, value)}>
+            <dd key={index} className="line-clamp-3 min-w-0 break-words" title={valueText(row.field, value, labels)}>
               {index === 1 && <span aria-hidden className="me-1.5 text-muted-foreground">→</span>}
-              {valueText(row.field, value)}
+              {valueText(row.field, value, labels)}
             </dd>
           ))}
         </div>
@@ -88,10 +106,13 @@ function Origin({ change }: { change: AgentChangeView }): JSX.Element {
 }
 
 function KeyAddress({ change }: { change: AgentChangeView }): JSX.Element | null {
-  if (change.keyAddress === null) return null;
+  // Отменённое изменение адрес вернуло: предупреждать не о чем.
+  if (change.keyAddress === null || change.state === 'undone') return null;
+  const C = S.parleyAgents.changes;
+  const text = change.state === 'proposed' ? C.keyAddress : C.keyAddressDone;
   return (
     <p className="min-w-0 break-all rounded-lg border border-destructive/40 p-2 text-xs" data-change-key-address>
-      {S.parleyAgents.changes.keyAddress(change.keyAddress.before, change.keyAddress.after)}
+      {text(change.keyAddress.before, change.keyAddress.after)}
     </p>
   );
 }
@@ -111,7 +132,7 @@ function AddKey({ change }: { change: AgentChangeView }): JSX.Element | null {
 
 function ChangeCard({ bridge, change }: { bridge: ParleyBridge; change: AgentChangeView }): JSX.Element {
   const C = S.parleyAgents.changes;
-  const name = useSubject(change);
+  const name = useSubject(change, useLabels());
   const [busy, setBusy] = useState(false);
   const [alert, setAlert] = useState<string | null>(null);
   const [fullAccess, setFullAccess] = useState(false);
