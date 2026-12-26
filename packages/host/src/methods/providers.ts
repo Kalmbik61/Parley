@@ -226,7 +226,7 @@ export function createProvidersList(
         const cli = (await updates?.status?.(command, version)) ?? undefined;
         // `agentRuns` — тот же ответ, что `agentModes.reads`, по готовности и версии, что у списка уже есть. Список читает кэш входа,
         // а `agents.runNow` спрашивает вход заново, поэтому флаг может на миг отставать — окончательный ответ даёт `runNow`.
-        const agentModes = await agentModesFor(entry, { ready: async () => agentRunNotReady, version: () => version, sandbox, locale: requestLocale(request) });
+        const agentModes = await agentModesFor(entry, { ready: async () => agentRunNotReady, sandbox, locale: requestLocale(request) });
         return {
           ...item,
           version,

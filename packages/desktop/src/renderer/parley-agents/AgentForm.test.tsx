@@ -514,7 +514,44 @@ it('новый агент: «Start from» заполняет форму прим
   const name = (): string => (screen.getByLabelText(S.parleyAgents.form.name) as HTMLInputElement).value;
   fireEvent.click(screen.getByRole('button', { name: 'Commit watcher' }));
   expect(name()).toBe('Commit watcher');
+  const pressed = (): string | null => document.querySelector('[data-agent-role][aria-pressed="true"]')!.getAttribute('data-agent-role');
+  expect(pressed()).toBe('');
+  fireEvent.click(screen.getByRole('button', { name: 'Code reviewer' }));
+  expect(pressed()).toBe('reviewer');
   fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.form.blank }));
   expect(name()).toBe('');
+  expect(pressed()).toBe('');
   expect(bridge.calls.map(call => call.method)).not.toContain('sessions.create');
+});
+
+it('роль во Flow: выбранная уходит в agents.create, None её не шлёт (2.2б)', async () => {
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.create', () => ({ stem: 'night' }));
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  setupProviders([provider('claude', 'Claude')]);
+  render(<AgentForm bridge={bridge} stem={null} onClose={() => {}} />);
+  expect(screen.getByRole('button', { name: F.noRole }).getAttribute('aria-pressed')).toBe('true');
+  type(F.name, 'Night');
+  type(F.instructions, 'Read.\n');
+  click(S.parleyAgents.roles.tester);
+  click(F.save);
+  await waitFor(() => expect(creates(bridge)).toHaveLength(1));
+  expect(creates(bridge)[0]!.params).toMatchObject({ role: 'tester' });
+});
+
+it('роль во Flow: правка держит роль агента, None её снимает (2.2б)', async () => {
+  for (const [pick, role] of [[undefined, 'analyst'], [F.noRole, undefined]] as const) {
+    const bridge = createFakeBridge();
+    bridge.setHandler('agents.get', () => agentGet('old', { role: 'analyst' }));
+    bridge.setHandler('agents.save', ({ stem }) => ({ status: 'saved', id: `parley:${stem}` }));
+    bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+    setupProviders([provider('claude', 'Claude')]);
+    render(<AgentForm bridge={bridge} stem="old" onClose={() => {}} />);
+    await screen.findByDisplayValue('Old');
+    if (pick !== undefined) click(pick);
+    click(F.save);
+    await waitFor(() => expect(saves(bridge)).toHaveLength(1));
+    expect((saves(bridge)[0]!.params as { role?: string }).role).toBe(role);
+    cleanup();
+  }
 });

@@ -1,3 +1,5 @@
+import type { AgentRole } from './file.js';
+
 export type ParleyAgentTemplateMode = 'reads' | 'session' | 'own';
 export type ParleyAgentTemplateColor = 'clay' | 'olive' | 'slate' | 'plum' | 'ochre' | 'teal';
 export type ParleyAgentTemplateTool = 'files' | 'git';
@@ -8,6 +10,7 @@ export interface ParleyAgentTemplate {
   description: string;
   mode: ParleyAgentTemplateMode;
   color: ParleyAgentTemplateColor;
+  role?: AgentRole;
   tools: readonly ParleyAgentTemplateTool[];
   instructions: string;
 }
@@ -28,6 +31,7 @@ export const PARLEY_AGENT_TEMPLATES = [
     description: 'Reviews the change of a card and lists the risks.',
     mode: 'session',
     color: 'plum',
+    role: 'reviewer',
     tools: ['files', 'git'],
     instructions: `Review the change described in the task. Read the relevant files and diff. List risks, bugs, or missing tests. Do not edit files. Do not run commands that modify the project. If no issues are found, say "No issues found."`,
   },
@@ -64,6 +68,7 @@ export const PARLEY_AGENT_TEMPLATES = [
     description: 'Lists recent code that no test covers.',
     mode: 'reads',
     color: 'slate',
+    role: 'tester',
     tools: ['files', 'git'],
     instructions: `Look at source files changed in the last few commits and check whether they have corresponding tests. A finding is a source file or function changed recently with no test coverage. Mention the file and the missing test scenario. If all recent changes are covered, say "No test gaps found."`,
   },

@@ -295,3 +295,9 @@ it('показывает только последнюю активность к
   expect(screen.getAllByRole('article')).toHaveLength(4);
   expect(card('b').queryByText(A.filterWaits)).toBeNull();
 });
+
+it('карточка подписывает роль; без роли подписи нет (2.2б)', () => {
+  mount({ agents: [agent('a', { role: 'product' }), agent('b')] });
+  expect(document.querySelectorAll('[data-agent-role]')).toHaveLength(1);
+  expect(document.querySelector('[data-agent-role]')!.textContent).toBe(S.parleyAgents.flowRole(S.parleyAgents.roles.product));
+});

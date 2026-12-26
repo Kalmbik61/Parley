@@ -224,3 +224,23 @@ describe('agentFileUpdate', () => {
   });
 });
 
+
+describe('роль во Flow (2.2б)', () => {
+  const input = { stem: 'reviewer', name: 'Reviewer', description: 'Reads diffs', tools: ['git' as const], instructions: 'Read the diff.\n' };
+  const read = (text: string) => (parseAgentFile('reviewer.md', text) as { agent: { role?: string; hash: string } }).agent;
+
+  it('читается и пишется; без ключа роли нет; неизвестная — invalid-schema', () => {
+    expect(read(agentFileText({ ...input, role: 'reviewer' })).role).toBe('reviewer');
+    expect('role' in read(agentFileText(input))).toBe(false);
+    expect(parseAgentFile('reviewer.md', agentFileText(input).replace('---\n', '---\nrole: boss\n'))).toMatchObject({ status: 'invalid', code: 'invalid-schema' });
+  });
+
+  it('смена одной роли не меняет хеш — ни строкой заголовка, ни через сохранение', () => {
+    const before = agentFileText({ ...input, provider: 'claude' });
+    expect(read(agentFileText({ ...input, provider: 'claude', role: 'tester' })).hash).toBe(read(before).hash);
+    const first = agentFileUpdate('reviewer.md', before, { ...input, provider: 'claude', role: 'tester' })!;
+    expect(read(first)).toMatchObject({ role: 'tester', hash: read(before).hash });
+    const second = agentFileUpdate('reviewer.md', first, { ...input, provider: 'claude' })!;
+    expect(second).toBe(before);
+  });
+});

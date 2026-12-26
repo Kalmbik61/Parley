@@ -134,3 +134,11 @@ describe('разбор сдачи', () => {
     expect(parse({ stage: 'develop' })).toEqual({ ok: true, output: null, checks: [] });
   });
 });
+
+it('роль агента видна в списке для разбора вместе с подсказкой; без ролей подсказки нет (2.2б)', () => {
+  const one = { id: 'dev', name: 'dev', vendor: 'Acme', description: 'writes code', unavailable: null };
+  const parse = buildFlowBrief({ ...input, stage: 'parse', agents: [{ ...one, role: 'builder' }] });
+  expect(parse).toContain('- dev (vendor Acme, role builder): writes code');
+  expect(parse).toContain('it is only a hint');
+  expect(buildFlowBrief({ ...input, stage: 'parse', agents: [one] })).not.toContain('it is only a hint');
+});

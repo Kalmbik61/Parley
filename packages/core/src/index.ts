@@ -133,7 +133,6 @@ export {
   OWN_GIT_ENV,
   ownCopyBlock,
   ownCopyKind,
-  ownCopyMinVersion,
   ownCopyShapeProblem,
   ownRunBlock,
   ownProviderHost,
@@ -220,7 +219,7 @@ export type {
   ProviderFamily,
   ProviderInfo,
   AgentRunBlock,
-  OwnCopyBlock,
+  OwnRunBlock,
   AgentRunFamily,
   ProviderOverride,
   RunnerConfig,
@@ -363,6 +362,7 @@ export {
   AGENT_INSTRUCTIONS_MAX_BYTES,
   AGENT_MODES,
   AGENT_PROVIDER_MAX,
+  AGENT_ROLES,
   AGENT_TOOL_GROUPS,
   AGENTS_MAX,
   agentColor,
@@ -370,7 +370,7 @@ export {
   agentFileUpdate,
   parseAgentFile,
 } from './parley-agents/file.js';
-export type { AgentColor, AgentFileCode, AgentFileInput, AgentMode, AgentToolGroup, ParleyAgent, ParsedAgent } from './parley-agents/file.js';
+export type { AgentColor, AgentFileCode, AgentFileInput, AgentMode, AgentRole, AgentToolGroup, ParleyAgent, ParsedAgent } from './parley-agents/file.js';
 export { agentsDir, listParleyAgents, readParleyAgent } from './parley-agents/catalog.js';
 export { AGENT_MODES_READY } from './parley-agents/modes.js';
 export { AGENT_PROPOSALS_MAX, listAgentProposals, proposeAgent, returnAgentProposal, markAgentProposal, takeAgentProposal } from './parley-agents/proposals.js';

@@ -14,7 +14,7 @@
 
 import { hostText, type HostText } from '../host-text.js';
 import { scheduledClaudeMcpServers, scheduledLaunchTrust, scheduledSessionProblem } from '../parley-agents/scheduled-session.js';
-import { ownCopyBlockText, ownLoginProblemText, ownProjectFileText, ownSandboxText } from '../parley-agents/agent-modes.js';
+import { assertOwnRun, ownCopyBlockText, ownLoginProblemText, ownProjectFileText, ownSandboxText } from '../parley-agents/agent-modes.js';
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -1598,12 +1598,11 @@ export function createSessionsService(
         throw new HostError('conflict', 'The Grok ACP runtime is unavailable.');
       }
 
-      // Общая песочница (задачи 12.4, 12.5): у записи провайдера есть адаптер — запуск только под ней и только при готовом
-      // допуске; без адаптера — путь этапа 11 побайтно. Непригодная запись (подмена команды, адрес) отказывает раньше.
-      // Claude по подписке: токен агентов подключён — общий путь, нет — путь этапа 11 (12.11). Прочим сессиям токен не читается.
+      // Общая песочница (задачи 12.4, 12.5): сессия `own` идёт только под ней и только при готовом допуске. Непригодная
+      // запись (подмена команды, адрес) отказывает раньше, Claude по подписке без токена агентов (12.11) — тоже. Прочим сессиям токен не читается.
       const claudeToken = isOwnSession(session) && ownCopyKind(entry) === 'subscription' && await readClaudeToken() !== null;
       if (isOwnSession(session)) {
-        const block = ownRunBlock(entry, await providerVersionOf(session.provider), claudeToken);
+        const block = ownRunBlock(entry, claudeToken);
         if (block !== null) throw new HostError('bad_request', ownCopyBlockText(entry, block));
       }
       const sandboxAdapter = isOwnSession(session) ? ownSandboxAdapter(entry, feed.ownSandbox?.adapters, claudeToken) : undefined;
@@ -2103,10 +2102,10 @@ export function createSessionsService(
       }
       let env = providerLaunchEnv(entry, process.env, plan.env, secret);
       if (session.workspace && plan.env.TMPDIR !== undefined) env.TMPDIR = plan.env.TMPDIR;
-      // Сессия `own`: допуск ещё раз на этом CLI (его могли обновить или откатить после создания) и окружение — список
-      // разрешённых переменных хоста, переменные запуска и git без чужой настройки (`ownCopyEnv`), а не наследство хоста.
+      // Сессия `own`: без общей песочницы запуска нет. Окружение — список разрешённых переменных хоста, переменные запуска
+      // и git без чужой настройки (`ownCopyEnv`), а не наследство хоста.
       if (isOwnSession(session)) {
-        const block = ownRunBlock(entry, await providerVersionOf(session.provider), sandboxAdapter !== undefined);
+        const block = ownRunBlock(entry, sandboxAdapter !== undefined);
         if (block !== null) throw new HostError('bad_request', ownCopyBlockText(entry, block));
         // Claude с адресом: поверх — адрес и ключ провайдера (12.5); окружение хоста в них не участвует.
         env = ownCopyEnv(process.env, ownCopyKind(entry) === 'address'
@@ -2776,7 +2775,7 @@ export function createSessionsService(
     const entry = Object.hasOwn(registry, provider) ? registry[provider] : undefined;
     if (!entry) throw new HostError('bad_request', hostText('unknownProvider', { provider, lookup: 'get_map {field: "providers"}' }));
     // Сессия доски для агента `own` (задача 11.2 плана agents v2): только в отдельной копии и только на допущенном провайдере
-    // (`ownRunBlock`: id, встроенные команда и аргументы). Копию доска даёт только такому агенту. Всё — до карты.
+    // (`assertOwnRun`: id, встроенные команда и аргументы, токен агентов у Claude). Копию доска даёт только такому агенту. Всё — до карты.
     const agentFile = board && role?.source === 'parley' ? await readParleyAgent(role.name) : null;
     const ownAgent = agentFile?.status === 'valid' && agentFile.agent.mode === 'own';
     if (input.scheduledAgent !== undefined) {
@@ -2790,9 +2789,7 @@ export function createSessionsService(
     if (board && input.workspace !== undefined && (!ownAgent || input.workspace?.kind !== 'clone')) throw new HostError('bad_request', hostText('engineAssignWorkspace'));
     if (ownAgent) {
       if (!input.workspace) throw new HostError('bad_request', hostText('ownNeedsCopy'));
-      const agentToken = ownCopyKind(entry) === 'subscription' && await readClaudeToken() !== null;
-      const block = ownRunBlock(entry, await providerVersionOf(provider), agentToken);
-      if (block !== null) throw new HostError('bad_request', ownCopyBlockText(entry, block));
+      await assertOwnRun(entry);
     }
     if (kimiPermissionMode !== undefined && (provider !== 'kimi' || entry.runner.mcpConfig !== 'kimi-native' || !isKimiPermissionMode(kimiPermissionMode) || input.requestedBy !== undefined)) {
       throw new HostError('bad_request', 'Invalid launch permission mode for this provider');

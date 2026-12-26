@@ -5,7 +5,7 @@
  *
  * Claude с адресом (GLM, свой провайдер) — `claudeAddressAdapter`, его выбирает запись провайдера (12.5); Claude по подписке —
  * `claudeTokenAdapter`, если человек подключил токен (12.11); Codex — `own-codex.ts` (12.7), Kimi — `own-kimi.ts` (12.8), Qwen —
- * `own-qwen.ts` (12.9). Нет адаптера — сессия `own` идёт путём этапа 11 (Claude по подписке без токена, Р5).
+ * `own-qwen.ts` (12.9). Нет адаптера — нет и запуска `own` (`ownRunBlock`).
  */
 
 import path from 'node:path';
@@ -301,7 +301,7 @@ export const OWN_SANDBOX_ADAPTERS: Readonly<Record<string, OwnCliAdapter>> = { c
 
 /**
  * Адаптер записи или `undefined` — у провайдера нет общего пути. Claude по подписке получает его, только когда человек подключил
- * токен (`claudeToken`); без токена он идёт путём этапа 11. Реестр подставляют тесты.
+ * токен (`claudeToken`); без токена запуска нет (`ownRunBlock`). Реестр подставляют тесты.
  */
 export function ownSandboxAdapter(
   entry: ProviderEntry, registry: Readonly<Record<string, OwnCliAdapter>> = OWN_SANDBOX_ADAPTERS, claudeToken = false,

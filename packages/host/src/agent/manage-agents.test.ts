@@ -393,6 +393,13 @@ describe('что видит человек', () => {
     expect(removed).toContainEqual({ field: 'instructions', before: 'Read the diff.\n', after: null });
   });
 
+  it('правка агентом не теряет роль, а задать её инструментом нельзя (2.2б)', async () => {
+    await putAgent('reviewer', { role: 'reviewer' });
+    await act({ do: 'edit', what: 'agent', id: 'reviewer', seen: await seenOf('agent', 'reviewer'), fields: { name: 'Second' } });
+    expect(await readFile(agentFile('reviewer'), 'utf8')).toContain('\nrole: reviewer\n');
+    await expect(act({ do: 'edit', what: 'agent', id: 'reviewer', seen: await seenOf('agent', 'reviewer'), fields: { role: 'tester' } })).rejects.toThrow();
+  });
+
   it('правка без изменений — отказ', async () => {
     await expect(act({ do: 'edit', what: 'agent', id: 'reviewer', seen: await seenOf('agent', 'reviewer'), fields: { name: 'Reviewer' } })).rejects.toThrow('Nothing changes');
   });
@@ -485,6 +492,15 @@ describe('Undo, Accept и Dismiss', () => {
     expect(store.get('sch')).toMatchObject({ state: 'paused' });
   });
 
+  it('человеку про изменённую позже запись — своя фраза, агенту остаётся прежняя; имя строки — на момент изменения', async () => {
+    await act({ do: 'edit', what: 'agent', id: 'reviewer', seen: await seenOf('agent', 'reviewer'), fields: { name: 'First name' } });
+    await act({ do: 'edit', what: 'agent', id: 'reviewer', seen: await seenOf('agent', 'reviewer'), fields: { name: 'Second name' } });
+    await expect(call('agents.undoChange', { id: 'chg-01' })).rejects.toThrow('changed later');
+    await expect(act({ do: 'edit', what: 'agent', id: 'reviewer', seen: 'stale', fields: { name: 'Third' } })).rejects.toThrow('Read it again');
+    const { changes } = await call<{ changes: { id: string; name: string | null }[] }>('agents.changes');
+    expect(Object.fromEntries(changes.map(({ id, name }) => [id, name]))).toEqual({ 'chg-01': 'First name', 'chg-02': 'Second name' });
+  });
+
   it('два одновременных Undo — один возврат', async () => {
     await act({ do: 'delete', what: 'agent', id: 'reviewer', seen: await seenOf('agent', 'reviewer') });
     await expect(Promise.all([call('agents.undoChange', { id: 'chg-01' }), call('agents.undoChange', { id: 'chg-01' })]))
@@ -502,6 +518,8 @@ describe('Undo, Accept и Dismiss', () => {
     await expect(call('agents.acceptChange', { id: 'chg-02' })).rejects.toMatchObject({ code: 'conflict' });
     expect(store.get('sch')).toMatchObject({ task: 'Accepted task' });
     await expect(call('agents.acceptChange', { id: 'chg-01' })).rejects.toThrow('already been decided');
+    // Человек видит отказ на своём языке, сообщение для агента остаётся английским.
+    await expect(call('agents.acceptChange', { id: 'chg-01' }).catch((error: HostError) => error.displayMessage('ru'))).resolves.toBe('По этому предложению уже принято решение.');
     await call('agents.dismissChange', { id: 'chg-02' });
     const { changes } = await call<{ changes: { id: string; state: string; fields: unknown[] }[] }>('agents.changes');
     expect(changes).toMatchObject([{ id: 'chg-01', state: 'applied', fields: [{ field: 'task', before: 'Look at the diff', after: 'Accepted task' }] }]);
