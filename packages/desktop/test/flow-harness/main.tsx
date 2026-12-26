@@ -53,7 +53,7 @@ function Harness(): JSX.Element {
     <TooltipProvider>
       <div className="h-full bg-background text-foreground">
         <FlowBoard bridge={board} projectPath={FLOW_PROJECT} tasks={state.tasks} status={state.status} offline={state.offline} today="2026-12-25"
-          onRefresh={() => void store.refresh()} actions={{ ...actions, onOpen: task => setOpenId(task.id) }} rules={rules} suggestions={<SuggestedStrip bridge={board} projects={[project]} />}
+          onRefresh={() => void store.refresh()} onAdd={() => { document.body.dataset['added'] = String(Number(document.body.dataset['added'] ?? 0) + 1); }} actions={{ ...actions, onOpen: task => setOpenId(task.id) }} rules={rules} suggestions={<SuggestedStrip bridge={board} projects={[project]} />}
           panel={opened && <TaskPanel bridge={bridge} board={board} projectId={FLOW_PROJECT_ID} projectPath={FLOW_PROJECT} task={opened} actions={actions}
             transferTargets={[{ projectId: 'p-other', title: 'docs' }]} onClose={() => setOpenId(null)} />} />
       </div>
