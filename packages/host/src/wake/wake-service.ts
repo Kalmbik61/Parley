@@ -39,6 +39,7 @@ import {
   resumablePlanLetter,
   unreadCount,
   unreadLetters,
+  wakesNobody,
   updateMap,
   viewMap,
   workPaths,
@@ -645,11 +646,15 @@ export function createWakeService(
    * (спека хранилища 6.2). Живые правила идут по этой карте, письма из базы нужны только в таблицах (задача 7).
    */
   const unreadOf = (entry: WorkEntry, sessionId: string): Message[] =>
-    unreadLetters(entry.projectPath, entry.map.work.id, sessionId, { map: entry.map });
+    unreadLetters(entry.projectPath, entry.map.work.id, sessionId, { map: entry.map }).filter(
+      (message) => !wakesNobody(message, entry.map.rooms),
+    );
 
   /** Есть ли непрочитанное: счёт без копий писем, карта снимка — по тем же причинам, что у `unreadOf` (спека хранилища 6.2). */
   const hasUnread = (entry: WorkEntry, sessionId: string): boolean =>
-    unreadCount(entry.projectPath, entry.map.work.id, sessionId, { map: entry.map }).total > 0;
+    entry.map.rooms.some((room) => room.mode === 'autonomous' || room.retiredSeq !== undefined)
+      ? unreadOf(entry, sessionId).length > 0
+      : unreadCount(entry.projectPath, entry.map.work.id, sessionId, { map: entry.map }).total > 0;
 
   /** Письма, непрочитанные сейчас, считаются уже указанными: будить ими некого. */
   function markUnreadPointed(ref: SessionRef, state: AttemptState, allowPlanRestart = false): void {

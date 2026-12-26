@@ -776,6 +776,7 @@ function migrateRoom(room: unknown, sessions: WorkSession[]): void {
   if (room['memberLog'] !== undefined && !isMemberLog(room['memberLog'])) delete room['memberLog'];
   // Пороги входа (`joinedSeq`): битое поле убирается, комната читается как без порогов.
   if (room['joinedSeq'] !== undefined && !isJoinedSeq(room['joinedSeq'])) delete room['joinedSeq'];
+  if (room['retiredSeq'] !== undefined && !Number.isInteger(room['retiredSeq'])) delete room['retiredSeq'];
   const start = room['start'];
   // Запуск рецепта (`start`) — учёт, а не поле прав: битое поле убирается, как `memberLog`.
   if (start !== undefined && !(isRecord(start) && nonEmptyString(start['by']) && nonEmptyString(start['key']))) delete room['start'];

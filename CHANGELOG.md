@@ -9,7 +9,7 @@ All notable changes to Parley are documented in this file.
 ### Removed
 
 - **Autonomous mode is gone.** A team on a task in Flow takes its place. No new room, plan or recipe can use the mode; a project recipe that names it is shown with the reason and its file is left as it is
-- **Old Autonomous rooms are read-only.** The feed, plan, attempts, board and report stay. You can continue such a room as Lightweight, archive it or delete it
+- **Old Autonomous rooms are read-only.** The feed, plan, attempts, board and report stay. You can continue such a room as Lightweight, archive it or delete it. Unread letters from such a room do not start or wake any agent
 - **Close an unfinished plan yourself after the update.** It stays stopped until you press "Close plan" in the room, in an archived workspace too; the room cannot be archived, deleted or continued before that. A finished plan can no longer be accepted. The branch with the work stays in your project
 - **What a team in Flow does not have:** checks that Parley itself runs in a sandbox on frozen inputs (the Tester does this work), a budget of attempts and minutes, and amendments to an accepted plan
 

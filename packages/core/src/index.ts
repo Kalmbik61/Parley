@@ -700,6 +700,7 @@ export type {
 } from './work/events.js';
 export {
   deliveryAction,
+  wakesNobody,
   heldWarning,
   isPointerText,
   LIMIT_RETURN_TEXT,
