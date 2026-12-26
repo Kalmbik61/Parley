@@ -40,7 +40,7 @@ import { useOverview } from './overview-data.js';
 import { metricLabel, metricTasks, type MetricKey } from './Overview.js';
 import { taskMetrics } from '@parley/core/task-metrics';
 import { PlanningContext, usePlanning } from './planning.js';
-import { NewTask, type NewTaskRequest } from './NewTask.js';
+import { NewTask, useNewTaskDrafts, type NewTaskRequest } from './NewTask.js';
 import { FlowBoard } from './FlowBoard.js';
 import type { BulkControl } from './BulkBar.js';
 import { MoveDialog } from './MoveDialog.js';
@@ -118,6 +118,17 @@ export function FlowProject({ bridge, project, header, fallback, visible, menu }
   }, [openId, project.projectPath]);
   const [adding, setAdding] = useState(false);
   const [assigning, setAssigning] = useState<string | null>(null);
+  const requested = useNewTaskDrafts(s => s.requested);
+  useEffect(() => {
+    if (requested === null || !project.paths.includes(requested.path)) return;
+    const { drafts, patch } = useNewTaskDrafts.getState();
+    // Набранное человеком не затираем: цель встаёт после него.
+    const typed = drafts[projectPath]?.text ?? '';
+    if (!typed.includes(requested.text)) patch(projectPath, { text: typed.trim() === '' ? requested.text : `${typed}\n\n${requested.text}` });
+    useNewTaskDrafts.setState({ requested: null });
+    preset.current = {};
+    setAdding(true);
+  }, [requested, project.paths, projectPath]);
   // Диалог назначения берёт карточку из снимка доски: номер один и тот же.
   const slots = useBoardStore(s => s.slots);
   const inboxPath = useBoardStore(s => s.inboxPath);

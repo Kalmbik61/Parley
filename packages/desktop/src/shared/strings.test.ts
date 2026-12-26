@@ -585,8 +585,7 @@ describe('пометка данных страницы', () => {
 
 it('provides autonomous labels and counts verified progress', () => {
   expect(S.plans.modes.autonomous).toBe('Autonomous');
-  expect(S.plans.modeHelp.autonomous).toBe('The engine runs attempts after Go; the human accepts the result');
+  expect(S.plans.modeHelp.autonomous).toBe(S.plans.retiredNote);
   expect(S.plans.progress('autonomous', 1, 2, 0)).toBe('1/2 verified');
   expect(S.plans.halted).toBe('Execution stopped');
-  expect(S.plans.continue).toBe('Continue');
 });

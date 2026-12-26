@@ -20,6 +20,7 @@
  * У одной из нескольких выбранных строк вместо всех этих пунктов — меню выделения (`SelectionMenu`, `BatchActions.tsx`).
  */
 
+import { useRetiredRoom } from '../lib/retired-mode.js';
 import { useRef, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import type { SessionStatus, WorkSession } from '@parley/core';
@@ -89,7 +90,9 @@ export function SessionRowMenu({ workKey, projectPath, workId, session, bridge, 
   useSidebarHold(`session-menu ${workKey} ${session.id}`, open || guestOpen || confirm !== null);
 
   const canRename = useHostSupports('sessions.rename');
-  const canSetLead = useHostSupports('rooms.setLead');
+  // Комнате снятого режима ведущего не меняют: хост откажет.
+  const retiredRoom = useRetiredRoom(workKey, room?.id).retired;
+  const canSetLead = useHostSupports('rooms.setLead') && !retiredRoom;
   const canKeepAwake = useHostSupports('sessions.setKeepAwake');
   const canSwitch = useHostSupports('sessions.switchAgent');
   const canLink = useHostSupports('link.create');
