@@ -1,7 +1,7 @@
 /** Git флоу (7.3в): только настоящие временные репозитории. */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -188,6 +188,18 @@ describe('снимок', () => {
     for (const [name, text] of [['.env.test', 'KEY=1'], ['local/deep/edited.json', '{}']] as const) write(copy.path, name, text);
     rmSync(path.join(copy.path, 'src'), { recursive: true });
     expect(await removeFlowCopy(project, copy, snapshot)).toEqual({ removed: true, branchDeleted: true });
+  });
+
+  it('внутри закрытой папки данных называет и out, и журналы, кроме кэшей; непрочитанную папку — одной строкой', async () => {
+    appendFileSync(path.join(project, '.git/info/exclude'), '\ndata/\nout/\n*.log\n');
+    for (const name of ['data/out/result.csv', 'data/logs/run.jsonl', 'data/report.log', 'data/node_modules/x.js', 'data/closed/x', 'out/main.js', 'debug.log']) write(copy.path, name, 'x');
+    const closed = path.join(copy.path, 'data/closed');
+    chmodSync(closed, 0);
+    const files = ['data/closed', 'data/logs/run.jsonl', 'data/out/result.csv', 'data/report.log'];
+    expect(await copyLeftovers(project, copy, null)).toEqual(files);
+    const kept = await removeFlowCopy(project, copy, 'none');
+    chmodSync(closed, 0o755);
+    expect(kept).toMatchObject({ removed: false, reason: 'excluded', files: expect.arrayContaining(files) });
   });
 
   it('повтор берёт ту же ссылку и копию не читает; без изменений снимок — сама база', async () => {

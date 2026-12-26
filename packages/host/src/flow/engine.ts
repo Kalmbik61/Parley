@@ -6,7 +6,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { lstat } from 'node:fs/promises';
+import { access, constants, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
@@ -244,7 +244,9 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
     try {
       await sessions.close(ref);
       const taken = snapshotOf(attempt);
-      const removed = await removeFlowCopy(projectPath, copy, attempt.stage === 'develop' ? taken ?? 'none' : null);
+      const removed = await removeFlowCopy(projectPath, copy, attempt.stage === 'develop' ? taken ?? 'none' : null)
+        // Не вышло даже сверить: копия на месте, и человек должен о ней узнать.
+        .catch((error: unknown) => { deps.log.warn('копия этапа не убрана', { attemptId, error: String(error) }); return { removed: false, reason: 'refused' } as const; });
       if (removed.removed) return;
       const files = await copyLeftovers(projectPath, copy, taken).catch(() => []);
       const reason = [`copy kept: ${removed.reason}`, files.join(', ')].filter(Boolean).join(' ').slice(0, 500);
@@ -462,6 +464,8 @@ export function createFlowEngine(deps: FlowEngineDeps): RunningFlowEngine {
       // Правка уже показанного файла тоже просит согласия заново.
       const states = await Promise.all(files.map(async (name) => {
         const now = await lstat(path.join(folder, name)).catch(() => null);
+        // Папку без прав git не сотрёт, а остальное к тому времени уже удалит: отказываем до начала.
+        if (seen !== null && now?.isDirectory()) await access(path.join(folder, name), constants.R_OK | constants.W_OK | constants.X_OK);
         return [name, now && now.size, now && now.mtimeMs];
       }));
       const now = createHash('sha256').update(JSON.stringify(states)).digest('hex');
