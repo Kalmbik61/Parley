@@ -2901,38 +2901,36 @@ describe('кнопка «Browser» в шапке комнаты (этап B2, с
   });
 });
 
-it('shows a map-derived halt line, badge and card and removes them when the map resumes', () => {
-  const entry = entryOf(); const plan = autonomousRoomPlan();
-  entry.map.plans = [plan]; entry.map.rooms[0]!.mode = 'autonomous';
-  const view = render(<RoomPanel {...props(entry)} />);
-  expect(view.container.querySelector('[data-halt-notice]')?.textContent).toBe('Execution stopped: capture: unexpected failure');
-  expect(view.container.querySelector('[data-plan-halted]')?.getAttribute('title')).toBe('capture: unexpected failure');
-  expect(view.container.querySelector('[data-halt-card]')).toBeTruthy();
-  const resumed = structuredClone(entry); resumed.map.plans![0]!.autonomous!.halted = null;
-  view.rerender(<RoomPanel {...props(resumed)} />);
-  expect(view.container.querySelector('[data-halt-notice]')).toBeNull();
-  expect(view.container.querySelector('[data-halt-card]')).toBeNull();
-  expect(view.container.querySelector('[data-plan-halted]')).toBeNull();
-});
-
-it('uses an existing host halt notice instead of adding a duplicate fallback line', () => {
-  const plan = autonomousRoomPlan();
-  const entry = entryOf({ messages: [message('m-halt', { from: 'system', at: plan.autonomous!.halted!.at, text: 'Execution stopped: ' + plan.autonomous!.halted!.detail })] });
-  entry.map.plans = [plan]; entry.map.rooms[0]!.mode = 'autonomous';
-  const view = render(<RoomPanel {...props(entry)} />);
-  expect(view.container.querySelector('[data-halt-notice]')).toBeNull();
-  expect(view.container.querySelector('[data-halt-card]')).toBeTruthy();
-});
-
-it('shows the host item-selection error from a generic proposal response', async () => {
-  const entry = entryOf();
+it('комната снятого режима только читается: карточка незакрытого плана вместо поля ввода, решение без кнопок', () => {
+  const entry = entryOf({ messages: [message('m-01', { text: 'Old letter' })] });
+  entry.map.plans = [autonomousRoomPlan()]; entry.map.rooms[0]!.mode = 'autonomous';
   entry.map.rooms[0]!.proposal = { id: 'p-01', rev: 1, from: 's-01', at: 'x', text: 'Complete now' };
-  const message = 'autonomous-completion-needs-item: select an item to return';
-  bridge.setHandler('rooms.resolveProposal', () => { throw encodeIpcError({ code: 'bad_request', message }); });
-  renderPanel(entry);
-  fireEvent.click(screen.getByText('Return for rework'));
-  fireEvent.click(screen.getByText('Send to lead'));
-  await waitFor(() => expect(toast).toHaveBeenCalledWith(message));
+  const view = renderPanel(entry);
+  expect(screen.getByText('Old letter')).toBeTruthy();
+  expect(screen.getByText(S.plans.retiredPlan)).toBeTruthy();
+  expect(screen.getByText(S.plans.retiredNote)).toBeTruthy();
+  expect(screen.queryByText(S.rooms.emptyFeed)).toBeNull();
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull();
+  expect(screen.queryByText(S.rooms.accept)).toBeNull();
+  expect(screen.queryByText(S.rooms.returnForRework)).toBeNull();
+  expect(view.container.querySelector('[data-continue-lightweight]')).toBeNull();
+});
+
+it('после закрытия плана комнату переводят в Lightweight; в прежней комнате плана карточка остаётся', async () => {
+  useHostStore.setState({ connections: 1, status: { state: 'connected', hostVersion: 'test', methods: ['rooms.setMode', 'plans.cancel'] } });
+  bridge.setHandler('rooms.setMode', () => ({ ok: true }));
+  const entry = entryOf();
+  entry.map.plans = [{ ...autonomousRoomPlan(), status: 'cancelled' }]; entry.map.rooms[0]!.mode = 'autonomous';
+  const view = renderPanel(entry);
+  expect(screen.queryByText(S.plans.retiredPlan)).toBeNull();
+  fireEvent.click(screen.getByText(S.plans.continueLightweight));
+  await waitFor(() => expect(bridge.calls.find((call) => call.method === 'rooms.setMode')?.params).toMatchObject({ roomId: 'r-01', mode: 'free', reason: S.plans.retiredReason }));
+  view.unmount();
+  const moved = entryOf();
+  moved.map.plans = [autonomousRoomPlan()]; moved.map.rooms[0]!.mode = 'free';
+  renderPanel(moved);
+  expect(screen.getByText(S.plans.retiredPlan)).toBeTruthy();
+  expect(screen.getByRole('textbox', { name: 'Message' })).toBeTruthy();
 });
 
 describe('RoomPanel — вид Feed / Board вкладки комнаты', () => {

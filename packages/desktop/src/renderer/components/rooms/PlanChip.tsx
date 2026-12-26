@@ -91,6 +91,7 @@ export function PlanChip({ plan, onOpen }: Omit<PlanHoverProps, 'children'>): JS
 
 /** Остановка относится к плану комнаты, а не к личному плану агента. */
 export function PlanHaltBadge({ plan }: { plan: RoomPlan | null }): JSX.Element | null {
-  const halted = plan?.mode === 'autonomous' ? plan.autonomous?.halted : null;
+  // У закрытого плана «остановлен» уже не новость.
+  const halted = plan?.mode === 'autonomous' && (plan.status === 'active' || plan.status === 'completing') ? plan.autonomous?.halted : null;
   return halted ? <span data-plan-halted="" title={halted.detail} className="rounded-full border px-2 py-0.5 text-xs">{S.plans.halted}</span> : null;
 }

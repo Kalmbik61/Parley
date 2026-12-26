@@ -2,6 +2,7 @@
  * Отправка карточки Backlog сессии или комнате: цели, задержка с Undo, перенос из «Входящих», `backlog.take`
  * и письмо. Окно собирает отправку само, новых методов хоста нет.
  */
+import { isRetiredRoom } from '../lib/retired-mode.js';
 import { toast } from 'sonner';
 import { boardCardMessage, backlogState } from '@parley/core/board-card';
 import type { WindowWorkEntry } from '@parley/core';
@@ -37,7 +38,7 @@ export interface SendTarget { entry: WindowWorkEntry; kind: 'session' | 'room'; 
 
 export const SEND_DELAY_MS = 5000;
 
-/** Живые цели проекта: комнаты не в архиве и с живым ведущим, сессии не закрытые; только в активных работах. */
+/** Живые цели проекта: комнаты не в архиве, не снятого режима и с живым ведущим, сессии не закрытые; только в активных работах. */
 export function liveTargets(project: BoardProject, entries: readonly WindowWorkEntry[]): SendTarget[] {
   const targets: SendTarget[] = [];
   for (const entry of entries) {
@@ -45,7 +46,7 @@ export function liveTargets(project: BoardProject, entries: readonly WindowWorkE
     // «Входящие» шлют в любой проект доски, остальные — только в свои пути.
     if (project.inbox ? entry.projectPath === project.projectPath : !project.paths.includes(entry.projectPath)) continue;
     for (const room of entry.map.rooms) {
-      if (isRoomArchived(room) || roomLiveLead(entry.map, room) === null) continue;
+      if (isRoomArchived(room) || isRetiredRoom(room) || roomLiveLead(entry.map, room) === null) continue;
       targets.push({ entry, kind: 'room', id: room.id, label: room.title === '' ? S.rooms.fallbackTitle : room.title });
     }
     for (const session of entry.map.sessions) {

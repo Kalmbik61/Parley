@@ -117,7 +117,7 @@ export type RoomComposer =
 
 export function roomComposer(room: Pick<RemoteRoom, 'mode' | 'archived'>, hasSend: boolean, online: boolean): RoomComposer {
   if (!hasSend) return { kind: 'hidden', text: 'Messaging agents from the phone is turned off on your Mac' };
-  if (room.mode === 'autonomous') return { kind: 'hidden', text: 'This room runs on its own — write to it on your Mac' };
+  if (room.mode === 'autonomous') return { kind: 'hidden', text: 'Autonomous mode is gone — this room is read-only' };
   if (room.archived) return { kind: 'hidden', text: 'This room is archived' };
   return { kind: 'input', sendEnabled: online, note: online ? null : 'Reconnecting — actions are paused' };
 }

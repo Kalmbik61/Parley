@@ -15,6 +15,7 @@
  * комнаты проводит хост в `rooms.addMember`.
  */
 
+import { isRetiredRoom } from '../lib/retired-mode.js';
 import type { WindowWorkEntry, WindowWorkMap } from '@parley/core';
 import { isRoomArchived } from '../lib/room-archive.js';
 import { homeRoomOf } from '../sidebar/sort.js';
@@ -44,7 +45,7 @@ export function resolveSidebarDrop(map: WindowWorkMap, sessionId: string, target
   }
 
   const room = map.rooms.find((candidate) => candidate.id === target.roomId);
-  if (room === undefined || isRoomArchived(room) || homeRoomOf(map, dragged.id)?.id === room.id) return null;
+  if (room === undefined || isRoomArchived(room) || isRetiredRoom(room) || homeRoomOf(map, dragged.id)?.id === room.id) return null;
   return { kind: 'join', sessionId: dragged.id, roomId: room.id };
 }
 

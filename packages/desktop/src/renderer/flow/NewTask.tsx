@@ -79,6 +79,9 @@ interface DraftState {
   /** Проекты, чья задача сейчас записывается: переживает закрытие формы, но не перезапуск. */
   sending: Record<string, boolean>;
   setSending(project: string, sending: boolean): void;
+  /** Другое место окна просит открыть форму этого проекта с таким текстом. Не переживает перезапуск. */
+  requested: { path: string; text: string } | null;
+  request(path: string, text: string): void;
   patch(project: string, next: Partial<Draft>): void;
   clear(project: string): void;
   setWho(who: TaskWhoChoice): void;
@@ -88,6 +91,8 @@ export const useNewTaskDrafts = create<DraftState>()(persist(set => ({
   drafts: {},
   who: 'none',
   sending: {},
+  requested: null,
+  request: (path, text) => set({ requested: { path, text } }),
   setSending: (project, sending) => set(state => ({ sending: { ...state.sending, [project]: sending } })),
   patch: (project, next) => set(state => ({ drafts: { ...state.drafts, [project]: { ...EMPTY_DRAFT, ...state.drafts[project], ...next } } })),
   clear: project => set(state => {
