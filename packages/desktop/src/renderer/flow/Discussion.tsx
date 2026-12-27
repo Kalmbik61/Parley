@@ -8,7 +8,7 @@ import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
 import { Chevron, SUMMARY } from './disclosure.js';
 import type { MoveQuestion } from './task-actions.js';
-import type { TaskFlowAgent } from './TaskFlow.js';
+import { ranWith, type TaskFlowAgent } from './TaskFlow.js';
 
 /** Что спросить перед «Implement»: вариант и слова человека. Один вопрос у панели и у переноса карточки. */
 export const implementQuestion = (title: string, { options }: { options: readonly { title: string; text: string }[] }): MoveQuestion => ({
@@ -23,7 +23,7 @@ export function Discussion({ discussion, stages, attempts, agents, onImplement, 
   discussion: TaskFlowDiscussion | null;
   /** Участники идущего анализа; у прошлого их уже не показываем. */
   stages?: readonly FlowStagePlan[] | undefined;
-  attempts?: readonly Pick<TaskFlowAttemptView, 'stage' | 'part' | 'state' | 'agent' | 'model'>[] | undefined;
+  attempts?: readonly Pick<TaskFlowAttemptView, 'stage' | 'part' | 'state' | 'agent' | 'model' | 'vendor'>[] | undefined;
   agents: readonly TaskFlowAgent[];
   onImplement?: (() => void) | undefined;
   onClose?: (() => void) | undefined;
@@ -78,7 +78,7 @@ export function Discussion({ discussion, stages, attempts, agents, onImplement, 
               const known = agents.find(one => one.id === (speaks ? live.agent : agent));
               return (
                 <li key={at} data-speaks={speaks ? '' : undefined} {...(speaks ? { 'aria-current': 'step' as const } : {})} className="flex min-w-0 flex-wrap items-baseline gap-x-2 border-t border-border py-1.5 text-sm">
-                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{known?.name ?? agent}{same ? ` (${at + 1})` : ''}{known !== undefined && <span className="text-xs text-muted-foreground"> · {known.vendor} · {known.model}</span>}</span>
+                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{known?.name ?? agent}{same ? ` (${at + 1})` : ''}{known !== undefined && <span className="text-xs text-muted-foreground"> · {ranWith(known, speaks ? live : undefined)}</span>}</span>
                   {speaks && <span className="text-xs text-muted-foreground">{live.stage === 'findings' ? D.writes : D.speaks}</span>}
                 </li>
               );

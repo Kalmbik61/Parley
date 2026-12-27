@@ -35,13 +35,18 @@ function explained(error: unknown): unknown {
 /** Процесс есть или мог остаться: его и просят остановить. */
 const STOPPABLE: readonly FlowAttemptState[] = ['running', 'submitted', 'unknown'];
 
-const attemptView = ({ id, stage, part, state, agent, model, copyPath, workId, sessionId, reason }: FlowAttempt): TaskFlowAttemptView => {
+const attemptView = ({ id, stage, part, state, agent, provider, model, copyPath, workId, sessionId, reason }: FlowAttempt): TaskFlowAttemptView => {
   const unknown = reason?.endsWith(RESET_UNKNOWN) === true;
   const undelivered = reason === DELIVERY_UNKNOWN;
   const own = undelivered || reason === PROCESS_STOPPED || reason === STOPPED_BY_PERSON;
-  return { id, stage, part, state, agent, model, copyPath, workId, sessionId,
+  return { id, stage, part, state, agent, vendor: provider, model, copyPath, workId, sessionId,
     reason: own ? null : unknown ? reason!.slice(0, -RESET_UNKNOWN.length).trim() || null : reason, ...(unknown ? { resetUnknown: true as const } : {}), ...(undelivered ? { deliveryUnknown: true as const } : {}) };
 };
+
+type Registry = Awaited<ReturnType<typeof loadProviders>>;
+const vendorLabel = (registry: Registry, id: string): string => (Object.hasOwn(registry, id) ? registry[id]!.label : id);
+/** Вид попытки собран внутри чтения базы: имя поставщика вместо его id ставится после. */
+const labelled = (registry: Registry, attempt: TaskFlowAttemptView): TaskFlowAttemptView => ({ ...attempt, vendor: vendorLabel(registry, attempt.vendor!) });
 
 async function agentViews(candidates: readonly FlowCandidate[], attempts: readonly FlowAttempt[]): Promise<TaskFlowAgentView[]> {
   const registry = await loadProviders();
@@ -50,7 +55,7 @@ async function agentViews(candidates: readonly FlowCandidate[], attempts: readon
   const past = [...gone.values()].map(({ agent, provider, model, permissionMode }): FlowCandidate => ({ id: agent, name: agent, provider, model, permissionMode }));
   return [...candidates, ...past].map(({ id, name, provider, model, permissionMode }) => {
     const entry = Object.hasOwn(registry, provider) ? registry[provider] : undefined;
-    return { id, name, vendor: entry?.label ?? provider, model, permission: permissionMode, reportsHelpers: entry !== undefined && reportsHelpers(entry) };
+    return { id, name, vendor: vendorLabel(registry, provider), model, permission: permissionMode, reportsHelpers: entry !== undefined && reportsHelpers(entry) };
   });
 }
 
@@ -142,9 +147,10 @@ export function createTaskFlowHandlers({ engine, dispatcher }: { engine?: FlowEn
     });
     const { round, talk, ...rest } = found;
     const registry = await loadProviders();
-    const vendors = [...new Set(talk?.providers.map((id) => (Object.hasOwn(registry, id) ? registry[id]!.label : id)))];
+    const vendors = [...new Set(talk?.providers.map((id) => vendorLabel(registry, id)))];
     const discussion = talk && { runId: talk.runId, remarks: talk.remarks, total: talk.total, vendors, findings: talk.findings };
-    return { ...rest, discussion, attempts: round, agents: await agentViews(await engine?.candidates(projectPath) ?? [], attempts) };
+    const proposal = rest.proposal && { ...rest.proposal, attempt: rest.proposal.attempt && labelled(registry, rest.proposal.attempt) };
+    return { ...rest, proposal, discussion, attempts: round.map((attempt) => labelled(registry, attempt)), agents: await agentViews(await engine?.candidates(projectPath) ?? [], attempts) };
   }
 
   /** Действие человека: автора и поколение ставит хост, затем движок узнаёт о записи, а доска — о карточке. */

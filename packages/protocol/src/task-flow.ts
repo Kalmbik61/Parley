@@ -116,7 +116,8 @@ export interface TaskFlowAgentView {
 }
 export type TaskFlowAttemptView = Pick<FlowAttempt, 'id' | 'stage' | 'part' | 'state' | 'agent' | 'model' | 'copyPath' | 'workId' | 'sessionId' | 'reason'>
   /** У разбора, вставшего на лимите, срок сброса вендор не назвал. */
-  & { resetUnknown?: true | undefined; /** Процесс вышел, а дошло ли до агента последнее сообщение, неизвестно. */ deliveryUnknown?: true | undefined };
+  /** Подпись поставщика самой попытки: у агента с тех пор он мог смениться. Прежний хост её не отдаёт. */
+  & { vendor?: string | undefined } & { resetUnknown?: true | undefined; /** Процесс вышел, а дошло ли до агента последнее сообщение, неизвестно. */ deliveryUnknown?: true | undefined };
 /** Обсуждение анализа по последним условиям: чьих реплик ещё нет, тех здесь нет. */
 export interface TaskFlowDiscussion {
   runId: string;

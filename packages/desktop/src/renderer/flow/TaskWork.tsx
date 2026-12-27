@@ -12,7 +12,7 @@ import { S } from '../../shared/strings.js';
 import { openAgentCard } from '../chat/open-agent.js';
 import { useFeedStore } from '../chat/store.js';
 import { Button } from '../ui/button.js';
-import { stageProgress, type TaskFlowAgent } from './TaskFlow.js';
+import { ranWith, stageProgress, type TaskFlowAgent } from './TaskFlow.js';
 import { eventText, readable } from './TaskHistory.js';
 import type { FlowTask } from './task-model.js';
 
@@ -169,7 +169,7 @@ export function TaskWork({ bridge, projectPath, task, seq, view, run, agents, ch
                     className={`flex h-full min-w-0 flex-col gap-0.5 rounded-2xl border p-3 text-sm ${state === 'now' || state === 'problem' ? 'border-primary bg-card' : 'border-border'}`}>
                     <span className="font-medium">{S.flow.proposal.stage[stage as keyof typeof S.flow.proposal.stage]}</span>
                     <span className="[overflow-wrap:anywhere]">{found?.name ?? agent}</span>
-                    {found !== undefined && <span className={note}>{found.vendor} · {attempt?.model ?? found.model}</span>}
+                    {found !== undefined && <span className={note}>{ranWith(found, attempt)}</span>}
                     <span className={note}>{S.flow.team.stageState[state]}</span>
                   </div>
                   <span style={{ gridColumn: 2 * at + 2, gridRow: 1 }} title={W.handsOver(S.flow.proposal.stage[stage as keyof typeof S.flow.proposal.stage])} aria-label={W.handsOver(S.flow.proposal.stage[stage as keyof typeof S.flow.proposal.stage])}

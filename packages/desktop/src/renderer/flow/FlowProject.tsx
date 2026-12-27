@@ -179,17 +179,17 @@ export function FlowProject({ bridge, project, header, fallback, visible, menu }
     };
     await ask(`${request.commandId}:team`);
   };
-  // «A team» включается, когда хост говорит, что движок готов.
-  const [teamReason, setTeamReason] = useState<string | undefined>(S.flow.newTask.engineNotReady);
+  // «A team» включается, когда хост говорит, что движок готов. Пустая причина — ответа ещё нет: выбор выключен молча.
+  const [teamReason, setTeamReason] = useState<string | undefined>('');
+  const { projectId } = state;
   useEffect(() => {
-    const { projectId } = store.getState();
     if (!adding || projectId === null) return;
     let stale = false;
     void bridge.call('tasks.flow.check', { projectId }).then(
       result => { if (!stale) setTeamReason(result.problems[0]?.text); },
       error => { if (!stale) setTeamReason(decodeIpcError(error).message); });
     return () => { stale = true; };
-  }, [adding, bridge, store]);
+  }, [adding, bridge, projectId]);
   // Правило и проект меняются чаще, чем должны перерисовываться карточки: действия читают их в момент нажатия.
   // Действия живут столько же, сколько стор: они помнят незаконченную запись.
   const latest = useRef(project);
