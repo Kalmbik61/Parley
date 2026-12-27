@@ -12,6 +12,7 @@
  */
 
 import { mailFromTool } from './mail.js';
+import { isLaunchSource } from '../work/activity.js';
 import { eventRecordOf, isRecord, textOf, type EventRecord } from '../work/events.js';
 import { summarizeImageBlocks } from './images.js';
 import { isHookNoise } from './noise.js';
@@ -554,15 +555,13 @@ export function finishAgent(agent: FeedAgent, status: 'done' | 'failed', at: str
 /** Статус задачи из `background_tasks` или `<task-notification>` → статус карточки; `null` — ещё идёт. */
 export function agentStatusOf(status: string | null): 'done' | 'failed' | null {
   if (status === 'completed') return 'done';
-  if (status === 'failed' || status === 'killed' || status === 'error') return 'failed';
+  // `stopped` — так кончается `TaskStop`.
+  if (status === 'failed' || status === 'killed' || status === 'stopped' || status === 'error') return 'failed';
   return null;
 }
 
-/**
- * Пробуждение родителя `<task-notification>`: карточка агента закрывается, в ленту — `notice`
- * «agent reported», а не промпт человека.
- */
-export function applyTaskNotification(draft: FeedDraft, note: TaskNotification, at: string): void {
+/** Закрывает карточку агента по `<task-notification>`; ответ — карточка, если она нашлась. */
+export function closeByNotification(draft: FeedDraft, note: TaskNotification, at: string): FeedAgent | undefined {
   let agent =
     (note.toolUseId !== null ? agentByToolUse(draft, note.toolUseId) : undefined) ??
     (note.taskId !== null ? agentById(draft, note.taskId) : undefined);
@@ -572,6 +571,27 @@ export function applyTaskNotification(draft: FeedDraft, note: TaskNotification, 
     if (agent.result === undefined && note.result !== null) agent = withResult(agent, note.result);
     draft.put(agent);
   }
+  return agent;
+}
+
+/** Закрывает идущих агентов, которых выбрал `pick`: о конце они уже не сообщат. */
+export function closeAgents(
+  draft: FeedDraft,
+  at: string,
+  status: 'done' | 'failed',
+  pick: (agent: FeedAgent) => boolean = () => true,
+): void {
+  for (const agent of draft.filter(isAgent)) {
+    if (agent.status === 'running' && pick(agent)) draft.put(finishAgent(agent, status, at));
+  }
+}
+
+/**
+ * Пробуждение родителя `<task-notification>`: карточка агента закрывается, в ленту — `notice`
+ * «agent reported», а не промпт человека.
+ */
+export function applyTaskNotification(draft: FeedDraft, note: TaskNotification, at: string): void {
+  const agent = closeByNotification(draft, note, at);
   draft.put({
     id: draft.nextId('notice'),
     at,
@@ -881,6 +901,11 @@ function onStop(
     if (status !== null) next = finishAgent(next, status, at);
     if (next !== agent) draft.put(next);
   }
+  // Законченная задача из снимка просто пропадает.
+  if (rec.backgroundTasks !== null) {
+    const listed = new Set(rec.backgroundTasks.map((task) => task.id));
+    closeAgents(draft, at, 'done', (agent) => agent.agentId !== null && !listed.has(agent.agentId));
+  }
 
   endTurn(draft, at);
 }
@@ -1063,6 +1088,8 @@ export function applyHookEvent(state: FeedState, event: unknown, at: string): Fe
 
   switch (rec.name) {
     case 'SessionStart':
+      // Новый процесс: агенты прежнего его не пережили.
+      if (isLaunchSource(textOf(data['source']))) closeAgents(draft, at, 'failed');
       draft.put({
         id: draft.nextId('notice'),
         at,
@@ -1076,6 +1103,7 @@ export function applyHookEvent(state: FeedState, event: unknown, at: string): Fe
       break;
     case 'SessionEnd':
       closeTurn(draft, at);
+      closeAgents(draft, at, 'failed');
       draft.put({
         id: draft.nextId('notice'),
         at,
@@ -1114,6 +1142,11 @@ export function applyHookEvent(state: FeedState, event: unknown, at: string): Fe
         message: textOf(data['last_assistant_message']),
       });
       endTurn(draft, at);
+      // Обычный субагент не переживает оборванный ход; фоновый и названный в снимке — живы.
+      if (rec.agentId === null) {
+        const listed = new Set(rec.backgroundTasks?.map((task) => task.id));
+        closeAgents(draft, at, 'failed', (agent) => !agent.background && !(agent.agentId !== null && listed.has(agent.agentId)));
+      }
       break;
     case 'Notification': {
       if (rec.notificationType !== 'permission_prompt') break;
@@ -1228,9 +1261,26 @@ export function settleCards(
  * ход Esc — `interrupted`, по записи журнала): тексты закрыты, идущие вызовы отклонены, ждущие
  * карточки — `elsewhere`, черта `turn` — если ход шёл. Карточки, которым положено `stale`, хост
  * сначала снимает `settleCards`.
+ *
+ * `agents` называют только вызовы Claude и выход процесса: агенты Codex переживают конец хода родителя.
+ * `foreground` — прерванный ход Claude (фоновые живут), `all` — процесса больше нет.
  */
-export function closeFeedTurn(state: FeedState, at: string, options: { interrupted?: boolean } = {}): FeedUpdate {
+export function closeFeedTurn(
+  state: FeedState,
+  at: string,
+  options: { interrupted?: boolean; agents?: 'foreground' | 'all' } = {},
+): FeedUpdate {
   const draft = new FeedDraft(state);
   closeTurn(draft, at, options.interrupted === true);
+  if (options.agents !== undefined) {
+    closeAgents(draft, at, 'failed', (agent) => options.agents === 'all' || !agent.background);
+  }
   return draft.done();
+}
+
+/** Сев: идущие агенты, начатые раньше живого процесса (или без него), — `failed`. */
+export function failDeadAgents(state: FeedState, at: string, processStartedAt: number | undefined): FeedState {
+  const draft = new FeedDraft(state);
+  closeAgents(draft, at, 'failed', (agent) => processStartedAt === undefined || Date.parse(agent.at) < processStartedAt);
+  return draft.done().state;
 }

@@ -52,6 +52,7 @@ import {
   emptyCodexAgentMeta,
   emptyCodexCursor,
   emptyFeedState,
+  failDeadAgents,
   finishTool,
   newText,
   newTool,
@@ -1782,7 +1783,7 @@ export function createFeedService(
         const journal = await (options.readMailJournal ?? readMailJournal)(feed.ref);
         const grown = await readFeedTail(file, 'root', journal);
         if (grown === null || feed.live || !feedCurrent(feed)) return;
-        const seeded = closeBrokenTurn(grown);
+        const seeded = closeDeadAgents(feed.ref, closeBrokenTurn(grown));
         // Режим, который хост уже сверил по подвалу (`noteMode`), свежее записи журнала.
         const state = withMcpCalls(feed, { ...seeded, permissionMode: feed.state.permissionMode ?? seeded.permissionMode });
         feed.state = state;
@@ -1840,6 +1841,7 @@ export function createFeedService(
           if (followUps.length) replayed = settleCards(replayed, 'stale', at(), followUps.map(card => card.cardId)).state;
           replayed = closeBrokenTurn(replayed);
         }
+        replayed = closeDeadAgents(feed.ref, replayed);
         // Журнал не содержит карточек по экрану: сохраняем их вместе с id, уже показанными в Chat.
         const terminalCards = feed.state.items.filter((item) => isCard(item) && 'via' in item && item.via === 'terminal' && !isCodexFollowUp(item));
         const state = withMcpCalls(feed, terminalCards.length === 0 ? replayed : {
@@ -2301,6 +2303,11 @@ export function createFeedService(
     return closeFeedTurn({ ...state, turnStartedAt: startedAt }, endedAt, { interrupted: true }).state;
   }
 
+  /** Агент из журнала, начатый раньше живого процесса сессии (или без него), уже не сообщит о конце. */
+  function closeDeadAgents(ref: SessionRef, state: FeedState): FeedState {
+    return failDeadAgents(state, state.items.at(-1)?.at ?? at(), deps.pty.get(ref)?.startedAt);
+  }
+
   /**
    * Записи журнала; `null` — читать нельзя или нечего: путь не абсолютный или вне корней истории
    * Claude Code, файла нет или это не обычный файл (ссылка, FIFO). Проверки — до открытия файла.
@@ -2642,7 +2649,7 @@ export function createFeedService(
       return;
     }
     const prompt = state.items.findLast((item) => item.kind === 'prompt');
-    commit(feed, closeFeedTurn(feed.state, at(), { interrupted: true }));
+    commit(feed, closeFeedTurn(feed.state, at(), { interrupted: true, agents: 'foreground' }));
     if (prompt === undefined || prompt.kind !== 'prompt') return;
     const screen = deps.pty.screenText(feed.ref);
     // A draft of the owner in the field may look like the returned prompt (a long paste is a label too): it proves nothing.
@@ -2684,7 +2691,7 @@ export function createFeedService(
     const latest = records === null ? null : lastInterrupt(records);
     if (latest !== null && latest > started) {
       const prompt = seen.items.findLast((item) => item.kind === 'prompt');
-      if (seen.turnStartedAt !== null) commit(feed, closeFeedTurn(seen, at(), { interrupted: true }));
+      if (seen.turnStartedAt !== null) commit(feed, closeFeedTurn(seen, at(), { interrupted: true, agents: 'foreground' }));
       if (prompt?.kind === 'prompt') restProven(feed, prompt.text, pid);
       return;
     }
@@ -3000,7 +3007,7 @@ export function createFeedService(
     const time = at();
     commit(feed, settleCards(feed.state, 'stale', time));
     pending.settle(feed.ref);
-    commit(feed, closeFeedTurn(feed.state, time));
+    commit(feed, closeFeedTurn(feed.state, time, { agents: 'all' }));
     // Процесс ушёл: лента закрытой сессии больше никому не нужна.
     evictIfIdle(feed);
   });
@@ -3053,7 +3060,7 @@ export function createFeedService(
           const latest = lastInterrupt(records);
           if (latest === null || latest <= started) continue;
           const prompt = feed.state.items.findLast((item) => item.kind === 'prompt');
-          commit(feed, closeFeedTurn(feed.state, at(), { interrupted: true }));
+          commit(feed, closeFeedTurn(feed.state, at(), { interrupted: true, agents: 'foreground' }));
           const pid = deps.pty.get(feed.ref)?.pid;
           if (prompt?.kind === 'prompt' && pid !== undefined) restProven(feed, prompt.text, pid);
         }

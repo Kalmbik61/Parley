@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { isHookNoise } from './noise.js';
+import { applyCodexHookEvent } from './codex/apply-codex-hook.js';
 import {
   applyDecision,
   applyHookEvent,
@@ -1617,5 +1618,68 @@ describe('пароль browser_auth в ленте закрыт', () => {
     const state = events.reduce<FeedState>((current, event) => applyHookEvent(current, event, AT).state, emptyFeedState());
     expect(JSON.stringify(state)).not.toContain('pass-9c1e');
     expect(state.items.find((item) => item.kind === 'permission')).toMatchObject({ toolUseId: 'u1', state: 'elsewhere' });
+  });
+});
+
+describe('agents do not stay running', () => {
+  const AT = '2026-10-01T10:00:00.000Z';
+  const run = (events: Record<string, unknown>[], from = emptyFeedState()): FeedState =>
+    events.reduce<FeedState>((state, ev) => applyHookEvent(state, ev, AT).state, from);
+  const spawn = (id: string, background = false) => [
+    { hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_use_id: `t-${id}`, tool_input: { prompt: 'p', ...(background ? { run_in_background: true } : {}) } },
+    { hook_event_name: 'SubagentStart', agent_id: id, agent_type: 'general-purpose' },
+  ];
+  const statuses = (state: FeedState) => ofKind(state.items, 'agent').map((agent) => [agent.agentId, agent.status]);
+  const listed = (...ids: string[]) => ids.map((id) => ({ id, type: 'subagent', status: 'running' }));
+  const two = () => run([{ hook_event_name: 'UserPromptSubmit', prompt: 'go' }, ...spawn('fg'), ...spawn('bg', true)]);
+
+  it('a `stopped` task notification fails the card', () => {
+    const state = run([{
+      hook_event_name: 'UserPromptSubmit',
+      prompt: '<task-notification><task-id>bg</task-id><status>stopped</status></task-notification>',
+    }], two());
+    expect(statuses(state)).toEqual([['fg', 'running'], ['bg', 'failed']]);
+  });
+
+  it('a parent Stop finishes the agents missing from the snapshot and keeps the listed one', () => {
+    const state = run([{ hook_event_name: 'Stop', background_tasks: listed('bg') }], two());
+    expect(statuses(state)).toEqual([['fg', 'done'], ['bg', 'running']]);
+  });
+
+  it('a Stop without a snapshot says nothing about the agents', () => {
+    const state = run([{ hook_event_name: 'Stop' }], two());
+    expect(statuses(state)).toEqual([['fg', 'running'], ['bg', 'running']]);
+  });
+
+  it('StopFailure without a snapshot fails only the foreground agents', () => {
+    const state = run([{ hook_event_name: 'StopFailure', error: 'rate_limit' }], two());
+    expect(statuses(state)).toEqual([['fg', 'failed'], ['bg', 'running']]);
+  });
+
+  it.each([
+    { hook_event_name: 'SessionEnd', reason: 'other' },
+    { hook_event_name: 'SessionStart', source: 'resume' },
+  ])('$hook_event_name fails every running agent', (event) => {
+    expect(statuses(run([event], two()))).toEqual([['fg', 'failed'], ['bg', 'failed']]);
+  });
+
+  it('a compaction restart keeps the agents', () => {
+    const state = run([{ hook_event_name: 'SessionStart', source: 'compact' }], two());
+    expect(statuses(state)).toEqual([['fg', 'running'], ['bg', 'running']]);
+  });
+
+  it('an interrupted turn fails foreground agents; a process exit fails all', () => {
+    expect(statuses(closeFeedTurn(two(), AT, { interrupted: true, agents: 'foreground' }).state))
+      .toEqual([['fg', 'failed'], ['bg', 'running']]);
+    expect(statuses(closeFeedTurn(two(), AT, { agents: 'all' }).state))
+      .toEqual([['fg', 'failed'], ['bg', 'failed']]);
+    expect(statuses(closeFeedTurn(two(), AT).state)).toEqual([['fg', 'running'], ['bg', 'running']]);
+  });
+
+  it('a Codex agent outlives the parent turn', () => {
+    let state = applyCodexHookEvent(emptyFeedState(), { hook_event_name: 'UserPromptSubmit', prompt: 'go' }, AT).state;
+    state = applyCodexHookEvent(state, { hook_event_name: 'SubagentStart', agent_id: 'cx', agent_type: 'worker' }, AT).state;
+    state = applyCodexHookEvent(state, { hook_event_name: 'Stop' }, AT).state;
+    expect(statuses(state)).toEqual([['cx', 'running']]);
   });
 });
