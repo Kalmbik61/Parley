@@ -9,10 +9,16 @@ import type { roomPlanLinks } from './plan-links.js';
 export function PlanSection({
   plan,
   links,
+  working,
+  finished,
   onOpenRoom,
 }: {
   plan: AgentPlan | null;
   links: ReturnType<typeof roomPlanLinks>;
+  /** Сессия работает: только тогда пункт `in_progress` крутится. */
+  working: boolean;
+  /** Сессия закончила с итогом `done`. */
+  finished: boolean;
   onOpenRoom: (roomId: string) => void;
 }): JSX.Element {
   const summary = plan === null ? null : planSummary(plan);
@@ -26,6 +32,9 @@ export function PlanSection({
           ? S.agentsPanel.plan
           : `${S.agentsPanel.plan} · ${summary.done}/${summary.total}`}
       </h3>
+      {!working && finished && summary !== null && summary.done < summary.total ? (
+        <p className="text-xs text-muted-foreground">{S.agentsPanel.planUnfinished}</p>
+      ) : null}
       {plan?.partial ? (
         <p className="text-xs text-muted-foreground">{S.agentsPanel.planIncomplete}</p>
       ) : null}
@@ -46,7 +55,7 @@ export function PlanSection({
       ) : null}
       <ul className="flex min-w-0 flex-col gap-2">
         {plan?.items.map((item, index) => (
-          <PlanItemRow key={item.id ?? index} item={item} />
+          <PlanItemRow key={item.id ?? index} item={item} working={working} />
         ))}
       </ul>
       {plan != null && plan.omitted > 0 ? (
@@ -56,21 +65,17 @@ export function PlanSection({
   );
 }
 
-function PlanItemRow({ item }: { item: AgentPlanItem }): JSX.Element {
+function PlanItemRow({ item, working }: { item: AgentPlanItem; working: boolean }): JSX.Element {
   const [open, setOpen] = useState(item.status === 'in_progress');
   useEffect(() => {
     if (item.status === 'in_progress') setOpen(true);
   }, [item.status]);
-  const Icon =
-    item.status === 'completed'
-      ? CheckCircle2
-      : item.status === 'in_progress'
-        ? LoaderCircle
-        : Circle;
+  const spins = working && item.status === 'in_progress';
+  const Icon = item.status === 'completed' ? CheckCircle2 : spins ? LoaderCircle : Circle;
   const label = (
     <>
       <Icon
-        className={`mt-0.5 size-3.5 shrink-0${item.status === 'in_progress' ? ' animate-spin' : ''}`}
+        className={`mt-0.5 size-3.5 shrink-0${spins ? ' animate-spin' : ''}`}
         aria-hidden="true"
       />
       <span className="min-w-0 break-words">{item.subject}</span>

@@ -61,7 +61,7 @@ export interface FakeFeedDeps {
   /** Строки экрана терминала, которые отдаёт `pty.screenText`. */
   setScreen(lines: string[]): void;
   /** Процесс сессии: `null` — не запущен; `draft` — человек набирает в терминале. */
-  setProcess(process: { pid: number; draft?: boolean } | null): void;
+  setProcess(process: { pid: number; draft?: boolean; startedAt?: number } | null): void;
 }
 
 type FakeEntry = { projectPath: string; map: { work: { id: string }; sessions: unknown[] } };
@@ -98,7 +98,7 @@ export function fakeFeedDeps(initial: FakeSession[] = [{ ref: REF }]): FakeFeedD
   const worksListeners = new Set<WorksListener>();
   const writes: string[] = [];
   let screen: string[] = [];
-  let process: { pid: number; draft?: boolean } | null = { pid: 1 };
+  let process: { pid: number; draft?: boolean; startedAt?: number } | null = { pid: 1 };
   const log = silentLog();
   const deps = {
     host: { log },
@@ -144,7 +144,7 @@ export function fakeFeedDeps(initial: FakeSession[] = [{ ref: REF }]): FakeFeedD
     },
     pty: {
       get: () =>
-        process === null ? undefined : { pid: process.pid, hasDraft: () => process?.draft === true },
+        process === null ? undefined : { pid: process.pid, startedAt: process.startedAt ?? 0, hasDraft: () => process?.draft === true },
       write: (_ref: SessionRef, data: string) => {
         writes.push(data);
       },

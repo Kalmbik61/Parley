@@ -19,6 +19,8 @@ it('expands the current item, toggles descriptions, and leaves plain items unexp
         item('Plain', 'pending'),
       ])}
       links={[]}
+      working
+      finished={false}
       onOpenRoom={vi.fn()}
     />,
   );
@@ -34,6 +36,8 @@ it('opens the linked room and exposes its scope', () => {
     <PlanSection
       plan={plan([])}
       links={[{ roomId: 'r-01', planId: 'pl-01', itemId: 2, title: 'Implement', scope: 'Backend' }]}
+      working
+      finished={false}
       onOpenRoom={open}
     />,
   );
@@ -46,6 +50,8 @@ it('uses the saved full summary and shows omitted items', () => {
     <PlanSection
       plan={plan(Array.from({ length: 60 }, (_, i) => item(String(i), 'completed')))}
       links={[]}
+      working
+      finished={false}
       onOpenRoom={vi.fn()}
     />,
   );
@@ -61,6 +67,8 @@ it('keeps the original current item beyond the display limit', () => {
         ),
       )}
       links={[]}
+      working
+      finished={false}
       onOpenRoom={vi.fn()}
     />,
   );
@@ -68,7 +76,7 @@ it('keeps the original current item beyond the display limit', () => {
 });
 it('warns for partial history without an exact total', () => {
   render(
-    <PlanSection plan={plan([item('Done', 'completed')], true)} links={[]} onOpenRoom={vi.fn()} />,
+    <PlanSection plan={plan([item('Done', 'completed')], true)} links={[]} working finished={false} onOpenRoom={vi.fn()} />,
   );
   expect(screen.getByText('Plan')).toBeTruthy();
   expect(screen.getByText('Plan may be incomplete')).toBeTruthy();
@@ -77,7 +85,7 @@ it('warns for partial history without an exact total', () => {
 
 it('expands when an existing item starts and preserves manual toggles on ordinary updates', () => {
   const view = (status: AgentPlanItem['status'], description = 'Details') => (
-    <PlanSection plan={plan([item('Work', status, description)])} links={[]} onOpenRoom={vi.fn()} />
+    <PlanSection plan={plan([item('Work', status, description)])} links={[]} working finished={false} onOpenRoom={vi.fn()} />
   );
   const { rerender } = render(view('pending'));
   expect(screen.queryByText('Details')).toBeNull();
@@ -95,8 +103,21 @@ it('expands when an existing item starts and preserves manual toggles on ordinar
 
 it('shows room assignments and an honest empty state before personal steps exist', () => {
   const open = vi.fn();
-  render(<PlanSection plan={null} links={[{ roomId: 'r-01', planId: 'pl-01', itemId: 1, title: 'Build', scope: 'Scope' }]} onOpenRoom={open} />);
+  render(<PlanSection plan={null} links={[{ roomId: 'r-01', planId: 'pl-01', itemId: 1, title: 'Build', scope: 'Scope' }]} working finished={false} onOpenRoom={open} />);
   expect(screen.getByText(/No personal steps published yet/)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'pl-01 · item 1: Build' }));
   expect(open).toHaveBeenCalledWith('r-01');
+});
+
+it.each([
+  { working: true, finished: false, items: ['in_progress'], spins: true, note: false },
+  { working: false, finished: false, items: ['in_progress'], spins: false, note: false },
+  { working: false, finished: true, items: ['completed', 'in_progress'], spins: false, note: true },
+  { working: false, finished: true, items: ['completed'], spins: false, note: false },
+] as const)('working=$working finished=$finished $items', ({ working, finished, items, spins, note }) => {
+  const { container } = render(
+    <PlanSection plan={plan(items.map((status, i) => item(String(i), status)))} links={[]} working={working} finished={finished} onOpenRoom={vi.fn()} />,
+  );
+  expect(container.querySelector('.animate-spin') !== null).toBe(spins);
+  expect(screen.queryByText('Session finished; unfinished steps were not marked done') !== null).toBe(note);
 });

@@ -16,6 +16,8 @@ import {
   agentByToolUse,
   applyAgentResponse,
   applyTaskNotification,
+  closeAgents,
+  closeByNotification,
   blocksText,
   emptyFeedState,
   finishAgent,
@@ -94,6 +96,7 @@ function onUserText(draft: FeedDraft, text: string, images: number, at: string):
     )) {
       if (tool.status === 'running') draft.put({ ...tool, status: 'rejected', endedAt: at });
     }
+    closeAgents(draft, at, 'failed', (agent) => !agent.background);
     // Прерванный ход кончается чертой `interrupted`: записи конца хода у него нет, и без черты
     // окно считало бы ход идущим (Stop, Queue). Длительность журнал не даёт.
     draft.put({ id: draft.nextId('turn'), at, kind: 'turn', durationMs: null, interrupted: true });
@@ -163,6 +166,25 @@ function onToolResult(
   const finished = finishTool(tool, status, responseOf(toolUseResult, block['content']), at);
   draft.put(finished);
   if (mail) putMail(draft, finished);
+}
+
+/**
+ * Конец агента, пришедший посреди хода: `queued_command` с уведомлением или напоминание о законченных агентах
+ * (уведомление после преамбулы). Карточка закрывается без `notice` — живая лента его тоже не показывает.
+ */
+function onAgentAttachment(draft: FeedDraft, attachment: unknown, at: string): void {
+  if (!isRecord(attachment)) return;
+  let text: unknown;
+  if (attachment['type'] === 'queued_command' && attachment['commandMode'] === 'task-notification') {
+    text = attachment['prompt'];
+  } else if (attachment['type'] === 'critical_system_reminder' && attachment['finishedAgents'] === true) {
+    text = attachment['content'];
+  }
+  if (typeof text !== 'string') return;
+  for (const [block] of text.matchAll(/<task-notification>[\s\S]*?<\/task-notification>/g)) {
+    const note = parseTaskNotification(block);
+    if (note !== null) closeByNotification(draft, note, at);
+  }
 }
 
 /** Контекст хука `UserPromptSubmit` с письмами хоста; прочие вложения (SessionStart и др.) в ленту не идут. */
@@ -294,8 +316,9 @@ export function feedFromTranscript(
       } else {
         draft.put({ id: `turn:${uuid}`, at, kind: 'turn', durationMs });
       }
-    } else if (mail && record.type === 'attachment') {
-      onAttachment(draft, raw['attachment'], at, journal);
+    } else if (record.type === 'attachment') {
+      onAgentAttachment(draft, raw['attachment'], at);
+      if (mail) onAttachment(draft, raw['attachment'], at, journal);
     } else if (record.type === 'permission-mode') {
       const mode = raw['permissionMode'];
       if (typeof mode === 'string' && mode !== '') draft.permissionMode = mode;

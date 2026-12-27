@@ -1001,15 +1001,22 @@ describe('контекст участника (спека 2026-10-15, 3.2)', () 
 
 describe('buildRoomModel — agent plan', () => {
   const item = (status: AgentPlanItem['status'], subject: string = status): AgentPlanItem => ({ id: null, subject, status, description: null, activeForm: null });
-  const planned = (items: AgentPlanItem[], lifecycle: WorkSession['lifecycle'] = 'active') => {
+  const planned = (items: AgentPlanItem[], lifecycle: WorkSession['lifecycle'] = 'active', activity: 'working' | 'idle' | 'blocked' = 'working') => {
     const plan = capPlan({ items, explanation: null, partial: false, updatedAt: '2026-10-18T00:00:00Z' });
-    const live = makeActivity(REF('s-01'), 'working', { metrics: { tokensIn: null, tokensOut: null, durationMs: null, unread: 0, subagents: 0, model: null, plan } });
+    const live = makeActivity(REF('s-01'), activity, { metrics: { tokensIn: null, tokensOut: null, durationMs: null, unread: 0, subagents: 0, model: null, plan } });
     return build(entryOf({ sessions: [makeSession('s-01', 'agent', { lifecycle })] }), activityMap([live])).participants[0]!;
   };
   it('uses current, then next, and falls back when all steps are completed', () => {
     expect(planned([item('pending'), item('in_progress', 'Current')]).planLine).toEqual({ kind: 'current', text: '▸ Current' });
     expect(planned([item('completed'), item('pending', 'Next')]).planLine).toEqual({ kind: 'next', text: 'Next: Next' });
     expect(planned([item('completed')]).planLine).toBeNull();
+  });
+  it('an idle or finished session has no current or next line', () => {
+    for (const items of [[item('in_progress')], [item('pending')]]) {
+      expect(planned(items, 'active', 'idle').planLine).toBeNull();
+      expect(planned(items, 'sleeping').planLine).toBeNull();
+      expect(planned(items, 'active', 'blocked').planLine).not.toBeNull();
+    }
   });
   it('retains plans for sleeping and closed participants', () => {
     for (const lifecycle of ['sleeping', 'closed'] as const) expect(planned([item('pending')], lifecycle).plan).not.toBeNull();
