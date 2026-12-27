@@ -194,10 +194,14 @@ function describeCommand(childrenOf: ReadonlyMap<number, PsRow[]>, command: PsRo
   };
 }
 
+/** pid вместе с временем старта: занявший освободившийся номер даёт другой ключ. */
+const memberKey = (row: PsRow): string => `${row.pid} ${row.started}`;
+
 /** Команды одной сессии вместе с тем, что наружу не уходит. */
 interface Command {
   process: MonitoredProcess;
-  started: string;
+  /** Кто сейчас в группе команды (`memberKey`): по ним после `SIGTERM` узнаётся, осталось ли кого добить. */
+  members: ReadonlySet<string>;
 }
 
 type Listener = (ref: SessionRef, snapshot: ProcessSnapshot | null) => void;
@@ -224,10 +228,11 @@ export interface ProcessMonitor {
   /** Немедленный опрос вне расписания; если опрос уже идёт, ждёт его завершения. */
   refresh(): Promise<void>;
   /**
-   * Останавливает команду сессии вместе с её группой: `SIGTERM`, через `killAfterMs` — `SIGKILL`, если она
-   * жива. pid клиента сам ничего не разрешает: перед каждым сигналом свежий опрос должен показать его
-   * корнем останавливаемой команды именно этой сессии. `elapsed` — что видел клиент: процесс моложе —
-   * уже другой. `false` — сигнала не было или исход неизвестен.
+   * Останавливает команду сессии вместе с её группой: `SIGTERM`, через `killAfterMs` — `SIGKILL`, если жив
+   * хоть один из тех, кто был в группе. pid клиента сам ничего не разрешает: перед `SIGTERM` свежий опрос
+   * должен показать его корнем останавливаемой команды именно этой сессии, перед `SIGKILL` — в группе
+   * прежний процесс (пока он жив, номер группы не переиспользуется). `elapsed` — что видел клиент: процесс
+   * моложе — уже другой. `false` — сигнала не было или исход неизвестен.
    */
   stopCommand(ref: SessionRef, pid: number, elapsed?: string): Promise<boolean>;
   /** Останавливает опрос, снимает таймер и всех подписчиков. */
@@ -358,13 +363,18 @@ export function createProcessMonitor(deps: ProcessMonitorDeps): ProcessMonitor {
     return marked;
   }
 
+  /** Свежая таблица процессов; `null` — `ps` не ответил. */
+  async function psRows(): Promise<PsRow[] | null> {
+    const output = await runPs(PS_ARGS);
+    return output === null ? null : parsePsRows(output);
+  }
+
   /**
    * Свежий опрос: команды каждой из `wanted` по ключу сессии, `null` — данных нет. PTY перечитываются после
    * `ps`: вышедший, пока он шёл, в ответ не попадает.
    */
   async function collect(wanted: (handle: PtyHandle) => boolean): Promise<Array<{ handle: PtyHandle; commands: Command[] | null }>> {
-    const output = await runPs(PS_ARGS);
-    const rows = output === null ? null : parsePsRows(output);
+    const rows = await psRows();
     if (rows === null) return deps.livePtys().filter(wanted).map((handle) => ({ handle, commands: null }));
 
     const childrenOf = childrenByParent(rows);
@@ -381,7 +391,10 @@ export function createProcessMonitor(deps: ProcessMonitorDeps): ProcessMonitor {
       }
       const cliGroup = rows.find((row) => row.pid === handle.pid)?.pgid;
       const commands = roots
-        .map((row) => ({ process: describeCommand(childrenOf, row, handle.pid, cliGroup), started: row.started }))
+        .map((row) => ({
+          process: describeCommand(childrenOf, row, handle.pid, cliGroup),
+          members: new Set(rows.filter((other) => other.pgid === row.pid).map(memberKey)),
+        }))
         .sort((a, b) => a.process.pid - b.process.pid);
       return { handle, commands };
     });
@@ -429,11 +442,11 @@ export function createProcessMonitor(deps: ProcessMonitorDeps): ProcessMonitor {
     if (!signalGroup(pid, 'SIGTERM')) return false;
 
     await new Promise<void>((resolve) => setTimeout(resolve, killAfterMs));
-    const current = await commandsNow(ref);
-    if (current === null) return false;
-    const survivor = current.find((command) => command.process.pid === pid);
-    if (survivor === undefined || survivor.started !== target.started) return true;
-    return survivor.process.stoppable && signalGroup(pid, 'SIGKILL');
+    // Не только корень: оболочка выходит по `SIGTERM`, а потомок может его не слушать.
+    const rows = await psRows();
+    if (rows === null) return false;
+    const survived = rows.some((row) => row.pgid === pid && target.members.has(memberKey(row)));
+    return !survived || signalGroup(pid, 'SIGKILL');
   }
 
   return {

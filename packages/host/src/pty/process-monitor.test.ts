@@ -42,7 +42,7 @@ interface FakeChild extends EventEmitter {
  */
 function fakeSpawn(options: {
   output?: string | (() => string);
-  code?: number;
+  code?: number | (() => number);
   closes?: boolean;
   delayMs?: number;
   throws?: boolean;
@@ -62,7 +62,8 @@ function fakeSpawn(options: {
         ? (args.at(-1) ?? '').split(',').map((pid) => `${pid.padStart(6)} ${options.argv?.[Number(pid)] ?? WRAPPER}`).join('\n')
         : main);
       child.stdout.push(null);
-      child.stdout.once('end', () => child.emit('close', (askArgv ? options.argvCode : options.code) ?? 0));
+      const code = askArgv ? options.argvCode : typeof options.code === 'function' ? options.code() : options.code;
+      child.stdout.once('end', () => child.emit('close', code ?? 0));
     };
     if (options.closes !== false) {
       // Задержка — только у главного `ps`: второй отвечает сразу.
@@ -333,7 +334,7 @@ describe('остановка команды', () => {
   const all = [cli, command, child, git, follower, otherCli, otherCommand];
 
   /** Монитор на поддельном `ps`: `world.rows` меняется по ходу теста, сигналы только записываются. */
-  function setup(rows: Row[] = all, options: { code?: number; argvCode?: number } = {}) {
+  function setup(rows: Row[] = all, options: { code?: number | (() => number); argvCode?: number } = {}) {
     const world = { rows, handles: [handle('s-1', 10), handle('s-2', 50)] };
     const fake = fakeSpawn({ output: () => psOutput(world.rows), argv: { 30: '/bin/sh -c git fsmonitor--daemon run' }, ...options });
     const kill = vi.fn<(pid: number, signal?: string | number) => true>(() => true);
@@ -378,18 +379,31 @@ describe('остановка команды', () => {
   });
 
   it.each([
-    ['вышла', [cli] as Row[]],
+    ['никого не осталось', [cli] as Row[]],
     ['номер занят другой командой', [cli, [20, 10, 'zsh', { started: 'Sun Dec  6 10:05:00 2026' }]] as Row[]],
-  ])('после TERM команда %s — KILL нет', async (_case, after) => {
+    ['в группе только чужие pid и lstart', [cli, [99, 1, 'python', { pgid: 20 }], [21, 1, 'sleep', { pgid: 20, started: 'Sun Dec  6 10:05:00 2026' }]] as Row[]],
+    ['прежний потомок уже в другой группе', [cli, [21, 1, 'sleep']] as Row[]],
+  ])('после TERM %s — KILL нет', async (_case, after) => {
     const { world, monitor, kill } = setup();
     kill.mockImplementation(() => { world.rows = after; return true; });
     await expect(monitor.stopCommand(ref('s-1'), 20)).resolves.toBe(true);
     expect(kill.mock.calls).toEqual([[-20, 'SIGTERM']]);
   });
 
-  it('после TERM у сессии другой PTY — KILL нет и успеха не объявлено', async () => {
+  it.each([
+    ['оболочка вышла, потомок остался в группе', (world: ReturnType<typeof setup>['world']) => { world.rows = [cli, [21, 1, 'sleep', { pgid: 20 }]]; }],
+    ['PTY сессии вышел, а группа жива', (world: ReturnType<typeof setup>['world']) => { world.handles = []; }],
+  ])('после TERM %s — KILL группе', async (_case, change) => {
     const { world, monitor, kill } = setup();
-    kill.mockImplementation(() => { world.handles = []; return true; });
+    kill.mockImplementationOnce(() => { change(world); return true; });
+    await expect(monitor.stopCommand(ref('s-1'), 20)).resolves.toBe(true);
+    expect(kill.mock.calls).toEqual([[-20, 'SIGTERM'], [-20, 'SIGKILL']]);
+  });
+
+  it('после TERM ps не ответил — KILL нет и успеха не объявлено', async () => {
+    let code = 0;
+    const { monitor, kill } = setup(all, { code: () => code });
+    kill.mockImplementation(() => { code = 1; return true; });
     await expect(monitor.stopCommand(ref('s-1'), 20)).resolves.toBe(false);
     expect(kill.mock.calls).toEqual([[-20, 'SIGTERM']]);
   });
@@ -426,19 +440,32 @@ describe('остановка команды', () => {
 // Настоящие сигналы — только группе, которую этот же тест и запустил.
 describe.skipIf(process.platform === 'win32')('остановка настоящего дерева sh → sleep', () => {
   it.each([
-    ['выходит по TERM', ''],
-    ['не слушает TERM и получает KILL', "trap '' TERM; "],
-  ])('команда %s: в группе не остаётся никого', async (_case, trap) => {
+    ['выходит по TERM', 'sleep 30 & wait', ['SIGTERM']],
+    ['вся не слушает TERM', "trap '' TERM; sleep 30 & wait", ['SIGTERM', 'SIGKILL']],
+    ['выходит по TERM, а потомок его не слушает', "(trap '' TERM; exec sleep 30) & wait", ['SIGTERM', 'SIGKILL']],
+  ])('команда %s: в группе не остаётся никого', async (_case, body, signals) => {
     const { spawn: realSpawn, execFileSync } = await import('node:child_process');
-    const child = realSpawn('sh', ['-c', `: /shell-snapshots/snapshot-test; ${trap}sleep 30 & wait`], { stdio: 'ignore', detached: true });
+    const child = realSpawn('sh', ['-c', `: /shell-snapshots/snapshot-test; ${body}`], { stdio: 'ignore', detached: true });
     const group = child.pid as number;
-    const members = (): number =>
-      execFileSync('ps', ['-axo', 'pgid=']).toString().split('\n').filter((line) => Number(line) === group).length;
-    const monitor = createProcessMonitor({ log: silentLog(), livePtys: () => [handle('s-1', process.pid)], killAfterMs: 500 });
+    const members = (): string[] =>
+      execFileSync('ps', ['-axo', 'pgid=,ucomm=']).toString().split('\n')
+        .map((line) => line.trim().split(/\s+/))
+        .filter(([pgid]) => Number(pgid) === group)
+        .map(([, name]) => name as string);
+    const sent: unknown[] = [];
+    const kill = ((pid: number, signal: NodeJS.Signals) => {
+      expect(pid).toBe(-group);
+      sent.push(signal);
+      return process.kill(pid, signal);
+    }) as typeof process.kill;
+    const monitor = createProcessMonitor({ log: silentLog(), livePtys: () => [handle('s-1', process.pid)], kill, killAfterMs: 500 });
     try {
-      await vi.waitFor(() => expect(members()).toBe(2), { timeout: 5000 });
+      // `sleep` в списке — значит `trap` уже поставлен.
+      await vi.waitFor(() => expect(members()).toEqual(expect.arrayContaining(['sleep'])), { timeout: 5000 });
+      expect(members()).toHaveLength(2);
       await expect(monitor.stopCommand(ref('s-1'), group)).resolves.toBe(true);
-      await vi.waitFor(() => expect(members()).toBe(0), { timeout: 5000 });
+      await vi.waitFor(() => expect(members()).toEqual([]), { timeout: 5000 });
+      expect(sent).toEqual(signals);
     } finally {
       monitor.stop();
       try { process.kill(-group, 'SIGKILL'); } catch { /* уже нет */ }
