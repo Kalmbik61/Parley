@@ -63,6 +63,16 @@ describe('TaskWork', () => {
     expect(screen.getByRole('tab', { name: new RegExp(S.flow.team.full.log) }).textContent).toBe(`${S.flow.team.full.log} 2`);
   });
 
+  it('у попытки — её поставщик и модель, а не нынешние агента', async () => {
+    useFeedStore.setState({ open: vi.fn(), close: vi.fn() });
+    const ran = { ...view, agents: [{ ...view.agents[0]!, vendor: 'Claude', model: 'opus' }], attempts: [{ ...view.attempts[0]!, vendor: 'Codex', model: 'gpt-6-luna' }] };
+    render(<TaskTeam bridge={{ call: vi.fn(async (method: string) => (method === 'tasks.flow.get' ? ran : { projectId: task.projectId, nextAfter: null, events: [] })) } as never}
+      projectPath="/p" task={task} seq={1} wide />);
+    await screen.findAllByText('Developer');
+    expect(document.querySelector('[data-stage="develop"]')?.textContent).toContain('Codex · gpt-6-luna');
+    expect(document.body.textContent).not.toContain('Claude · gpt-6-luna');
+  });
+
   it('новый этап не переоткрывает ленты прежних: их помощники не выгружаются', async () => {
     const open = vi.fn(); const close = vi.fn();
     useFeedStore.setState({ open, close });

@@ -318,9 +318,10 @@ describe('остановки', () => {
     await submit(develop, {}, DONE);
     const test = await stage(runId, 'test');
     const view = await open.call('tasks.flow.get', { projectId, taskId });
+    // Поставщик — свой у попытки (Codex): у агента с тех пор он мог смениться.
     expect(view.attempts).toEqual([
-      { id: develop, stage: 'develop', part: '', state: 'finished', agent: 'parley:dev', model: 'm-1', copyPath: `/copies/${develop}`, workId: 'w-9', sessionId: develop, reason: null },
-      { id: test, stage: 'test', part: '', state: 'running', agent: 'parley:dev', model: 'm-1', copyPath: `/copies/${test}`, workId: 'w-9', sessionId: test, reason: null },
+      { id: develop, stage: 'develop', part: '', state: 'finished', agent: 'parley:dev', vendor: 'Codex', model: 'm-1', copyPath: `/copies/${develop}`, workId: 'w-9', sessionId: develop, reason: null },
+      { id: test, stage: 'test', part: '', state: 'running', agent: 'parley:dev', vendor: 'Codex', model: 'm-1', copyPath: `/copies/${test}`, workId: 'w-9', sessionId: test, reason: null },
     ]);
     expect(view.result).toBe(`Done ${develop}`);
     // Агент разбора из списка пропал, но свою работу сделал.

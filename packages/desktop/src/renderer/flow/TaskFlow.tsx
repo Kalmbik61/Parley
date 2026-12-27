@@ -54,7 +54,7 @@ export interface TaskFlowProps {
   run: Pick<FlowRun, 'state' | 'waitReason' | 'waits' | 'stages' | 'headSha' | 'branch' | 'branchSha'> & Partial<Pick<FlowRun, 'releasedAt' | 'route'>>;
   criteriaVersion: number;
   /** Попытки текущего круга по времени. */
-  attempts: readonly (Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath'> & Partial<Pick<TaskFlowView['attempts'][number], 'part' | 'reason' | 'deliveryUnknown'>>)[];
+  attempts: readonly (Pick<FlowAttempt, 'id' | 'stage' | 'state' | 'agent' | 'model' | 'copyPath'> & Partial<Pick<TaskFlowView['attempts'][number], 'part' | 'reason' | 'deliveryUnknown' | 'vendor'>>)[];
   criteria: readonly Pick<FlowCriterion, 'id' | 'text' | 'removedAt'>[];
   /** По времени. */
   checks: readonly Pick<FlowCheck, 'criterionId' | 'verdict' | 'codeSha' | 'criteriaVersion' | 'expected' | 'actual'>[];
@@ -168,6 +168,10 @@ export function stageProgress<T extends Pick<FlowAttempt, 'stage' | 'state'>>(at
   return { work, attemptOf, stageState };
 }
 
+/** Поставщик и модель у названной попытки — её собственные: агента с тех пор могли перенастроить. Без попытки и у прежнего хоста — агента. */
+export const ranWith = (agent: Pick<TaskFlowAgent, 'vendor' | 'model'>, attempt?: { vendor?: string | undefined; model?: string | null } | undefined): string =>
+  attempt?.vendor === undefined ? `${agent.vendor} · ${attempt?.model ?? agent.model}` : `${attempt.vendor} · ${attempt.model ?? S.flow.team.defaultModel}`;
+
 export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, questions, result, returns = [], agents, actions = {}, full = false, scope = '', under }: TaskFlowProps): JSX.Element {
   const F = S.flow.team;
   /** Участников, реплики и выводы, у анализа и перед планом, показывает `Discussion`. */
@@ -200,12 +204,12 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
   const failure = (at: string): ReactNode => failed?.at === at
     && <p role="alert" className="m-0 text-xs text-destructive [overflow-wrap:anywhere]">{F.failed} {failed.text}</p>;
 
-  const agentLine = (id: string, model?: string | null): JSX.Element => {
+  const agentLine = (id: string, attempt?: { vendor?: string | undefined; model?: string | null }): JSX.Element => {
     const agent = agents.find(item => item.id === id);
     return (
       <span className="min-w-0">
         <span className="font-medium">{agent?.name ?? id}</span>
-        {agent !== undefined && <span className="text-xs text-muted-foreground"> · {agent.vendor} · {model ?? agent.model}</span>}
+        {agent !== undefined && <span className="text-xs text-muted-foreground"> · {ranWith(agent, attempt)}</span>}
       </span>
     );
   };
@@ -353,7 +357,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
 
       {run.state === 'working' && current?.stage !== 'discuss' && current?.stage !== 'findings' && (
         <p className="m-0 text-sm [overflow-wrap:anywhere]" data-flow-now>
-          {current === undefined ? F.preparing : <>{current.state === 'reserved' ? F.queued : F.now}: {agentLine(current.agent, current.model)}</>}
+          {current === undefined ? F.preparing : <>{current.state === 'reserved' ? F.queued : F.now}: {agentLine(current.agent, current)}</>}
         </p>
       )}
 
@@ -418,7 +422,7 @@ export function TaskFlow({ run, criteriaVersion, attempts, criteria, checks, que
               <li key={stage} data-stage={stage} data-stage-state={state} {...(state === 'now' ? { 'aria-current': 'step' as const } : {})}
                 className="flex min-w-0 flex-wrap items-baseline gap-x-2 border-t border-border py-1.5 text-sm">
                 <span className="w-28 shrink-0 font-medium">{stageName(stage)}</span>
-                <span className="min-w-0 flex-1 basis-40 [overflow-wrap:anywhere]">{agentLine(attempt?.agent ?? agent, attempt?.model)}</span>
+                <span className="min-w-0 flex-1 basis-40 [overflow-wrap:anywhere]">{agentLine(attempt?.agent ?? agent, attempt)}</span>
                 <span className="text-xs text-muted-foreground">{F.stageState[state]}</span>
               </li>
             );

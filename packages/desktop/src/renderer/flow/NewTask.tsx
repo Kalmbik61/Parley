@@ -146,7 +146,7 @@ export interface NewTaskProps {
   workspaces: readonly { id: string; title: string }[];
   /** Цель и цикл страницы, с которой открыли форму. */
   preset?: { goalId?: string; cycleId?: string } | undefined;
-  /** Почему «A team» сейчас нельзя; нет — можно. */
+  /** Почему «A team» сейчас нельзя; пустая строка — причина ещё неизвестна; нет — можно. */
   teamUnavailable?: string | undefined;
   /** «Check before the start» выключен (§7.8): команда начинает без подтверждения. */
   teamStartsNow?: boolean | undefined;
@@ -350,7 +350,7 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
                 </button>
               ))}
             </div>
-            {teamUnavailable !== undefined && <p className="m-0 text-xs text-muted-foreground" data-team-reason>{teamUnavailable}</p>}
+            {!!teamUnavailable && <p className="m-0 text-xs text-muted-foreground" data-team-reason>{teamUnavailable}</p>}
           </div>
           {onCreateAgent !== undefined && (noTeam || (who === 'agent' && agents.length === 0)) && (
             <Button type="button" size="sm" variant="outline" className="self-start" data-create-agent="" onClick={onCreateAgent}>{N.createAgent}</Button>
