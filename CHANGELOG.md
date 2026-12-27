@@ -4,6 +4,22 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## Unreleased
+
+### Added
+
+- **Stop a running shell command from the chat.** The list behind the "N shell" chip has a stop button for each command. It ends the command together with everything it started
+
+### Changed
+
+- **The room message field looks like the chat one.** Attach and microphone are on the left, Send is on the right and is off while there is nothing to send
+
+### Fixed
+
+- **Finished subagents no longer show as running.** Parley missed the end of a Claude Code subagent that finished in the middle of a turn, was stopped, was interrupted, or died with its session
+- **The plan of a session that is not working no longer spins.** If a finished session left steps open, the panel says that they were not marked done
+- **The "N shell" chip counts commands that run now.** Claude Code's own background git helpers are no longer counted, and one command counts as one, however many processes it starts
+
 ## 0.49.0
 
 ### Removed
