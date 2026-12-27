@@ -4,23 +4,9 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
-## Unreleased
+## 0.49.1
 
-### Added
-
-- **Stop a running shell command from the chat.** The list behind the "N shell" chip has a stop button for each command. It ends the command together with everything it started
-
-### Changed
-
-- **The room message field looks like the chat one.** Attach and microphone are on the left, Send is on the right and is off while there is nothing to send
-
-### Fixed
-
-- **Finished subagents no longer show as running.** Parley missed the end of a Claude Code subagent that finished in the middle of a turn, was stopped, was interrupted, or died with its session
-- **The plan of a session that is not working no longer spins.** If a finished session left steps open, the panel says that they were not marked done
-- **The "N shell" chip counts commands that run now.** Claude Code's own background git helpers are no longer counted, and one command counts as one, however many processes it starts
-
-## 0.49.0
+Version 0.49.0 was not published: everything prepared for it is in this release.
 
 ### Removed
 
@@ -52,6 +38,7 @@ All notable changes to Parley are documented in this file.
 - **Undo an acceptance.** After Accept you have eight seconds to take it back.
 - **Give a task to a team from a session.** Ask an agent and it hands the task to a team with `give_to_team`; starting and accepting stay yours. It can also tell you how far the team is. When Parley cannot confirm that you asked, only a suggestion is left in the backlog.
 - **Why a team waits.** A provider's usage limit is shown as a limit, with what the provider said and whether the reset time is known. An agent that has not begun its turn within a minute, for example on a folder trust or sign-in question, asks you to open its session.
+- **Stop a running shell command from the chat.** The list behind the "N shell" chip has a stop button for each command. It ends the command together with everything it started
 
 ### Changed
 
@@ -60,12 +47,16 @@ All notable changes to Parley are documented in this file.
 - **The CLI version no longer decides whether a session starts.** GLM, Qwen Code, OpenCode, Grok Build, providers with their own address and extra Claude accounts start on any version of their CLI, including one Parley cannot read. A CLI that rejects a flag or does not start shows its own answer. Features that only show more, such as Chat, still need their versions.
 - **Kimi 2.10 project trust.** Parley recognises the CLI's new question about trusting the project folder.
 - **Agents no longer check the CLI version.** A new agent starts as an ordinary session. Read-only runs and separate copies rely on what confines them (the start event of a Claude run, the Parley sandbox for the others), not on a version number. Claude on a subscription works in a separate copy only with a connected agent token, inside the Parley sandbox: run `claude setup-token` once and paste the token in Settings → Providers → Claude, or use an ordinary session. A schedule that cannot start for this reason pauses, and its history names the reason.
+- **The room message field looks like the chat one.** Attach and microphone are on the left, Send is on the right and is off while there is nothing to send
 
 ### Fixed
 
 - The board keeps updating by itself when an agent writes a card while the board is being read. Before, Parley could take this for a failure and stop live updates of that project until you pressed Refresh.
 - On macOS, a card written at the moment Parley starts watching another folder shows up on the board about a second later. Before, it could stay hidden until the next change.
 - **Closed sessions give their terminal back.** On macOS every session, sign-in or team stage that Parley started kept one terminal busy until Parley quit. The whole Mac has 511 of them, so after several days of work neither a new session nor the Terminal app could open. Parley now frees it at once.
+- **Finished subagents no longer show as running.** Parley missed the end of a Claude Code subagent that finished in the middle of a turn, was stopped, was interrupted, or died with its session
+- **The plan of a session that is not working no longer spins.** If a finished session left steps open, the panel says that they were not marked done
+- **The "N shell" chip counts commands that run now.** Claude Code's own background git helpers are no longer counted, and one command counts as one, however many processes it starts
 
 ## 0.48.0
 
