@@ -36,6 +36,7 @@ import {
   isHumanUnread,
   sessionAttention,
   sessionNeed,
+  sessionWorks,
   type Attention,
 } from '../../attention/derive.js';
 import { liveContext } from '../../lib/context-format.js';
@@ -305,9 +306,11 @@ export function buildRoomModel(input: RoomModelInput): RoomModel | null {
         : { doing: null, doingDetail: null, agents: [] };
     const plan = liveEntry?.metrics?.plan ?? null;
     const summary = plan === null ? null : planSummary(plan);
-    const planLine: ParticipantModel['planLine'] = summary?.current
+    // Закончившая и простаивающая сессия пункт не делает: строки «идёт» и «дальше» у неё нет.
+    const working = sessionWorks(session, live);
+    const planLine: ParticipantModel['planLine'] = working && summary?.current
       ? { kind: 'current', text: `▸ ${summary.current.subject}` }
-      : summary?.next
+      : working && summary?.next
         ? { kind: 'next', text: S.rooms.planNext(summary.next.subject) }
         : null;
     participants.push({

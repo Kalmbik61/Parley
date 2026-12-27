@@ -71,8 +71,8 @@ describe('белый список против запретного списка
     // Из ветки s-209 (обновление CLI провайдера из Parley): действие на Маке, телефону не открыто.
     // `providers.update` и `providers.checkUpdates` — в REMOTE_FORBIDDEN (спека Qwen, §4.4).
     'providers.skipUpdate',
-    // Процессы сессии для тулбара окна (PR #196): телефону пока не открыты.
-    'processes.subscribe', 'processes.unsubscribe',
+    // Процессы сессии для тулбара окна (PR #196) и остановка команды: телефону не открыты.
+    'processes.subscribe', 'processes.unsubscribe', 'processes.stop',
     // Состояние и настройки сессии Kimi Code доступны только в окне.
     'kimi.getState', 'kimi.setConfig',
     // Методы совместимости окна с нативным Kimi не открыты ни на одном удалённом этапе.

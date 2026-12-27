@@ -56,6 +56,7 @@ export {
   applyDecision,
   applyHookEvent,
   closeFeedTurn,
+  failDeadAgents,
   emptyFeedState,
   finishTool,
   newText,

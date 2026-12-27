@@ -23,7 +23,7 @@ import { createProcessesHandlers } from './processes.js';
 const ref = (sessionId: string): SessionRef => ({ projectPath: '/p', workId: 'w-01', sessionId });
 const S1 = ref('s-1');
 const S2 = ref('s-2');
-const HEADER = '  PID  PPID  %CPU %MEM    RSS     ELAPSED UCOMM';
+const HEADER = '  PID  PPID  PGID  %CPU %MEM    RSS     ELAPSED STARTED                      UCOMM';
 
 /** Дерево `ps`: корни PTY — pid 100 (s-1) и 200 (s-2); тест меняет `tree` между опросами. */
 let tree: Array<[number, number, string]>;
@@ -31,12 +31,16 @@ let psCalls: number;
 const INTERVAL_MS = 30;
 
 function psStub(): typeof spawn {
-  return vi.fn(() => {
+  return vi.fn((_command: string, args: string[]) => {
+    const askArgv = args.includes('pid=,args=');
     psCalls += 1;
     const child = new EventEmitter() as EventEmitter & { stdout: Readable; kill: () => void };
     child.stdout = new Readable({ read() {} });
     child.kill = () => {};
-    const text = [HEADER, ...tree.map(([pid, ppid, name]) => `${pid} ${ppid} 0.4 0.1 2048 00:05 ${name.padEnd(16)}`), ''].join('\n');
+    // Второй `ps` (argv): каждая спрошенная оболочка — команда инструмента Bash.
+    const text = askArgv
+      ? (args.at(-1) ?? '').split(',').map((pid) => `${pid} zsh -c source /shell-snapshots/snapshot-x`).join('\n')
+      : [HEADER, ...tree.map(([pid, ppid, name]) => `${pid} ${ppid} ${pid} 0.4 0.1 2048 00:05 Sun Dec  6 10:00:00 2026 ${name.padEnd(16)}`), ''].join('\n');
     queueMicrotask(() => {
       child.stdout.push(text);
       child.stdout.push(null);
@@ -84,7 +88,11 @@ afterEach(async () => {
 
 async function bootServer(withProcesses: boolean) {
   const fake = ptys();
-  const monitor = createProcessMonitor({ log: { info() {}, warn() {} }, livePtys: () => fake.list(), spawn: psStub(), intervalMs: INTERVAL_MS });
+  // pid здесь выдуманные: настоящий `kill` не должен достаться ни одному.
+  const kill = vi.fn(() => true);
+  const monitor = createProcessMonitor({
+    log: { info() {}, warn() {} }, livePtys: () => fake.list(), spawn: psStub(), intervalMs: INTERVAL_MS, kill, killAfterMs: 5,
+  });
   const processes = createProcessesHandlers({ monitor, pty: fake.manager });
   const handle = createHostContext({
     version: 'fixture', paths: hostPaths(dir),
@@ -94,7 +102,11 @@ async function bootServer(withProcesses: boolean) {
   const server = createHostServer({
     context: handle.context, token: 't', helloTimeoutMs: 1000,
     methodHandlers: withProcesses
-      ? { 'processes.subscribe': processes.processesSubscribe as never, 'processes.unsubscribe': processes.processesUnsubscribe as never }
+      ? {
+          'processes.subscribe': processes.processesSubscribe as never,
+          'processes.unsubscribe': processes.processesUnsubscribe as never,
+          'processes.stop': processes.processesStop as never,
+        }
       : {},
     notificationHandlers: {},
     registerClient: handle.addClient,
@@ -104,7 +116,7 @@ async function bootServer(withProcesses: boolean) {
   servers.push(server);
   const socketPath = `${dir}/sock`;
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(socketPath, resolve); });
-  return { fake, monitor, processes, socketPath };
+  return { fake, monitor, processes, socketPath, kill };
 }
 
 async function connect(socketPath: string): Promise<TestClient> {
@@ -150,11 +162,11 @@ describe('processes.* через сокет хоста', () => {
 
     const first = (await request(client, events, 'processes.subscribe', { ref: S1 })).result as SessionProcessesSnapshot;
     expect(first).toMatchObject({ available: true, approximate: false });
-    expect(names(first)).toEqual(['sleep', 'zsh']);
+    expect(names(first)).toEqual(['sleep']);
 
-    tree = [...tree, [103, 101, 'cat']];
-    const changed = await waitEvent(client, events, (s) => s.processes.length === 3);
-    expect(names(changed)).toEqual(['cat', 'sleep', 'zsh']);
+    tree = [...tree, [103, 100, 'zsh'], [104, 103, 'cat']];
+    const changed = await waitEvent(client, events, (s) => s.processes.length === 2);
+    expect(names(changed)).toEqual(['cat', 'sleep']);
     expect(changed.revision).toBeGreaterThan(first.revision);
 
     fake.exit(S1);
@@ -163,6 +175,20 @@ describe('processes.* через сокет хоста', () => {
     expect(exited.revision).toBeGreaterThan(changed.revision);
 
     expect((await request(client, events, 'processes.unsubscribe', { ref: S1 })).result).toEqual({ ok: true });
+  });
+
+  it('processes.stop: pid 1 не проходит схему, чужой pid не получает сигнала, свой — получает', async () => {
+    const { fake, socketPath, kill } = await bootServer(true);
+    fake.start(S1, 100);
+    fake.start(S2, 200);
+    tree = [[100, 1, 'x'], [101, 100, 'zsh'], [200, 1, 'x'], [201, 200, 'zsh']];
+    const client = await connect(socketPath);
+
+    expect((await request(client, [], 'processes.stop', { ref: S1, pid: 1 })).error?.code).toBe('bad_request');
+    expect((await request(client, [], 'processes.stop', { ref: S1, pid: 201 })).result).toEqual({ stopped: false });
+    expect(kill).not.toHaveBeenCalled();
+    expect((await request(client, [], 'processes.stop', { ref: S1, pid: 101 })).result).toEqual({ stopped: true });
+    expect(kill).toHaveBeenCalledWith(-101, 'SIGTERM');
   });
 
   it('снимки идут по возрастанию ревизии', async () => {
@@ -202,7 +228,7 @@ describe('processes.* через сокет хоста', () => {
     // Второй клиент на ту же сессию делит подписку: оба получают следующий снимок.
     const eventsB1: SessionProcessesSnapshot[] = [];
     const b1 = (await request(b, eventsB1, 'processes.subscribe', { ref: S1 })).result as SessionProcessesSnapshot;
-    tree = [...tree, [102, 101, 'cat']];
+    tree = [...tree, [102, 100, 'zsh']];
     await waitEvent(a, eventsA, (s) => s.processes.length === 2);
     await waitEvent(b, eventsB1, (s) => refKey(s.ref) === refKey(S1) && s.processes.length === 2);
     expect(b1.available).toBe(true);

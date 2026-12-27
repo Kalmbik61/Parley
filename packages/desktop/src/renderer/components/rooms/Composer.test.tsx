@@ -166,11 +166,12 @@ describe('Composer — поле и подпись', () => {
 });
 
 describe('Composer — признак фокуса (спека, раздел 4)', () => {
-  it('фокус — контур --ring 2px с отступом 2px из base.css: поле его не гасит, каретка цвета ring', () => {
+  it('фокус — как у поля чата: контур из base.css не гасится, рамка и каретка цвета ring', () => {
     renderComposer();
     // `outline-none` перекрыл бы правило `:focus-visible` слоя base (см. `styles/fonts.test.ts`).
     expect(editor().className).not.toMatch(/outline-(none|hidden|0)\b/);
     expect(editor().className).toContain('caret-ring');
+    expect(editor().className).toContain('focus-visible:border-ring focus-visible:outline-offset-0');
   });
 });
 
@@ -1068,5 +1069,42 @@ describe('Composer — карточка доски, брошенная на см
     const view = renderComposer();
     view.unmount();
     expect(useDraftInserts.getState().mounted[KEY]).toBeUndefined();
+  });
+});
+
+describe('Composer — ряд поля как в чате', () => {
+  const send = (): HTMLButtonElement => screen.getByRole<HTMLButtonElement>('button', { name: 'Send' });
+
+  it('порядок: скрепка → микрофон → поле → Send, без своих tabindex', () => {
+    renderComposer();
+    type('текст');
+    const row = [screen.getByRole('button', { name: 'Attach a file' }), within(screen.getByTestId('mic')).getByRole('button'), editor(), send()];
+    for (let i = 1; i < row.length; i += 1) {
+      expect(row[i - 1]!.compareDocumentPosition(row[i]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    expect(row.every((node) => (node.getAttribute('tabindex') ?? '0') === '0')).toBe(true);
+  });
+
+  it('Send: пусто — недоступна, текст или одно вложение — доступна, идёт диктовка в это поле — доступна', () => {
+    useUiStore.setState({ composerDrafts: {}, composerAttachments: {} });
+    renderComposer();
+    expect(send().disabled).toBe(true);
+
+    type('текст');
+    expect(send().disabled).toBe(false);
+    editor().replaceChildren();
+    fireEvent.input(editor());
+    expect(send().disabled).toBe(true);
+
+    act(() => useUiStore.getState().setComposerAttachments(KEY, ['/a/one.txt']));
+    expect(send().disabled).toBe(false);
+    act(() => useUiStore.getState().setComposerAttachments(KEY, []));
+    expect(send().disabled).toBe(true);
+
+    act(() => useDictationStore.setState({ phase: 'recording', targetId: 'room:other' }));
+    expect(send().disabled).toBe(true);
+    act(() => useDictationStore.setState({ phase: 'recording', targetId: `room:${KEY}` }));
+    expect(send().disabled).toBe(false);
+    act(() => useDictationStore.setState({ phase: 'idle', targetId: null }));
   });
 });

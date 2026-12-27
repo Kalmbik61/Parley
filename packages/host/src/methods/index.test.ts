@@ -396,12 +396,12 @@ it('без приёмника агента метода browser.agentResult не
 });
 
 it('processes.* регистрируются только при мониторе процессов, снимка работ не ждут, а dropClient снимает подписки клиента', async () => {
-  const names = ['processes.subscribe', 'processes.unsubscribe'] as const;
+  const names = ['processes.subscribe', 'processes.unsubscribe', 'processes.stop'] as const;
   const { deps } = fakeDeps(Promise.resolve());
   for (const name of names) expect(createHostHandlers(deps).methods).not.toHaveProperty(name);
 
   const stop = vi.fn();
-  const monitor = { subscribe: vi.fn(() => stop), refresh: vi.fn(async () => {}) };
+  const monitor = { subscribe: vi.fn(() => stop), refresh: vi.fn(async () => {}), stopCommand: vi.fn(async () => false) };
   const handlers = createHostHandlers({
     ...deps,
     pty: { ...deps.pty, get: () => ({}), on: () => () => {} } as never,

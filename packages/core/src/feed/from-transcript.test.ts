@@ -564,3 +564,49 @@ describe('compaction summary', () => {
     expect(kinds(items)).toEqual(['prompt', 'text']);
   });
 });
+
+describe('agents finished in the transcript', () => {
+  const at = '2026-10-01T10:00:00.000Z';
+  const launch = (id: string, background = true): RawRecord[] => [
+    { type: 'assistant', uuid: `a-${id}`, timestamp: at, message: { role: 'assistant', content: [{ type: 'tool_use', id: `t-${id}`, name: 'Agent', input: { prompt: 'p' } }] } },
+    ...(background
+      ? [{ type: 'user', uuid: `r-${id}`, timestamp: at, toolUseResult: { isAsync: true, agentId: id }, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `t-${id}`, content: 'launched' }] } }]
+      : []),
+  ];
+  const note = (body: string) => `<task-notification>${body}<status>completed</status><result>ok</result></task-notification>`;
+  const attachment = (value: Record<string, unknown>): RawRecord => ({ type: 'attachment', uuid: 'q-1', timestamp: at, attachment: value });
+  const agents = (items: readonly FeedItem[]) => items.filter((item): item is FeedAgent => item.kind === 'agent');
+
+  it('a queued task notification closes the card and adds no notice', () => {
+    const { items } = feedFromTranscript([
+      ...launch('one'),
+      attachment({ type: 'queued_command', commandMode: 'task-notification', prompt: note('<task-id>one</task-id><tool-use-id>t-one</tool-use-id>') }),
+    ]);
+    expect(agents(items)).toMatchObject([{ status: 'done', result: 'ok' }]);
+    expect(kinds(items)).toEqual(['agent']);
+  });
+
+  it('a critical reminder about finished agents closes the card by task id', () => {
+    const { items } = feedFromTranscript([
+      ...launch('one'),
+      attachment({ type: 'critical_system_reminder', finishedAgents: true, content: `Automated event.\n\n${note('<task-id>one</task-id>')}` }),
+    ]);
+    expect(agents(items)).toMatchObject([{ status: 'done' }]);
+    expect(kinds(items)).toEqual(['agent']);
+  });
+
+  it('a queued prompt of the human changes nothing', () => {
+    const records = launch('one');
+    const queued = attachment({ type: 'queued_command', commandMode: 'prompt', prompt: note('<task-id>one</task-id>') });
+    expect(feedFromTranscript([...records, queued])).toEqual(feedFromTranscript(records));
+  });
+
+  it('an interrupt fails the foreground agent and keeps the background one', () => {
+    const { items } = feedFromTranscript([
+      ...launch('bg'),
+      ...launch('fg', false),
+      { type: 'user', uuid: 'i-1', timestamp: at, message: { role: 'user', content: '[Request interrupted by user]' } },
+    ]);
+    expect(agents(items).map((agent) => [agent.toolUseId, agent.status])).toEqual([['t-bg', 'running'], ['t-fg', 'failed']]);
+  });
+});

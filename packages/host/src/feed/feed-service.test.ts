@@ -2066,6 +2066,26 @@ describe('сев из журнала', () => {
     expect(agent.items.some((item) => item.kind === 'mail')).toBe(false);
   });
 
+  it.each([
+    ['no process', null, 'failed'],
+    ['a process started after the agent', { pid: 1, startedAt: Date.parse('2026-10-01T11:00:00.000Z') }, 'failed'],
+    ['the process that started the agent', { pid: 1, startedAt: Date.parse('2026-10-01T09:00:00.000Z') }, 'running'],
+  ] as const)('a seeded background agent with %s reads as the last column; a process exit fails it (%#)', async (_name, process, status) => {
+    const { root, session } = await history();
+    await writeFile(session, [
+      { type: 'assistant', uuid: 'a-1', timestamp: '2026-10-01T10:00:00.000Z', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't-bg', name: 'Agent', input: { prompt: 'p', run_in_background: true } }] } },
+    ].map((record) => `${JSON.stringify(record)}\n`).join(''));
+    fakes.setLogFile(session);
+    fakes.setProcess(process);
+    start({ roots: () => [root] });
+    const agent = async () => ofKind((await service.snapshot(REF)).items, 'agent')[0];
+    expect((await agent())?.status).toBe(status);
+    const client = fakeClient();
+    service.subscribe(REF, client);
+    fakes.emitExit(REF);
+    expect((await agent())?.status).toBe('failed');
+  });
+
   it('GLM transcript discovered after subscription seeds and sends a delta', async () => {
     const { root } = await history();
     fakes.setSessions([{ ref: REF, provider: 'glm' }]);
@@ -2826,6 +2846,23 @@ describe('прерывание Esc по записи журнала (решен�
     expect(ofKind((await service.snapshot(REF)).items, 'turn')).toHaveLength(1);
   });
 
+  it('the interrupt record fails the foreground agent and keeps the background one', async () => {
+    const root = await tempRoot();
+    const file = await logUnder(root);
+    start({ roots: () => [root] });
+    send(prompt('go'));
+    send(pre('fg', 'Agent', { prompt: 'p' }));
+    send(pre('bg', 'Agent', { prompt: 'p', run_in_background: true }));
+    const startedAt = ofKind((await service.snapshot(REF)).items, 'prompt')[0]!.at;
+
+    await writeFile(file, interruptRecord(new Date(Date.parse(startedAt) + 1_000).toISOString()), { flag: 'a' });
+    fakes.emitLog();
+
+    await vi.waitFor(async () => {
+      expect(ofKind((await service.snapshot(REF)).items, 'agent').map((agent) => agent.status)).toEqual(['failed', 'running']);
+    });
+  });
+
   it('запись старше начала хода не закрывает ход; журнал вне корней истории не читается', async () => {
     const root = await tempRoot();
     const file = await logUnder(root);
@@ -2989,6 +3026,13 @@ describe('лента Codex', () => {
     const sub = await service.snapshot(REF, 'th-child');
     expect(sub.items.some((entry) => entry.kind === 'tool' && entry.toolUseId === 'child-mail')).toBe(true);
     expect(sub.items.some((entry) => entry.kind === 'mail')).toBe(false);
+  });
+
+  it('a Codex agent from a journal without a live process is failed', async () => {
+    await writeRollout(file, [meta('th-main'), started(1), subagent(2, 'th-child', 'started')]);
+    fakes.setProcess(null);
+    start();
+    expect(ofKind((await service.snapshot(REF)).items, 'agent')[0]?.status).toBe('failed');
   });
 
   it('сессия Codex без providerSessionId, активная: журнал появился — сеется по изменению, задевшему её', async () => {
