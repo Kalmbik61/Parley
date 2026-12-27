@@ -1,5 +1,5 @@
 /** Полный вид задачи команды: схема, помощники из ленты сессии, круги и журнал. */
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { refKey, type TaskEventView, type TaskFlowView } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
@@ -42,7 +42,8 @@ describe('TaskWork', () => {
     }));
     render(<TaskTeam bridge={{ call } as never} projectPath="/p" task={task} seq={1} wide />);
     expect((await screen.findAllByText('Developer')).length).toBeGreaterThan(0);
-    expect(open).toHaveBeenCalledWith(ref, true);
+    // Ленту открывает эффект: к появлению текста он мог ещё не сработать.
+    await waitFor(() => expect(open).toHaveBeenCalledWith(ref, true));
     // Журнал помощника появился позже — список дополняется сам.
     await act(async () => { useFeedStore.setState({ feeds: { [refKey(ref)]: { items: [helper('one', 'done'), helper('two', 'running')] } as never } }); });
     expect(screen.getByText('look one')).toBeTruthy();
@@ -82,8 +83,7 @@ describe('TaskWork', () => {
     await screen.findAllByText('Developer');
     current = { ...view, seq: 2, attempts: [...view.attempts, { ...view.attempts[0]!, id: 'a-2', stage: 'review', sessionId: 's-2' }] };
     shown.rerender(<TaskTeam bridge={bridge} projectPath="/p" task={task} seq={2} wide />);
-    await act(async () => {});
-    expect(open.mock.calls.map(([ref]) => ref.sessionId)).toEqual(['s-1', 's-2']);
+    await waitFor(() => expect(open.mock.calls.map(([ref]) => ref.sessionId)).toEqual(['s-1', 's-2']));
     expect(close).not.toHaveBeenCalled();
     shown.unmount();
     expect(close.mock.calls.map(([ref]) => ref.sessionId)).toEqual(['s-1', 's-2']);
