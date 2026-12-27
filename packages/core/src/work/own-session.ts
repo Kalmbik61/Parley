@@ -18,6 +18,15 @@ export function isOwnSession(session: Pick<WorkSession, 'origin' | 'workspace'>)
 }
 
 /**
+ * Сессия снятого режима Autonomous: рабочую папку ей назначал движок. Поднимать такую нельзя, только закрыть. У старых
+ * записей нет `origin`, поэтому признак — папка, которую дали не доска и не гостевой запуск. Гостя узнаём по полям, а не
+ * через `isGuestSession`: `guest-session.ts` импортирует реестр провайдеров, и импорт замкнулся бы в круг.
+ */
+export function isEngineSession(session: Pick<WorkSession, 'origin' | 'workspace' | 'guest' | 'guestLaunch'>): boolean {
+  return session.workspace != null && !isOwnSession(session) && session.guest === undefined && session.guestLaunch === undefined;
+}
+
+/**
  * Инструменты Parley для сессий `own`: сдать итог, прочесть почту, дождаться.
  * Исполнитель MCP и маршруты `/agent/*` проверяют запись сессии; профиль запуска `own` сужает объявляемый список.
  */

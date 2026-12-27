@@ -2,10 +2,17 @@ import { parleyHome } from '@parley/core';
 import { BROWSER_AGENT_ERROR_CODES } from '@parley/protocol';
 import type { BrowserAgentErrorCode, BrowserAgentResult, MethodName, NotificationName, Params, SendResult, SessionRef } from '@parley/protocol';
 import type { BrowserEndpoint } from '../agent/browser-endpoint.js';
+import type { HumanRequests } from '../agent/human-request.js';
 import type { AssistantService } from '../assistant/assistant-service.js';
 import type { Jobs } from '../assistant/jobs.js';
 import type { Requests } from '../assistant/requests.js';
 import type { BacklogService } from '../backlog/backlog-service.js';
+import type { TasksService } from '../backlog/tasks-service.js';
+import { gatedMethods, type TaskGate } from '../backlog/task-migration.js';
+import type { TaskTransitions } from '../backlog/task-transition.js';
+import { createTaskTransitionHandlers } from './task-transition.js';
+import { createTaskFlowHandlers } from './task-flow.js';
+import type { FlowEngine } from '../flow/actions.js';
 import type { CapacityFeed } from '../capacity/capacity-feed.js';
 import type { ActivityService } from '../activity/activity-service.js';
 import type { Client } from '../client.js';
@@ -53,6 +60,7 @@ import type { VoiceTelemetry } from '../voice/telemetry.js';
 import { createVoiceHandlers, type VoiceDeps } from './voice.js';
 import { createAuthHandlers } from './auth.js';
 import { createBacklogHandlers } from './backlog.js';
+import { createTaskHandlers } from './tasks.js';
 import { createBoardDispatchHandlers } from './board-dispatch.js';
 import type { BoardDispatchMethodDeps } from './board-dispatch.js';
 import { createCapacityHandlers } from './capacity.js';
@@ -74,7 +82,7 @@ import { createPtyHandlers } from './pty.js';
 import type { ProcessMonitor } from '../pty/process-monitor.js';
 import { createCustomProviderHandlers } from './custom-providers.js';
 import { createParleyAgentsHandlers } from './parley-agents.js';
-import type { AgentRunMethodDeps } from './parley-agents.js';
+import type { AgentRestore, AgentRunMethodDeps } from './parley-agents.js';
 import {
   createProvidersCheck,
   createProvidersClearKey,
@@ -97,7 +105,6 @@ import {
   roomsRename,
   roomsReopen,
   roomsResolveProposal,
-  plansResumeAutonomous,
   roomsSend,
   roomsSetLead,
   roomsSetOwner,
@@ -116,6 +123,8 @@ export interface MethodDeps {
   mcpOAuth?: McpOAuthService;
   /** Очередь автономных запусков агентов Parley и готовность провайдеров к ним (задача 3.4); без неё методы запусков не регистрируются. */
   agentRuns?: Omit<AgentRunMethodDeps, 'projectKnown'>;
+  /** Сюда обработчики `agents.*` кладут возврат записей для Undo. */
+  agentRestore?: AgentRestore;
   /** Запись реестра MCP изменилась (`mcp.save`/`setEnabled`/`remove`, успешная проверка): сброс состояния сервера в сессиях. */
   onMcpServerChanged?: (id: string) => void | Promise<void>;
   works: WorksService;
@@ -144,11 +153,17 @@ export interface MethodDeps {
   roleCatalog?: ReturnType<typeof createCachedCatalog>;
   /** Live project backlog subscriptions; manual methods also work without this service. */
   backlog?: BacklogService;
+  /** Подписки `tasks.changed` проектов, чьи карточки в базе. */
+  tasks?: TasksService;
+  /** Движок команды агентов; без него `tasks.flow.*` только показывают состояние. */
+  flowEngine?: FlowEngine;
+  /** Барьер перевода бэклога: методы, которые меняют карточки, считаются операциями своего проекта. */
+  taskGate?: TaskGate;
+  taskTransitions?: TaskTransitions;
   /** Диспетчер доски (`board.dispatch.*`, окно); без него методов нет, а методы бэклога карточку не сообщают. */
-  boardDispatch?: BoardDispatchMethodDeps & { dispatcher: Pick<import('../board/dispatcher.js').BoardDispatcher, 'cardChanged'> };
+  boardDispatch?: BoardDispatchMethodDeps & { dispatcher: Pick<import('../board/dispatcher.js').BoardDispatcher, 'cardChanged' | 'createTask' | 'moveTask' | 'moveTasks' | 'undoMove' | 'undoMoves'> };
   /** One host authority for durable plan delivery and export retries. */
   planEffects?: PlanEffectsService;
-  autonomousEngine?: Pick<import('../rooms/autonomous-engine.js').AutonomousEngine, 'cancel'>;
   /** Selected-checkout derivative history; shared publication stays explicit. */
   history?: HistoryService;
   /** Первое чтение работ хостом и сбор прерванных (их ждут WORKS_GATED_*); без него — сразу. */
@@ -197,6 +212,7 @@ export interface MethodDeps {
   isGuest?: (ref: SessionRef) => boolean;
   guestSend?: Handler<'pty.send'>;
   kimiAllowRaw?: (ref: SessionRef, data: string) => boolean;
+  humanRequests?: Pick<HumanRequests, 'sending'>;
   /** Помощник на острове (спека 2026-10-14); без него методов `assistant.*` у хоста нет. */
   assistant?: AssistantService;
   /** Jobs помощника: `jobs.ackInline`; без них метод отвечает `not_found`. */
@@ -333,12 +349,14 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
 
   const methods: Partial<Record<MethodName, AnyHandler>> = {
     ...createBacklogHandlers(deps.backlog, deps.boardDispatch?.dispatcher),
+    ...createTaskHandlers(deps.tasks, deps.boardDispatch?.dispatcher, deps.activity),
+    ...createTaskFlowHandlers({ engine: deps.flowEngine, dispatcher: deps.boardDispatch?.dispatcher }),
+    ...(deps.taskTransitions === undefined ? {} : createTaskTransitionHandlers(deps.taskTransitions)),
     ...(deps.boardDispatch === undefined ? {} : createBoardDispatchHandlers(deps.boardDispatch)),
     ...createJournalHandlers(deps.works),
     ...createMemoryHandlers(),
     ...createHistoryHandlers(),
-    ...(deps.planEffects ? createPlanHandlers(deps.planEffects, deps.autonomousEngine) : {}),
-    'plans.resumeAutonomous': plansResumeAutonomous as AnyHandler,
+    ...(deps.planEffects ? createPlanHandlers(deps.planEffects, deps.sessions) : {}),
     ...(deps.assistant === undefined ? {} : createAssistantHandlers(deps.assistant, deps.assistantJobs)),
     ...createVoiceHandlers(deps.assistantJobs, deps.voice),
     ...createRequestHandlers(deps.assistantRequests),
@@ -351,6 +369,7 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
         ? undefined
         // Проект известен, если он есть в снимке работ хоста: тот же признак, что `projectKnown` проверок телефона (host.ts).
         : { ...deps.agentRuns, projectKnown: (projectPath) => deps.works.snapshot().entries.some((entry) => entry.projectPath === projectPath) },
+      deps.agentRestore,
     ),
     // Запуски и правки расписаний ждут снимка работ; `agents.schedules` только читает.
     ...(deps.capacityFeed === undefined ? {} : { 'capacity.get': createCapacityHandlers({ capacityFeed: deps.capacityFeed }).capacityGet as AnyHandler }),
@@ -574,7 +593,10 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
   }
 
   return {
-    methods,
+    methods: deps.taskGate === undefined ? methods : gatedMethods(methods, deps.taskGate, {
+      dispatch: (rowId) => deps.boardDispatch?.get(rowId) ?? null,
+      schedule: (id) => deps.agentRuns?.schedules?.store.get(id) ?? null,
+    }),
     notifications,
     counters: { ptyAttached: pty.attachedCount },
     dropClient: (client) => {

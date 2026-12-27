@@ -56,12 +56,13 @@ describe('скилл parley-agent-builder: тело', () => {
     for (const property of Object.keys(tool?.inputSchema.properties ?? {})) expect(body, property).toContain(`\`${property}\``);
   });
 
-  it('предложение описывает работу, а режим, цвет и провайдер остаются за формой', () => {
+  it('предложение описывает работу; режим, провайдер и расписание необязательны, цвет остаётся за формой', () => {
     expect(body).toContain('Each agent has a mode, which the human chooses in the form');
     for (const mode of ['Reads and reports', 'Works in a session', 'Works on its own']) {
       expect(body, mode).toContain(mode);
     }
     expect(body).toContain('The proposal describes the work the agent should do.');
+    expect(body).toContain('does not grant full access');
     expect(body).toContain('The form writes `mode`, `color` and `provider`. No other front matter keys are allowed.');
   });
 

@@ -2,10 +2,11 @@ import { access, readFile, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
+import { AGENT_MODEL_MAX, isModelId } from './parley-agents/file.js';
 import { CLAUDE_MODELS, CODEX_MODELS, GLM_MODELS, LEGACY_EFFORTS, effortLabel, type EffortOption, type ModelOption } from './provider-models.js';
 import { accountProviderEntry, customProviderEntry, customProvidersFile, isAccountRecord, isCustomProviderId, isManagedProviderId, readCustomProviders, type CustomAccountRecord, type CustomEndpointRecord, type CustomProviderRecord } from './custom-providers.js';
 import { readSecret, type SecretId } from './secrets.js';
-import { GROK_MIN_VERSION, isOpenCodeLegacy, parseOpenCodeVersion } from './cli-tools.js';
+import { GROK_MIN_VERSION, parseOpenCodeVersion } from './cli-tools.js';
 import { probeGrokCli, probeGrokVersion } from './grok-cli.js';
 import { parseVersion } from './work/channel.js';
 import type { Provider } from './session-index.js';
@@ -43,7 +44,7 @@ export interface RunnerConfig {
   settingsModel?: string;
   /** Host retrieves this secret only immediately before launch. */
   secret?: SecretId;
-  /** Minimum verified CLI version; host checks it before launch side effects. */
+  /** Lowest CLI version verified for a view feature or a guest run. It never refuses an ordinary launch (m-14808). */
   minVersion?: string;
   /**
    * Имя бинаря в PATH. Запускается только то, что уже стоит у пользователя,
@@ -581,6 +582,10 @@ export function providerFamily(entry: ProviderEntry | WorkProvider): ProviderFam
   return entry.family ?? null;
 }
 
+/** Сообщает ли CLI о помощниках агента: кого он запустил и чем они заняты. */
+export const reportsHelpers = (entry: ProviderEntry): boolean =>
+  entry.runner.mcpConfig === 'kimi-native' || entry.family === 'claude' || entry.family === 'codex';
+
 /**
  * Dispatch by trusted family. Grok has its own ACP handlers; older call sites that don't opt in
  * must stay neutral (no Claude hooks, transcript, statusline or inline mail).
@@ -820,9 +825,6 @@ export function assistantCommand(
 export const AGENT_RUN_FAMILIES = ['claude'] as const;
 export type AgentRunFamily = (typeof AGENT_RUN_FAMILIES)[number];
 
-/** Проверенная версия CLI семейств `AGENT_RUN_FAMILIES` по имени команды: ниже — запуск не допускается. Взято из аудита этапа 0. */
-export const AGENT_RUN_MIN_VERSIONS: Readonly<Record<string, string>> = { claude: '2.1.337' };
-
 /**
  * Список аргументов запуска агента для Claude, записанный целиком: его доказала проба этапа 0 (ключ `claude` файла
  * `test/fixtures/agent-run/argv.json`, аудит docs/audits/2026-12-07/agent-run-confinement.md). Он не зависит от
@@ -839,31 +841,21 @@ const CLAUDE_AGENT_RUN_ARGS: readonly string[] = [
 /** Шаблоны запуска по семейству. Запись провайдера шаблон не задаёт и не меняет (решение П11). */
 const AGENT_RUN_TEMPLATES: Readonly<Record<AgentRunFamily, readonly string[]>> = { claude: CLAUDE_AGENT_RUN_ARGS };
 
-export type AgentRunBlock = 'unsupported' | 'custom-command' | 'version-unknown' | 'version-old';
+export type AgentRunBlock = 'unsupported' | 'custom-command' | 'address';
 
 /**
  * Почему запись нельзя запускать без человека; `null` — можно. Эталонная команда семейства берётся из `PROVIDERS`
  * в коде, а не из реестра после `providers.json`: иначе подменённая команда стала бы эталоном сама для себя.
+ * Версия CLI не сверяется (m-14808): у Claude витрину инструментов проверяет стартовое событие каждого запуска
+ * (`streamStart`, `streamAlarm`), у Codex, Kimi и Qwen запись запирает общая песочница.
  */
-export function agentRunBlock(entry: ProviderEntry, version: string | null): AgentRunBlock | null {
-  // Codex, Kimi и Qwen: запись, команда и версия — те же, что у режима `own` (отказа `address` у них не бывает).
-  if (ownCopyKind(entry) === 'shared') return ownCopyBlock(entry, version) as AgentRunBlock | null;
+export function agentRunBlock(entry: ProviderEntry): AgentRunBlock | null {
+  // Codex, Kimi и Qwen: запись и команда — те же, что у режима `own`.
+  if (ownCopyKind(entry) === 'shared') return ownCopyShapeProblem(entry);
   const family = providerFamily(entry);
   if (family === null || !(AGENT_RUN_FAMILIES as readonly string[]).includes(family)) return 'unsupported';
-  if (entry.runner.command !== PROVIDERS[family as AgentRunFamily].runner.command) return 'custom-command';
-  const have = version === null ? null : parseVersion(version);
-  if (have === null) return 'version-unknown';
-  const need = parseVersion(AGENT_RUN_MIN_VERSIONS[entry.runner.command] ?? '');
-  if (need === null) return 'version-unknown';
-  for (let i = 0; i < 3; i += 1) {
-    if (have[i] !== need[i]) return (have[i] as number) > (need[i] as number) ? null : 'version-old';
-  }
-  return null;
+  return entry.runner.command === PROVIDERS[family as AgentRunFamily].runner.command ? null : 'custom-command';
 }
-
-/** Нижняя версия CLI для запуска без человека; `null` — её нет. */
-export const agentRunMinVersion = (entry: ProviderEntry): string | null =>
-  ownCopyKind(entry) === 'shared' ? ownCopyMinVersion(entry) : AGENT_RUN_MIN_VERSIONS[entry.runner.command] ?? null;
 
 /**
  * Значения запуска без человека: названные в `required` обязательны, и ни одно из `names` не начинается с `-` — иначе CLI
@@ -879,8 +871,7 @@ export function assertAgentRunValues(values: Readonly<Record<string, string | nu
 }
 
 /**
- * Команда запуска агента; `null` — семейство не допущено или команда подменена. Версию проверяет вызывающий через
- * `agentRunBlock`. Для допущенной записи `prompt`, `mcpConfig` и `systemPrompt` обязательны, а они и `model` не
+ * Команда запуска агента; `null` — семейство не допущено или команда подменена. Для допущенной записи `prompt`, `mcpConfig` и `systemPrompt` обязательны, а они и `model` не
  * начинаются с `-`: иначе CLI прочёл бы значение как флаг, а `substituteArgs` молча убрал бы флаг без значения.
  * Это ошибка вызывающего, а не состояние провайдера, поэтому бросаем исключение; в тексте только имя поля, не значение.
  */
@@ -888,8 +879,7 @@ export function agentRunCommand(
   entry: ProviderEntry,
   subs: RunnerSubstitutions,
 ): { command: string; args: string[] } | null {
-  const block = agentRunBlock(entry, null);
-  if (block === 'unsupported' || block === 'custom-command' || ownCopyKind(entry) === 'shared') return null;
+  if (agentRunBlock(entry) !== null || ownCopyKind(entry) === 'shared') return null;
   assertAgentRunValues(subs as Record<string, string | undefined>, ['prompt', 'model', 'mcpConfig', 'systemPrompt'], ['prompt', 'mcpConfig', 'systemPrompt']);
   const family = providerFamily(entry) as AgentRunFamily;
   return { command: entry.runner.command, args: substituteArgs(AGENT_RUN_TEMPLATES[family], subs) };
@@ -904,9 +894,9 @@ export function agentRunEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /**
- * Провайдеры режима `own` на границе этапа 11 (Р10 спеки agents v2, задача 11.2) — по id записи, а не по семейству:
- * аккаунты подписки и чужие записи на CLI Claude не допускаются. Claude с адресом (GLM, свой провайдер) — другой путь,
- * общая песочница Parley (`ownCopyKind`, задача 12.5); Codex, Kimi и Qwen — тоже (`OWN_SHARED_PROVIDERS`, задачи 12.7–12.9).
+ * Провайдеры режима `own`, которым нужен токен агентов (`ownRunBlock`), — по id записи, а не по семейству:
+ * аккаунты подписки и чужие записи на CLI Claude не допускаются. Claude с адресом (GLM, свой провайдер) входит ключом
+ * (`ownCopyKind`, задача 12.5), Codex, Kimi и Qwen — своим входом (`OWN_SHARED_PROVIDERS`, задачи 12.7–12.9).
  */
 export const OWN_COPY_PROVIDERS = ['claude'] as const;
 
@@ -914,9 +904,9 @@ export const OWN_COPY_PROVIDERS = ['claude'] as const;
 export const OWN_SHARED_PROVIDERS = ['codex', 'kimi', 'qwen'] as const;
 
 /**
- * Путь режима `own` у записи (Р5 и Р11 спеки общей песочницы, задача 12.5): `subscription` — Claude по подписке на границе
- * этапа 11, `address` — CLI Claude со своим адресом и ключом (GLM и свой провайдер с адресом) под общей песочницей,
- * `shared` — другой встроенный CLI под общей песочницей (Codex, 12.7; Kimi, 12.8; Qwen, 12.9), `null` — режима нет (аккаунт подписки и прочие).
+ * Путь режима `own` у записи (Р5 и Р11 спеки общей песочницы, задача 12.5): `subscription` — Claude по подписке с
+ * токеном агентов, `address` — CLI Claude со своим адресом и ключом (GLM и свой провайдер с адресом),
+ * `shared` — другой встроенный CLI (Codex, 12.7; Kimi, 12.8; Qwen, 12.9), `null` — режима нет (аккаунт подписки и прочие).
  * Решает запись, а не id: id своего провайдера произвольный.
  */
 export function ownCopyKind(entry: ProviderEntry): 'subscription' | 'address' | 'shared' | null {
@@ -954,10 +944,9 @@ export function ownProviderHost(entry: ProviderEntry): string | null {
 }
 
 /**
- * Версия CLI, на которой записана проверка; ниже — отказ. Claude — граница записи (docs/audits/2026-12-11/own-copy-hardlink.md),
- * Codex, Kimi и Qwen — адаптеры общей песочницы (docs/audits/2026-12-12/own-sandbox-12.7.md, own-sandbox-12.8.md, own-sandbox-12.9.md).
+ * Версия CLI, на которой записана проверка; ниже — отказ гостевого запуска. Codex, Kimi и Qwen — адаптеры общей песочницы (docs/audits/2026-12-12/own-sandbox-12.7.md, own-sandbox-12.8.md, own-sandbox-12.9.md).
  */
-export const OWN_COPY_MIN_VERSIONS: Readonly<Record<string, string>> = { claude: '2.1.345', codex: '0.177.1', kimi: '2.8.1', qwen: '0.29.6' };
+export const OWN_COPY_MIN_VERSIONS: Readonly<Record<string, string>> = { codex: '0.177.1', kimi: '2.8.1', qwen: '0.29.6' };
 
 /**
  * Встроенные инструменты Claude у сессии `own` — список `--tools` целиком: файловые, `Bash` и `ToolSearch`. Остальные
@@ -996,17 +985,16 @@ export function ownCopyEnv(inherited: NodeJS.ProcessEnv, planEnv: Readonly<Recor
   return { ...env, ...planEnv, ...OWN_GIT_ENV };
 }
 
-export type OwnCopyBlock = 'unsupported' | 'custom-command' | 'address' | 'version-unknown' | 'version-old';
-
-/** Нижняя версия CLI режима `own` у записи: у Claude с адресом тот же CLI и та же граница, что у `claude`. */
-export const ownCopyMinVersion = (entry: ProviderEntry): string | null =>
-  OWN_COPY_MIN_VERSIONS[ownCopyKind(entry) === 'address' ? 'claude' : entry.id] ?? null;
+type OwnShapeProblem = 'unsupported' | 'custom-command' | 'address';
+export type OwnCopyBlock = OwnShapeProblem | 'version-unknown' | 'version-old';
+/** `agent-token` — Claude по подписке, а токен агентов не подключён. */
+export type OwnRunBlock = OwnShapeProblem | 'agent-token';
 
 /**
  * Почему запись не эталонная без проверки версии: `null` — эталон. То же сравнение, что в `ownCopyBlock`, но без версии CLI —
  * для точек, где версию проверяет свой допуск (гостевой запуск сверяет её с точным списком проверенных).
  */
-export function ownCopyShapeProblem(entry: ProviderEntry): 'unsupported' | 'custom-command' | 'address' | null {
+export function ownCopyShapeProblem(entry: ProviderEntry): OwnShapeProblem | null {
   const builtin = ownCopyBuiltin(entry);
   if (builtin === null) return 'unsupported';
   if (entry.family !== builtin.family || entry.runner.command !== builtin.runner.command
@@ -1018,20 +1006,28 @@ export function ownCopyShapeProblem(entry: ProviderEntry): 'unsupported' | 'cust
 }
 
 /**
- * Почему запись нельзя запускать в режиме `own`; `null` — можно. Эталон — запись провайдера из `PROVIDERS` в коде, у своего
+ * Почему Codex, Kimi или Qwen нельзя запустить гостем в копии; `null` — можно. Эталон — запись провайдера из `PROVIDERS` в коде, у своего
  * провайдера с адресом — построенная по его записи: команда, аргументы запуска и продолжения, окружение. У записи с
- * адресом — ещё и сам адрес (`ownProviderHost`). Версия — не ниже `ownCopyMinVersion`.
+ * адресом — ещё и сам адрес (`ownProviderHost`). Версия — не ниже `OWN_COPY_MIN_VERSIONS`.
  */
 export function ownCopyBlock(entry: ProviderEntry, version: string | null): OwnCopyBlock | null {
   const shape = ownCopyShapeProblem(entry);
   if (shape !== null) return shape;
   const have = version === null ? null : parseVersion(version);
-  const need = parseVersion(ownCopyMinVersion(entry) ?? '');
+  const need = parseVersion(OWN_COPY_MIN_VERSIONS[entry.id] ?? '');
   if (have === null || need === null) return 'version-unknown';
   for (let i = 0; i < 3; i += 1) {
     if (have[i] !== need[i]) return (have[i] as number) > (need[i] as number) ? null : 'version-old';
   }
   return null;
+}
+
+/**
+ * Отказ режима `own` у сессии человека или карточки. Запись держит только общая песочница Parley, поэтому версия CLI не
+ * сверяется (m-14808), а Claude по подписке без токена агентов не запускается: под песочницей ему нечем войти.
+ */
+export function ownRunBlock(entry: ProviderEntry, agentToken: boolean): OwnRunBlock | null {
+  return ownCopyShapeProblem(entry) ?? (ownCopyKind(entry) === 'subscription' && !agentToken ? 'agent-token' : null);
 }
 
 /**
@@ -1212,19 +1208,11 @@ export async function providerReadiness(entry: ProviderEntry, options: ProviderR
     return { version: cli.version, error: null, needs: cli.status !== 'supported' ? 'cli' : options.signedIn === false ? 'sign-in' : null };
   }
   if (!(await commandInPath(entry.runner.command, env))) return { needs: 'cli', error: null, version: null };
-  let version: string | null = null;
-  if (entry.runner.minVersion !== undefined) {
-    version = options.version !== undefined
-      ? options.version
+  // Версия CLI на запуск не влияет (m-14808): её узнают только ради вида (лента, строка провайдера).
+  const version = entry.runner.minVersion === undefined ? null
+    : options.version !== undefined ? options.version
       : await (options.probeVersion ?? ((command) => probeCliVersion(command, 3000, env)))(entry.runner.command);
-    const have = version === null ? null : parseVersion(version);
-    const need = parseVersion(entry.runner.minVersion);
-    const supported = have !== null && need !== null && (
-      have[0] > need[0] || (have[0] === need[0] && (have[1] > need[1] || (have[1] === need[1] && have[2] >= need[2])))
-    );
-    if (!supported) return { needs: 'cli', error: null, version };
-  }
-  // Вход — после CLI и версии: без подходящего `claude` проверять его не у кого (спека подписок 5.5).
+  // Вход — после CLI: без `claude` проверять его не у кого (спека подписок 5.5).
   if ((entry.account !== undefined && options.signedIn !== true) || (entry.id === 'kimi' && options.signedIn === false)) return { needs: 'sign-in', error: null, version };
   if (entry.runner.secret !== undefined && entry.runner.keyOptional !== true && !(options.keyPresent ?? ((await readSecret(entry.runner.secret)) !== null))) {
     return { needs: 'key', error: null, version };
@@ -1237,10 +1225,8 @@ export function providerReadinessError(entry: ProviderEntry, readiness: Provider
   if (readiness.error !== null) return readiness.error;
   // Провайдер окна называется своим именем (`entry.label`: у аккаунта с пустой меткой стандартное уже посчитано).
   const name = isManagedEntry(entry) || entry.family === 'qwen' ? entry.label : 'GLM';
-  // The CLI the version belongs to: Qwen Code has its own; every other versioned entry runs Claude Code.
-  const cli = entry.family === 'qwen' ? entry.runner.command : 'Claude Code';
   if (entry.family === 'grok') {
-    if (readiness.needs === 'cli') return `Install or update the official Grok Build CLI (${GROK_MIN_VERSION} or newer with ACP v1 support)`;
+    if (readiness.needs === 'cli') return 'Install or update the official Grok Build CLI with ACP v1 support';
     if (readiness.needs === 'sign-in') return 'Grok Build sign-in is required or has not been verified. Open Settings → Providers';
   }
   if (readiness.needs === 'sign-in' && entry.id === 'kimi') return 'Kimi Code is not signed in. Run kimi login and try again.';
@@ -1248,16 +1234,7 @@ export function providerReadinessError(entry: ProviderEntry, readiness: Provider
   if (readiness.needs === 'cli') {
     const override = binaryOverride(entry.runner.command, env);
     const hint = override === undefined ? '' : overrideMessage(override.name, override.value);
-    // DO1: a 1.x OpenCode is found but never run; the card says what to do instead of a generic "newer required".
-    if (entry.family === 'opencode' && readiness.version !== null && isOpenCodeLegacy(readiness.version)) {
-      const message = `OpenCode 1.x found (${readiness.version}); Parley supports 2.x: install OpenCode 2 and check again`;
-      return hint ? `${message}. ${hint}` : message;
-    }
-    if (entry.runner.minVersion === undefined) {
-      return hint || `command ${entry.runner.command} is not in PATH — provider ${entry.id} is unavailable`;
-    }
-    const requirement = `${name} requires ${cli} ${entry.runner.minVersion} or newer`;
-    return hint ? `${requirement}. ${hint}` : `${requirement}; install or update the CLI and check again`;
+    return hint || `command ${entry.runner.command} is not in PATH — provider ${isManagedEntry(entry) ? entry.label : entry.id} is unavailable`;
   }
   if (readiness.needs !== 'key') return null;
   return entry.custom === undefined
@@ -1347,10 +1324,24 @@ const isNonEmptyString = (value: unknown): value is string =>
  * Слабее нельзя: список с таким значением загрузился бы, окно его показало бы, а `sessions.create`
  * с ним всегда падал бы на схеме.
  */
-const MODEL_ID = /^[^\s-]\S*$/;
-const MODEL_ID_MAX_LENGTH = 200;
-const isModelId = (value: unknown): value is string =>
-  typeof value === 'string' && value.length <= MODEL_ID_MAX_LENGTH && MODEL_ID.test(value);
+/**
+ * Только форма значения `--model`, без списка вендора: у агентов, расписаний и карточек список — подсказка,
+ * человек может ввести свой id, а отказ вендора виден в запуске.
+ */
+export function modelIdError(model: string): string | null {
+  return isModelId(model)
+    ? null
+    : `model ${JSON.stringify(model)}: must be one word, must not start with a hyphen and must not be longer than ${AGENT_MODEL_MAX} characters`;
+}
+
+/**
+ * Модель запуска: своя (расписания, карточки, «Run now»), иначе модель агента, но только на его провайдере. Провайдер без выбора
+ * модели (нет `{model}` в шаблоне) не берёт ни ту, ни другую: записать в запуск нечего. `null` — по умолчанию провайдера.
+ */
+export function agentModel(entry: ProviderEntry, agent: { provider?: string; model?: string }, choice: string | null): string | null {
+  if (!supportsModel(entry)) return null;
+  return choice ?? (agent.provider === entry.id ? agent.model ?? null : null);
+}
 
 /**
  * Выбор модели против записи реестра: `null` — значение годится, иначе текст отказа. Одно правило на
@@ -1360,9 +1351,8 @@ const isModelId = (value: unknown): value is string =>
  * списка принимает любое значение прежней формы: дойдёт ли оно до команды, решает шаблон запуска.
  */
 export function modelChoiceError(entry: ProviderEntry, model: string): string | null {
-  if (!isModelId(model)) {
-    return `model ${JSON.stringify(model)}: must be one word, must not start with a hyphen and must not be longer than ${MODEL_ID_MAX_LENGTH} characters`;
-  }
+  const form = modelIdError(model);
+  if (form !== null) return form;
   const list = selectableModels(entry);
   if (list !== null && !list.some((option) => option.id === model)) {
     const allowed = list.map((option) => option.id).join(', ');
@@ -1425,11 +1415,12 @@ export type ModelEffortResolution = { choice: ModelEffortChoice } | { error: str
 export function resolveModelEffort(
   entry: ProviderEntry,
   choice: ModelEffortChoice,
+  { anyModel = false }: { anyModel?: boolean } = {},
 ): ModelEffortResolution {
   const model = choice.model === '' ? undefined : choice.model;
   const effort = choice.effort === '' ? undefined : choice.effort;
   if (model !== undefined) {
-    const refusal = modelChoiceError(entry, model);
+    const refusal = anyModel ? modelIdError(model) : modelChoiceError(entry, model);
     if (refusal !== null) return { error: refusal };
   }
   const kept = model !== undefined && supportsModel(entry) ? model : undefined;

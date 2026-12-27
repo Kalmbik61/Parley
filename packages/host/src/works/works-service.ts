@@ -118,6 +118,10 @@ export interface WorksView {
   revision?: number;
 }
 
+/** Работы без скрытых Workspace команд (`Work.flowTask`): так их видят телефон, помощник, Telegram и прежние окна. Окну с `flowTasksV1` их отдаёт `works.sync`. */
+export const shownWorks = <T extends { map: { work: { flowTask?: string | undefined } } }>(entries: readonly T[]): T[] =>
+  entries.filter(({ map }) => map.work.flowTask === undefined);
+
 export interface WorksService {
   readonly sync?: WorksSyncHost;
   start(): Promise<void>;
@@ -338,7 +342,7 @@ export function createWorksService(
   function buildWindow(kind: 'compact' | 'mail' | 'remote' = 'compact'): { snapshot: WorksSnapshot | null; bytes: number } {
     const letterless = kind !== 'compact';
     const asked = new Map<string, Set<string>>();
-    const all = Array.from(entries.values());
+    const all = shownWorks(Array.from(entries.values()));
     const live = all.filter((entry) => entry.map.work.status !== 'archived').length;
     const share = Math.min(
       WINDOW_MESSAGES_PER_WORK_BYTES,
@@ -414,7 +418,7 @@ export function createWorksService(
 
   /** Полные карты с письмами для прежнего окна; `null` — писем слишком много, чтобы читать их ради заведомого отказа. */
   const legacyEntries = (): WindowWorkEntry[] | null => {
-    const all = Array.from(entries.values());
+    const all = shownWorks(Array.from(entries.values()));
     const counts = all.map((work) => {
       try {
         return letterCount(work.projectPath, work.map.work.id, {});

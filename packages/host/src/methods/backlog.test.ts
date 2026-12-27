@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { addRoom, addSession, archiveRoom, createWork, deleteWorkFiles, readMap, readStoredMap, sharedProjectPaths, suggestBacklog, transitionSession, updateMap, workVersion } from '@parley/core';
+import { addRoom, addSession, archiveRoom, createWork, deleteWorkFiles, readMap, readStoredMap, sharedProjectPaths, suggestBacklog, transitionSession, updateMap, workVersion, TASK_HUMAN, createTask, openTaskProject, workDb } from '@parley/core';
 import { createBacklogHandlers } from './backlog.js';
 
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
@@ -316,5 +316,42 @@ describe('board handlers', () => {
   it('backlog.transfer to the same project is a bad_request', async () => {
     const added = await add();
     await expect(handlers['backlog.transfer']({ projectPath: project, id: added.items[0]!.id!, version: added.version, toProjectPath: project })).rejects.toMatchObject({ code: 'bad_request' });
+  });
+});
+
+describe('проект в базе', () => {
+  async function converted() {
+    await add('From the file');
+    const db = workDb();
+    const opened = await openTaskProject(db, project);
+    db.prepare("UPDATE task_projects SET mode = 'db', task_seq = 1 WHERE id = ?").run(opened.id);
+    const command = (commandId: string) => ({ projectId: opened.id, commandId, actor: TASK_HUMAN, generation: opened.generation });
+    return { db, command };
+  }
+  const close = (number: string): void => {
+    workDb().prepare("UPDATE tasks SET board_column = 'done', closed_at = '2026-12-25T10:00:00.000Z', closed_kind = 'manual' WHERE number = ?").run(number);
+  };
+
+  it('отдаёт прежний снимок из базы, не из Markdown: новая и закрытая задача, версии меняются вместе с данными', async () => {
+    const { command } = await converted();
+    const empty = await handlers['backlog.get']({ projectPath: project });
+    expect(empty.items).toEqual([]);
+    const { task } = await createTask(workDb(), command('c-1'), { title: 'In the database', description: 'Body' });
+    const added = await handlers['backlog.get']({ projectPath: project });
+    expect(added.items).toEqual([{ id: task.number, title: 'In the database', details: 'Body', checked: false, section: null,
+      state: 'backlog', created: task.createdAt }]);
+    expect(added.version).not.toBe(empty.version);
+    expect(added.boardVersion).toBe(added.version);
+    expect(added.file.exists).toBe(true);
+    close(task.number);
+    const closed = await handlers['backlog.get']({ projectPath: project });
+    expect(closed.items[0]).toMatchObject({ checked: true, state: 'done', done: '2026-12-25' });
+    expect(closed.version).not.toBe(added.version);
+  });
+
+  it('переполнение даёт ошибку, а не обрезанный список', async () => {
+    const { command } = await converted();
+    for (let i = 0; i < 70; i++) await createTask(workDb(), command(`big-${i}`), { title: `T${i}`, description: 'x'.repeat(65_536) });
+    await expect(handlers['backlog.get']({ projectPath: project })).rejects.toMatchObject({ data: { code: 'backlog-snapshot-too-large' } });
   });
 });

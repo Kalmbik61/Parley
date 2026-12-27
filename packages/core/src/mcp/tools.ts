@@ -67,6 +67,11 @@ import type { HistoryScope } from '../work/history-search.js';
 import { readProjectMemory } from '../work/project-memory.js';
 import type { MemoryKind } from '../work/project-memory.js';
 import { readProjectPreferences } from '../work/project-preferences.js';
+import { workDb } from '../work/db.js';
+import { submitTasks, suggestTask } from '../work/task-agent-commands.js';
+import { dbTaskProject, readTaskBacklog } from '../work/task-backlog-view.js';
+import { takeTask, type TaskCommand } from '../work/task-commands.js';
+import { TaskStoreError, readTaskByNumber, type TaskProject } from '../work/task-store.js';
 import { finishSession } from '../work/metrics.js';
 import { REPORT_UPDATE_WINDOW_MS, isReportLetterAbout, reportLetterText, reportRecipients, type ReportRecipient } from '../work/task-giver.js';
 import { isOwnSession, OWN_TOOL_REFUSED, ownToolAllowed } from '../work/own-session.js';
@@ -84,12 +89,15 @@ import {
 import { capacityReport, type CapacityReport } from '../work/capacity-report.js';
 import { currentPlanEffect, planEffectOwnsLetter } from '../work/plan-effects.js';
 import { planTasksNext } from '../work/plan-tasks.js';
+import { FLOW_TOOLS, flowTool, isFlowTool, mayUseFlowTools } from './flow-tools.js';
+import { TEAM_TASK_TOOL, teamTaskTool } from './team-task-tool.js';
 import { PLAN_DRAFT_SCHEMA, PLAN_TOOLS, isPlanTool, planTool } from './plan-tools.js';
 import { PLAN_TASKS_TOOL, planTasks } from './plan-tasks.js';
 import { AGENT_SWITCH_UNAVAILABLE, CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, SESSION_CREATION_UNAVAILABLE, createSession, requestAgentSwitch } from './session-tools.js';
 import { CREATE_SWARM_TOOL, SWARM_ADD_TOOL, SWARM_UNAVAILABLE, createSwarm, swarmAdd } from './swarm-tools.js';
 import { RECIPE_START_UNAVAILABLE, START_RECIPE_TOOL, startRecipe } from './recipe-tools.js';
 import { fetchProviderRows } from './provider-rows.js';
+import { MANAGE_AGENTS_TOOLS, manageAgentsTool } from './manage-agents-tool.js';
 import { buildRoomPacket, type PacketTarget, type RoomPacketResult } from '../work/room-packet.js';
 import { addMemberByLead, addRoom, archiveAgentRoom, canReadRoom, isCreatedDescendant, isMember, isRoomArchived, joinNotice, leaveOtherRooms, liveLead, requireOpenRoom } from '../work/rooms.js';
 import { agentStatus, asleepHint } from '../work/session-state.js';
@@ -114,8 +122,8 @@ import type { McpBrokerRequest, McpContext } from './context.js';
 import { inboxPage, type InboxCharLimit, type InboxExtras } from './inbox-page.js';
 import { watchInbox, type Ring } from './inbox-watch.js';
 import { waitForMap } from './watch-map.js';
-import { AGENT_DESCRIPTION_MAX, AGENT_FILE_STEM, AGENT_NAME_MAX, AGENT_TOOL_GROUPS, agentFileText, parseAgentFile, type AgentToolGroup } from '../parley-agents/file.js';
-import { proposeAgent } from '../parley-agents/proposals.js';
+import { AGENT_MODES, AGENT_TOOL_GROUPS, agentFileText, parseAgentFile, type AgentMode, type AgentToolGroup } from '../parley-agents/file.js';
+import { proposeAgent, type ProposedSchedule } from '../parley-agents/proposals.js';
 
 /** Таймаут `wait_for` по умолчанию — десять минут (спецификация, раздел 4). */
 export const DEFAULT_TIMEOUT_SEC = 600;
@@ -501,10 +509,11 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'backlog_take', annotations: WRITES,
-    description: 'Mark one backlog item as taken by you when the human asks you to take it from the board.',
+    description: 'Mark one backlog item as taken by you when the human asks you to take it.',
     inputSchema: { type: 'object', properties: { id: { type: 'string', pattern: '^b-\\d{3,}$' } },
       required: ['id'], additionalProperties: false },
   },
+  TEAM_TASK_TOOL,
   {
     name: 'remember', annotations: WRITES,
     description: 'Propose one lasting project fact, lesson or agreement, with a reason. The human accepts it first, unless they just asked you to remember it: then set onHumanRequest. One short fact per call.',
@@ -516,14 +525,17 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'propose_agent', annotations: WRITES,
-    description: 'Propose a reusable Parley agent file. The human reviews it in the Agents tab; the parley-agent-builder skill says how to write one.',
+    description: 'Propose a Parley agent; the human accepts it in the Agents tab (skill parley-agent-builder).',
+    // Пределы и образец имени проверяет обработчик: в схеме они только расходовали бы лимит описаний.
     inputSchema: { type: 'object', properties: {
-      stem: { type: 'string', pattern: AGENT_FILE_STEM.source }, name: { type: 'string', minLength: 1, maxLength: AGENT_NAME_MAX },
-      description: { type: 'string', minLength: 1, maxLength: AGENT_DESCRIPTION_MAX },
-      tools: { type: 'array', items: { type: 'string', enum: [...AGENT_TOOL_GROUPS] } },
-      instructions: { type: 'string', minLength: 1 }, why: { type: 'string', minLength: 1, maxLength: 1000 },
+      stem: { type: 'string' }, name: { type: 'string' }, description: { type: 'string' },
+      tools: { type: 'array', items: { enum: [...AGENT_TOOL_GROUPS] } },
+      instructions: { type: 'string' }, why: { type: 'string' },
+      provider: { type: 'string' }, model: { type: 'string' }, mode: { enum: [...AGENT_MODES] },
+      schedule: { type: 'object', description: '{task, every: minutes} or {task, at: "HH:MM", days: [1-7]}' },
     }, required: ['stem', 'name', 'description', 'instructions', 'why'], additionalProperties: false },
   },
+  ...MANAGE_AGENTS_TOOLS,
   {
     name: 'memory_read', annotations: READS,
     description: 'Read the project memory with details: all entries or only the given ids (m-NNN).',
@@ -955,7 +967,7 @@ async function mapPage(context: McpContext, map: WorkMap, args: Record<string, u
     if (field === 'providers') return providerCatalog(context, signal);
     if (field === 'archive') {
       const index = await readWorksIndex();
-      const others = index.works.filter((work) => work.projectPath === context.projectPath && work.id !== context.workId);
+      const others = index.works.filter((work) => work.projectPath === context.projectPath && work.id !== context.workId && work.flowTask === undefined);
       const { items, page } = pageBySeq(others, {
         seq: (work) => seqOf(work.id, 'w-'),
         view: (work) => ({ id: work.id, title: work.title, status: work.status, updatedAt: work.updatedAt }),
@@ -1033,8 +1045,9 @@ async function report(
   context: McpContext,
   sessionId: string,
   args: Record<string, unknown>,
+  callId: string | undefined,
 ): Promise<unknown> {
-  const status = enumArg(args, 'status', ['done', 'failed', 'progress'] as const);
+  const asked = enumArg(args, 'status', ['done', 'failed', 'progress'] as const);
   const summary = stringArg(args, 'summary');
   const artifacts = artifactsArg(args);
   const backlogIds = backlogIdsArg(args);
@@ -1057,12 +1070,15 @@ async function report(
     session.artifacts = artifacts;
     // Покрытие (спека «видимые дыры», 3.4) пишется в этой же записи, раньше смены `result` (`finishSession` ниже): хост,
     // увидев `done`, уже видит покрытие. Записывает только сдающий трутень или проверяющий; поле без значения прежнее не стирает.
-    if (coverage !== null && status === 'done') {
+    if (coverage !== null && asked === 'done') {
       const member = swarmOfSession(current, sessionId)?.member;
       if (member !== undefined && member.role !== 'queen') member.coverage = coverage;
     }
   });
-  let notice: string | null = null;
+  // Этап флоу сдаёт `task_submit`: отчёт такой сессии — только заметка.
+  const flowStage = mayUseFlowTools(requireSession(map, sessionId));
+  const status = flowStage ? 'progress' : asked;
+  let notice: string | null = flowStage ? 'Saved as a note only. Hand in your stage with task_submit.' : null;
   let notified: string[] | undefined;
   let warning: string | undefined;
   if (status !== 'progress') {
@@ -1083,17 +1099,24 @@ async function report(
   const hint = status === 'done' ? closeFinishedHint(map, sessionId) : null;
   const next = [notice, hint].filter((part): part is string => part !== null).join(' ');
   // Карточки доски: только при done; при progress и failed номера молча не учитываются.
-  let board: { review: string[]; skipped: { id: string; reason: BoardSkipReason }[] } | undefined;
+  let board: { review: string[]; skipped: { id: string; reason: BoardSkipReason | 'host-required' }[] } | undefined;
   let backlogHint: string | undefined;
   if (status === 'done') {
     const takenBy = boardTakenBy(map, context.workId, sessionId);
     if (backlogIds.length > 0) {
-      const { review, skipped, reviewAt } = await markBoardReview(context.projectPath, backlogIds, takenBy, planBacklogIds(map));
+      const stored = dbTaskProject(workDb(), (await sharedProjectPaths(context.projectPath)).context.projectPath);
+      // Карточки проекта в базе сдаёт только хост. Итог к этому месту уже записан, поэтому без хоста это пропуск, а не ошибка.
+      const { review, skipped, reviewAt }: NonNullable<typeof board> & { reviewAt?: string } =
+        stored === null ? await markBoardReview(context.projectPath, backlogIds, takenBy, planBacklogIds(map))
+          : callId === undefined ? { review: [], skipped: backlogIds.map((id) => ({ id, reason: 'host-required' })) }
+            : await submitTasks(workDb(), hostCommand(stored, `${context.workId}/${sessionId}`, callId), backlogIds, takenBy);
       board = { review, skipped };
       if (reviewAt !== undefined) {
         try {
           await updateMap(context.projectPath, context.workId, (current) => {
             const author = requireSession(current, sessionId);
+            // Повтор вызова вернул прежнюю сдачу: её снимок уже записан.
+            if (author.boardReports?.some((row) => row.reviewAt === reviewAt && row.cardIds.join() === review.join())) return;
             const snapshot = { cardIds: review, reviewAt, summary, artifacts };
             author.boardReports = [...(author.boardReports ?? []), snapshot];
           }, { touch: false });
@@ -1217,7 +1240,8 @@ function boardTakenBy(map: WorkMap, workId: string, sessionId: string): string[]
 async function boardCardsHint(projectPath: string, takenBy: readonly string[]): Promise<string | undefined> {
   let ids: string[];
   try {
-    ids = (await readBoardItems(projectPath)).items
+    const stored = dbTaskProject(workDb(), (await sharedProjectPaths(projectPath)).context.projectPath);
+    ids = (stored === null ? await readBoardItems(projectPath) : readTaskBacklog(workDb(), stored.id)).items
       .filter((item) => item.state === 'in-progress' && item.taken !== undefined && takenBy.includes(item.taken))
       .flatMap((item) => item.id === null ? [] : [item.id]);
   } catch { return undefined; }
@@ -1604,7 +1628,7 @@ function takeInbox(
   lockTimeoutMs?: number,
 ): { messages: ReturnType<typeof inboxView>[]; extras: InboxExtras } {
   const at = new Date().toISOString();
-  return writeLetters(context.projectPath, context.workId, (letters, current) => {
+  const taken = writeLetters(context.projectPath, context.workId, (letters, current) => {
     requireSession(current, sessionId);
     // Ограда агента ещё раз — в той же записи, где письма помечаются: `wait_for`, начатый до замены агента, иначе забрал бы
     // почту нового (спека передачи сессии 6.1). Отказ откатывает запись: письма остаются непрочитанными.
@@ -1612,17 +1636,25 @@ function takeInbox(
     if (revision !== null && revision !== context.agentRevision) throw new Error(STALE_AGENT);
     // Сессию усыпляет хост или уже усыпил (`inboxFenced`): письма не выдаются и не помечаются, но и ошибки нет — они поднимут её
     // после сна. Тоже в этой записи: отметка, поставленная после проверки в `waitFor`, письма не заберёт.
-    if (inboxFenced(requireSession(current, sessionId))) return { messages: [], extras: {} };
+    if (inboxFenced(requireSession(current, sessionId))) return { messages: [], extras: {}, mail: [] };
     // Одна страница (`inboxPage`): прочитанными помечается только отданное, остальное ждёт следующего вызова.
+    const unread = letters.unreadFor(sessionId);
     const page = inboxPage(
-      letters.unreadFor(sessionId),
+      unread,
       (message) => inboxView(message, current, sessionId, (id) => letters.byId(id)),
       openAssignmentsNotice(current, sessionId),
       limit,
     );
     letters.markRead(sessionId, page.ids, at);
-    return { messages: page.messages, extras: page.extras };
+    return { messages: page.messages, extras: page.extras, mail: unread.filter((message) => page.ids.includes(message.id)) };
   }, lockTimeoutMs === undefined ? undefined : { lockTimeoutMs });
+  const { mail, ...answer } = taken;
+  if (mail.length > 0) {
+    const asked = mail.every((message) => message.typed === true && message.to.length === 1 && message.to[0] === sessionId);
+    const last = mail.at(-1)!;
+    context.lettersDelivered?.(asked ? { text: last.text, at: last.at } : undefined);
+  }
+  return answer;
 }
 
 /** Первая строка текста, которым хост доставляет письма вместе с указателем (`takeInlineMail`). */
@@ -1815,9 +1847,8 @@ async function proposeDecision(
   context: McpContext,
   _sessionId: string,
   args: Record<string, unknown>,
-  signal?: AbortSignal,
 ): Promise<unknown> {
-  return planTool(context, 'propose_decision', args, signal);
+  return planTool(context, 'propose_decision', args);
 }
 
 /**
@@ -1884,8 +1915,20 @@ async function closeSession(
 const NO_SESSION =
   'no session is set (PARLEY_SESSION_ID is empty): only get_map and read_guide are available. Create a session through Parley or `parley-core work session new` — then the other tools work.';
 
+const STAGE_TAKES_NOTHING = 'A session of a team stage cannot take cards: its only work is the stage it was started for. The human decides who takes this card.';
+const HOST_TASKS_ONLY = 'The tasks of this project change only through the Parley host: ask the human to restart this session from Parley.';
+
+/**
+ * Команда задач переведённого проекта. Ключ — `callId` вызова: его даёт только хост, и повтор того же вызова, даже
+ * забытый кэшем хоста, находит квитанцию. Местный исполнитель (без канала или после 404) ключа не имеет и не пишет.
+ */
+function hostCommand(project: TaskProject, actor: string, callId: string | undefined): TaskCommand {
+  if (callId === undefined) throw new Error(HOST_TASKS_ONLY);
+  return { projectId: project.id, commandId: callId, actor, generation: project.generation };
+}
+
 /** Only the immutable launched caller supplies project/work/session identity; tool arguments cannot redirect it. */
-async function backlogTool(context: McpContext, name: string, args: Record<string, unknown>): Promise<unknown> {
+async function backlogTool(context: McpContext, name: string, args: Record<string, unknown>, callId: string | undefined): Promise<unknown> {
   try {
     const allowed = name === 'backlog_list' ? ['filter', 'text'] : name === 'backlog_take' ? ['id'] : ['kind', 'title', 'details', 'why'];
     if (Object.keys(args).some(key => !allowed.includes(key))) throw new SharedStateError('backlog-invalid');
@@ -1894,17 +1937,20 @@ async function backlogTool(context: McpContext, name: string, args: Record<strin
     const map = await readMap(context.projectPath, context.workId);
     const caller = map.sessions.find(row => row.id === sessionId);
     if (!caller || map.work.id !== context.workId) throw new Error('Backlog tools require a known launched session.');
+    const paths = await sharedProjectPaths(context.projectPath);
+    const stored = dbTaskProject(workDb(), paths.context.projectPath);
+    const actor = `${context.workId}/${sessionId}`;
     if (name === 'backlog_list') {
       const filter = args.filter ?? 'open'; const text = args.text ?? '';
       if (!['open', 'taken', 'done', 'all'].includes(String(filter)) || typeof filter !== 'string' ||
         typeof text !== 'string' || text.length > 4096 || text.includes('\0')) throw new SharedStateError('backlog-invalid');
-      const document = await readBoardItems(context.projectPath);
+      const tasks = stored === null ? null : readTaskBacklog(workDb(), stored.id);
+      const document = tasks ?? await readBoardItems(context.projectPath);
       const needle = text.toLowerCase();
       const items = document.items.filter(row => (filter === 'all' || (filter === 'done' ? row.checked :
         filter === 'taken' ? !row.checked && row.taken !== undefined : !row.checked)) &&
         (!needle || `${row.title}\n${row.details}\n${row.section ?? ''}`.toLowerCase().includes(needle)));
-      const pending = await listBacklogSuggestions(context.projectPath);
-      const paths = await sharedProjectPaths(context.projectPath);
+      const pending = tasks?.suggestions ?? await listBacklogSuggestions(context.projectPath);
       const result = { version: document.version, items, suggestions: pending.map(row => ({ id: row.id, kind: row.kind,
         title: row.title, details: row.details, why: row.why, workId: row.workId, sessionId: row.sessionId })),
         rule: (await readProjectPreferences(context.projectPath)).backlogRule, diagnostics: await inspectSharedIgnore(paths) };
@@ -1914,19 +1960,30 @@ async function backlogTool(context: McpContext, name: string, args: Record<strin
     }
     if (name === 'backlog_take') {
       if (caller.lifecycle === 'closed' || map.work.status !== 'active') throw new Error('A live launched session is required to take backlog work.');
+      if (caller.origin === 'flow' || caller.flowAttempt !== undefined) throw new Error(STAGE_TAKES_NOTHING);
       if (typeof args.id !== 'string' || !/^b-\d{3,}$/.test(args.id)) throw new SharedStateError('backlog-invalid');
-      const taken = await boardTake(context.projectPath, args.id, `${context.workId}/${sessionId}`);
+      if (stored) {
+        const command = hostCommand(stored, actor, callId);
+        const task = readTaskByNumber(workDb(), stored.id, args.id);
+        if (!task) throw new TaskStoreError('task-not-found');
+        await takeTask(workDb(), command, task.id, { projectPath: context.projectPath, workId: context.workId, sessionId });
+        return { message: `taken: ${args.id}`, id: args.id };
+      }
+      const taken = await boardTake(context.projectPath, args.id, actor);
       return { message: `taken: ${taken.id}`, id: taken.id };
     }
     if (caller.lifecycle === 'closed' || map.work.status !== 'active') throw new Error('A live launched session is required to suggest backlog work.');
     if (!['bug', 'debt', 'idea'].includes(String(args.kind)) || typeof args.kind !== 'string' ||
         typeof args.title !== 'string' || typeof args.why !== 'string' ||
         (args.details !== undefined && typeof args.details !== 'string')) throw new SharedStateError('suggestions-invalid');
-    const result = await suggestBacklog(context.projectPath, { kind: args.kind as 'bug' | 'debt' | 'idea', title: args.title,
-      why: args.why, ...(typeof args.details === 'string' ? { details: args.details } : {}), workId: context.workId, sessionId });
+    const input = { kind: args.kind as 'bug' | 'debt' | 'idea', title: args.title,
+      why: args.why, ...(typeof args.details === 'string' ? { details: args.details } : {}), workId: context.workId, sessionId };
+    const result = stored === null ? await suggestBacklog(context.projectPath, input)
+      : { ...await suggestTask(workDb(), hostCommand(stored, actor, callId), input, (await readProjectPreferences(context.projectPath)).backlogRule),
+        diagnostics: [] };
     let feedUnavailable = false;
     // Строка в ленту — только открытым комнатам: в архивную комнату не пишет никто, кроме человека.
-    if (result.status !== 'duplicate' && map.rooms.some(room => room.members.includes(sessionId) && !isRoomArchived(room))) {
+    if (result.status !== 'duplicate' && !('repeated' in result && result.repeated) && map.rooms.some(room => room.members.includes(sessionId) && !isRoomArchived(room))) {
       try {
         writeLetters(context.projectPath, context.workId, (letters, current) => {
           const label = sessionId.replace(/^s-/, 'S');
@@ -1940,9 +1997,13 @@ async function backlogTool(context: McpContext, name: string, args: Record<strin
       diagnostics: result.diagnostics, ...(feedUnavailable ? { feedUnavailable: true } : {}) };
   } catch (error) {
     if (error instanceof SharedStateError) throw new Error(`Backlog operation failed (${error.code}).`);
+    if (error instanceof TaskStoreError) {
+      const holder = error.owner === undefined ? '' : `, ${error.owner === null ? 'the card waits in the launch queue' : `held by ${error.owner}`}`;
+      throw new Error(`Backlog operation failed (${error.code}${holder}).`);
+    }
     // Never return parser/filesystem/raw-input errors through the generic MCP error handler.
     const safe = error instanceof Error && ['Backlog tools require a known launched session.',
-      'A live launched session is required to suggest backlog work.', 'A live launched session is required to take backlog work.', 'The backlog snapshot is too large.'].includes(error.message);
+      'A live launched session is required to suggest backlog work.', 'A live launched session is required to take backlog work.', 'The backlog snapshot is too large.', HOST_TASKS_ONLY, STAGE_TAKES_NOTHING].includes(error.message);
     throw new Error(safe ? (error as Error).message : 'Backlog operation could not be completed.');
   }
 }
@@ -2024,11 +2085,28 @@ async function memoryTool(context: McpContext, name: string, args: Record<string
   }
 }
 
-const PROPOSE_AGENT_KEYS = ['stem', 'name', 'description', 'tools', 'instructions', 'why'];
+const PROPOSE_AGENT_KEYS = ['stem', 'name', 'description', 'tools', 'instructions', 'why', 'provider', 'model', 'mode', 'schedule'];
 const PROPOSE_AGENT_LINES = {
   exists: 'An agent with this file name already exists: choose another file name.',
   full: 'The list of agent proposals is full: the human has to review it first.',
 } as const;
+
+/** Расписание из аргументов `propose_agent`. Интервал — пределы хоста (`schedule-rules.ts`): негодный отклоняется сразу, автору. */
+function proposedSchedule(value: unknown, context: McpContext): ProposedSchedule {
+  const fail = (): never => { throw new Error('The agent proposal is invalid: schedule needs a task and either every (minutes) or at "HH:MM" with days 1-7.'); };
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return fail();
+  const { every, at, days, task, ...rest } = value as Record<string, unknown>;
+  if (Object.keys(rest).length > 0 || typeof task !== 'string' || !task.trim() || task.length > 2000 || task.includes('\0')) return fail();
+  const place = { task, projectPath: context.projectPath, workId: context.workId };
+  if (every !== undefined && at === undefined && days === undefined) {
+    if (!Number.isInteger(every)) return fail();
+    if ((every as number) < 15 || (every as number) > 10_080) throw new Error('The agent proposal is invalid: schedule.every must be from 15 to 10080 minutes.');
+    return { ...place, when: { every: every as number } };
+  }
+  if (every !== undefined || typeof at !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(at) || !Array.isArray(days) || days.length === 0
+    || !days.every(day => Number.isInteger(day) && day >= 1 && day <= 7)) return fail();
+  return { ...place, when: { at, days: [...new Set(days as number[])] } };
+}
 
 /** `propose_agent`: автор — запущенная сессия контекста, как у `remember`; проверка — та же, что у файла агента. */
 async function proposeAgentTool(context: McpContext, args: Record<string, unknown>): Promise<unknown> {
@@ -2038,16 +2116,25 @@ async function proposeAgentTool(context: McpContext, args: Record<string, unknow
   const caller = map.sessions.find(row => row.id === sessionId);
   if (!caller || map.work.id !== context.workId) throw new Error('propose_agent requires a known launched session.');
   if (caller.lifecycle === 'closed' || map.work.status !== 'active') throw new Error('A live launched session is required to propose an agent.');
-  const { stem, name, description, tools = [], instructions, why } = args;
+  const { stem, name, description, tools = [], instructions, why, provider, model, mode, schedule } = args;
   if (Object.keys(args).some(key => !PROPOSE_AGENT_KEYS.includes(key)) || typeof stem !== 'string' || typeof name !== 'string'
     || typeof description !== 'string' || typeof instructions !== 'string' || typeof why !== 'string' || !why.trim() || why.length > 1000
-    || !Array.isArray(tools) || tools.some(tool => typeof tool !== 'string'))
+    || !Array.isArray(tools) || tools.some(tool => typeof tool !== 'string')
+    || (provider !== undefined && typeof provider !== 'string') || (model !== undefined && typeof model !== 'string')
+    || (mode !== undefined && !(AGENT_MODES as readonly unknown[]).includes(mode)))
     throw new Error('The agent proposal is invalid: give stem, name, description, instructions and why, and tools of files or git only.');
-  const checked = parseAgentFile(`${stem}.md`, agentFileText({ name, description, tools: tools as AgentToolGroup[], instructions }));
+  const proposed = schedule === undefined ? undefined : proposedSchedule(schedule, context);
+  // Расписанию нужен провайдер: без своего берётся провайдер автора.
+  const runsOn = provider ?? (proposed === undefined ? undefined : caller.provider);
+  const checked = parseAgentFile(`${stem}.md`, agentFileText({ name, description, tools: tools as AgentToolGroup[], instructions,
+    mode: mode as AgentMode | undefined, provider: runsOn, model }));
   if (checked.status === 'invalid') throw new Error(`The agent proposal is invalid (${checked.code}): check the file name, name, description, tools and instructions.`);
   const result = await proposeAgent({ stem, name, description, tools: checked.agent.tools, instructions, why,
-    by: { workId: context.workId, sessionId } });
+    by: { workId: context.workId, sessionId },
+    ...(runsOn === undefined ? {} : { provider: runsOn }), ...(model === undefined ? {} : { model }),
+    ...(mode === undefined ? {} : { mode: mode as AgentMode }), ...(proposed === undefined ? {} : { schedule: proposed }) });
   if (result.status === 'pending') return { message: `proposed: ${result.id}; it waits for the human in the Agents tab` };
+  if (result.status === 'replaced') return { message: `replaced: ${result.id}; the new version waits for the human in the Agents tab` };
   if (result.status === 'duplicate') return { message: `already proposed: ${result.id}` };
   return { message: PROPOSE_AGENT_LINES[result.status] };
 }
@@ -2057,10 +2144,13 @@ async function dispatch(
   name: string,
   args: Record<string, unknown>,
   signal?: AbortSignal,
+  callId?: string,
 ): Promise<unknown> {
-  if (name === 'backlog_list' || name === 'backlog_suggest' || name === 'backlog_take') return backlogTool(context, name, args);
+  if (name === 'backlog_list' || name === 'backlog_suggest' || name === 'backlog_take') return backlogTool(context, name, args, callId);
+  if (name === TEAM_TASK_TOOL.name) return teamTaskTool(context, args, callId);
   if (name === 'remember' || name === 'memory_read' || name === 'search_history') return memoryTool(context, name, args);
   if (name === 'propose_agent') return proposeAgentTool(context, args);
+  if (name === 'agents_list' || name === 'agents_change') return manageAgentsTool(context, name, args, () => providerCatalog(context, signal));
   if (name === 'get_map') return getMap(context, args, signal);
   if (name === 'get_capacity') {
     if (Object.keys(args).length > 0) throw new Error('get_capacity takes no arguments');
@@ -2081,13 +2171,13 @@ async function dispatch(
   // Гид не про конкретную сессию: он доступен и без `PARLEY_SESSION_ID`.
   if (name === 'read_guide') return readGuide(context, args);
 
-  if (isPlanTool(name)) return planTool(context, name, args, signal);
+  if (isPlanTool(name)) return planTool(context, name, args);
   const { sessionId } = context;
   if (sessionId === null) throw new Error(NO_SESSION);
 
   if (name === 'publish_agent_plan') return publishAgentPlan(context, args);
   if (name === 'plan_tasks') return planTasks(context, sessionId, args);
-  if (name === 'report') return report(context, sessionId, args);
+  if (name === 'report') return report(context, sessionId, args, callId);
   if (name === 'wait_for') return waitFor(context, sessionId, args, signal);
   if (name === 'send_message') return sendMessage(context, sessionId, args);
   if (name === 'check_inbox') return checkInbox(context, sessionId);
@@ -2095,7 +2185,7 @@ async function dispatch(
   if (name === 'add_to_room') return addToRoom(context, sessionId, args);
   if (name === 'archive_room') return archiveOwnedRoom(context, sessionId, args);
   if (name === 'read_room') return readRoom(context, sessionId, args);
-  if (name === 'propose_decision') return proposeDecision(context, sessionId, args, signal);
+  if (name === 'propose_decision') return proposeDecision(context, sessionId, args);
   if (name === 'close_session') return closeSession(context, sessionId, args);
   throw new Error(`unknown tool ${name}`);
 }
@@ -2400,6 +2490,8 @@ export interface ToolRunner {
     args: Record<string, unknown>,
     meta: Record<string, unknown> | undefined,
     signal?: AbortSignal,
+    /** Ключ вызова, один на все его повторы. Передаёт только хост: по нему он пишет задачи, которые хранит база. */
+    callId?: string,
   ): Promise<CallToolResult>;
 }
 
@@ -2412,7 +2504,7 @@ export interface ToolRunner {
  * Инструменты, которые ничего не пишут от имени сессии: их ограда агента (спека передачи сессии 6.1) не касается.
  * `check_inbox` и `wait_for` сюда не входят — они помечают письма прочитанными.
  */
-const AGENT_FENCE_FREE = new Set(['get_map', 'get_capacity', 'read_guide', 'list_roles', 'read_room', 'find_skill', 'memory_read', 'backlog_list', 'search_history', 'attempt_status']);
+const AGENT_FENCE_FREE = new Set(['get_map', 'get_capacity', 'read_guide', 'list_roles', 'read_room', 'find_skill', 'memory_read', 'backlog_list', 'search_history']);
 
 export const STALE_AGENT = 'This session now continues with another agent: this process belongs to the previous one. Stop working and do not call Parley tools again.';
 
@@ -2445,6 +2537,20 @@ const isGuestSession = (session: WorkSession): boolean =>
   (Object.hasOwn(session, 'guestLaunch') || Object.hasOwn(session, 'guest')) && !isTrustedGuest(session);
 const GUEST_TOOL_REFUSED = 'Parley tools are unavailable to guest sessions.';
 
+/** Приносит ли ответ письма или слова других сессий. Почту отмечает сам `takeInbox`; карта без параметров — только обзор. */
+function bringsLetters(name: string, args: Record<string, unknown>, result: unknown): boolean {
+  const answer = (result ?? {}) as { summary?: unknown; stuck?: unknown; total?: unknown; messages?: unknown };
+  switch (name) {
+    case 'wait_for': return args['target'] !== 'inbox' && (answer.summary != null || answer.stuck !== undefined);
+    case 'read_room': return Array.isArray(answer.messages) && answer.messages.length > 0;
+    case 'search_history': return answer.total !== 0;
+    case 'get_map':
+      if (args['field'] === 'messages') return Array.isArray(answer.messages) && answer.messages.length > 0;
+      return args['session'] !== undefined || args['room'] !== undefined || ['message', 'summaries', 'packet'].includes(String(args['field']));
+    default: return false;
+  }
+}
+
 export function createToolRunner(context: McpContext): ToolRunner {
   const navigator = context.skillNavigator === true ? skillNavigator(context) : null;
   // Тред Codex привязывается один раз за жизнь исполнителя — с первого вызова, где `_meta.threadId` есть.
@@ -2458,9 +2564,9 @@ export function createToolRunner(context: McpContext): ToolRunner {
       if (context.toolProfile === 'own' || (caller !== undefined && isOwnSession(caller))) {
         return TOOLS.filter((tool) => ownToolAllowed(tool.name));
       }
-      return [...TOOLS, ...(navigator ? [await navigator.list()] : [])];
+      return [...TOOLS, ...(mayUseFlowTools(caller) ? FLOW_TOOLS : []), ...(navigator ? [await navigator.list()] : [])];
     },
-    async call(name, args, meta, signal): Promise<CallToolResult> {
+    async call(name, args, meta, signal, callId): Promise<CallToolResult> {
       try {
         const caller = await callerSession(context);
         if (caller !== undefined && isGuestSession(caller)) {
@@ -2481,7 +2587,9 @@ export function createToolRunner(context: McpContext): ToolRunner {
           return await context.mcpBroker(mcpBrokerRequest(name, args), signal);
         }
         const result = name === 'find_skill' ? await navigator!.find(args)
-          : await dispatch(context, name, args, signal);
+          : isFlowTool(name) ? await flowTool(context, caller, name, args)
+          : await dispatch(context, name, args, signal, callId);
+        if (bringsLetters(name, args, result)) context.lettersDelivered?.();
         // Гид — готовый текст: заворачивать его в JSON-строку с экранированием
         // значило бы отдать агенту документ, который ему же и разбирать.
         const text = typeof result === 'string' ? result : `${JSON.stringify(result, null, 2)}\n`;

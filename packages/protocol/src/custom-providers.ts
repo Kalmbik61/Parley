@@ -94,6 +94,8 @@ const endpointRecord = z.object({
   contextWindow: z.number().int().positive().max(10_000_000).nullable(),
   linkClaude: z.boolean(),
   toolsUpFront: z.boolean().optional(),
+  /** Отпечаток записи, который видел вызывающий (как у `agents.save`); окно его не шлёт. */
+  seen: z.string().max(64).nullable().optional(),
 });
 
 // Аккаунт подписки (спека подписок 5.1): имя может быть пустым — тогда хост берёт стандартное (`Claude Code 2`).
@@ -120,7 +122,8 @@ export const customProviderMethodSchemas = {
   // Обе формы разбираются и в типе: `Params<'providers.saveCustom'>` равен `CustomProviderSaveParams`, обработчик хоста
   // сужает его по `kind` (спека подписок 5.1; приведение к форме с адресом решения 2 снято задачей хоста).
   'providers.saveCustom': saveCustomRecord,
-  'providers.deleteCustom': z.object({ id: customId, removeFolder: z.boolean() }),
+  // `seen`: отмена добавления, сделанного агентом, не удаляет запись, которую с тех пор меняли.
+  'providers.deleteCustom': z.object({ id: customId, removeFolder: z.boolean(), seen: z.string().nullable().optional() }),
   // Состояние входа и вход в аккаунт (спека подписок 5.5): отдельный путь PTY, не `pty-manager` сессий.
   'providers.authStatus': signInProvider,
   'providers.signIn': z.object({ provider: z.string(), region: kimiLoginRegion.optional() }),
@@ -136,7 +139,7 @@ export const customProviderMethodSchemas = {
 } as const;
 
 export interface CustomProviderMethodResults {
-  'providers.saveCustom': { id: string };
+  'providers.saveCustom': { id: string; seen?: string | null };
   'providers.deleteCustom': { ok: true };
   /** Результат команды самого CLI (`claude auth status --json`, `codex login status`); `detail` — короткая подпись, если есть. */
   'providers.authStatus': { signedIn: boolean | null; detail: string | null };

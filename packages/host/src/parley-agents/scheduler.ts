@@ -16,6 +16,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { AGENT_MODES_READY } from '@parley/core';
 import type { AgentMode, DispatchRow, MemoryPressure, ParleyAgent, ParsedAgent } from '@parley/core';
 import type { Result } from '@parley/protocol';
+import { requireSeen, scheduleSeen } from '../agent/record-seen.js';
 import { HostError } from '../errors.js';
 import { hostText, type HostText } from '../host-text.js';
 import type { LimitsService } from '../limits/limits-service.js';
@@ -38,7 +39,7 @@ export interface Scheduler {
   stop(): void;
   /** Один обход сроков. Не бросает, не входит повторно. */
   tick(): Promise<void>;
-  runNow(id: string): Promise<Result<'agents.runNow'>>;
+  runNow(id: string, seen?: string | null): Promise<Result<'agents.runNow'>>;
   dispatchChanged(row: Pick<DispatchRow, 'trigger' | 'scheduleId' | 'state' | 'prompt'>): void;
   /** Расписания изменились: таймер пересчитывается, если срок стал ближе. */
   rearm(): void;
@@ -56,6 +57,8 @@ export interface SchedulerDeps {
   };
   ready(schedule: AgentSchedule, mode: AgentMode): Promise<{ reason: PauseReason; text: HostText | string } | null>;
   readAgent(stem: string): Promise<ParsedAgent | null>;
+  /** Модель запуска (`agentModel` core): выбор расписания или модель агента; `null` — по умолчанию провайдера. */
+  runModel(agent: ParleyAgent, provider: string, choice: string | null): Promise<string | null>;
   /** Семейство CLI провайдера; `null` — неизвестно. */
   family(provider: string): Promise<string | null>;
   limits: Pick<LimitsService, 'get'>;
@@ -338,6 +341,9 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     if (stopped) return;
     await lookupFamily(listed.provider);
     if (stopped) return;
+    // Карточка берёт модель агента сама, в `delegate`; здесь — только для запуска Reads.
+    const model = agent?.mode === 'reads' ? await deps.runModel(agent, listed.provider, listed.model) : null;
+    if (stopped) return;
 
     const admitted = admit(listed, agent, readiness?.reason ?? null, manual, starts.accepted !== accepted);
     if (admitted === null) return;
@@ -347,6 +353,10 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       return;
     }
     if (decision.kind === 'pause') {
+      // Провайдер не может запустить карточку: пауза называет только общий код, причину словами хранит запись пропуска.
+      if (!manual && readiness?.reason === 'dispatch-failed' && decision.reason === readiness.reason) {
+        runs.skip(runInput(schedule), 'provider-not-ready', typeof readiness.text === 'string' ? readiness.text : readiness.text.english);
+      }
       pause(schedule, decision.reason, agent?.name ?? schedule.agent);
       if (manual) refuse(decision, schedule, decision.reason === readiness?.reason ? readiness.text : undefined);
       return;
@@ -363,7 +373,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     if (agent.mode === 'reads') {
       readRevisions.set(schedule.id, scheduleRevision(schedule));
       try {
-        const run = runs.submit(runInput(schedule));
+        const run = runs.submit({ ...runInput(schedule), model });
         starts.accepted++;
         safeChanged();
         return { kind: 'run', runId: run.id };
@@ -396,9 +406,11 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     }
   }
 
-  async function runNow(id: string): Promise<Result<'agents.runNow'>> {
+  async function runNow(id: string, seen?: string | null): Promise<Result<'agents.runNow'>> {
     const schedule = store.get(id);
     if (schedule === null) throw new HostError('not_found', hostText('scheduleNotFound'));
+    // Сверяется та самая запись, что уходит в запуск; её замену за время проверок поймает `current`.
+    requireSeen(seen, scheduleSeen(schedule));
     if (schedule.kind !== 'timer') throw new HostError('bad_request', hostText('scheduleTimerOnly'));
     const reservation = reserveStart(id);
     try {

@@ -14,6 +14,21 @@ const base = (over: Partial<New> = {}): New => ({
 const clock = () => Date.parse('2026-12-08T12:00:00.000Z');
 
 describe('dispatch store', () => {
+  it('начало ожидания пишется при остановке один раз; новая остановка получает своё', () => {
+    const db = openMemoryDb();
+    const store = createDispatchStore(db, clock);
+    const { id } = store.insert(base({ state: 'running' }));
+    const since = () => db.prepare('SELECT waiting_since FROM board_dispatch WHERE id = ?').get(id)!['waiting_since'];
+    store.update(id, { state: 'needs-you', reason: 'silent', updatedAt: '2026-12-08T13:00:00.000Z' });
+    store.update(id, { state: 'needs-you', reason: 'silent', updatedAt: '2026-12-08T14:00:00.000Z' });
+    store.update(id, { lastSeenAt: '2026-12-08T14:30:00.000Z' });
+    expect(since()).toBe('2026-12-08T13:00:00.000Z');
+    store.update(id, { state: 'running' });
+    store.update(id, { state: 'needs-you', reason: 'silent', updatedAt: '2026-12-08T15:00:00.000Z' });
+    expect(since()).toBe('2026-12-08T15:00:00.000Z');
+    db.close();
+  });
+
   it('opens a db with a high user_version but no tables, and writes', () => {
     const db = openMemoryDb();
     db.exec('DROP TABLE board_dispatch; DROP TABLE board_dispatch_starts; DROP TABLE board_dispatch_clock; PRAGMA user_version = 99');
@@ -75,6 +90,19 @@ describe('dispatch store', () => {
     expect(store.startsSince('w-1', '2026-12-08T11:00:00.000Z')).toBe(3);
     expect(store.startsSince('w-1', '2026-12-08T11:02:00.000Z')).toBe(2);
     expect(store.lastStartAt()).toBe('2026-12-08T11:30:00.000Z');
+  });
+
+  it('lastStartAt skips handed-in runs only', () => {
+    const store = createDispatchStore(openMemoryDb(), clock);
+    const [first, second] = [store.insert(base({ cardId: 'a' })), store.insert(base({ cardId: 'b' }))];
+    store.noteStart(first.id, 'w-1', 1, '2026-12-08T11:01:00.000Z');
+    store.noteStart(second.id, 'w-1', 1, '2026-12-08T11:02:00.000Z');
+    store.update(second.id, { state: 'failed' });
+    expect(store.lastStartAt()).toBe('2026-12-08T11:02:00.000Z');
+    store.update(second.id, { state: 'done' });
+    expect(store.lastStartAt()).toBe('2026-12-08T11:01:00.000Z');
+    store.update(first.id, { state: 'done' });
+    expect(store.lastStartAt()).toBeNull();
   });
 
   it('aliveRuns and waiting are per work', () => {

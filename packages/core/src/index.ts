@@ -122,10 +122,8 @@ export {
   assistantCommand,
   AGENT_RUN_ENV_DROP,
   AGENT_RUN_FAMILIES,
-  AGENT_RUN_MIN_VERSIONS,
   agentRunBlock,
   agentRunCommand,
-  agentRunMinVersion,
   agentRunEnv,
   OWN_CLAUDE_TOOLS,
   OWN_COPY_MIN_VERSIONS,
@@ -135,7 +133,8 @@ export {
   OWN_GIT_ENV,
   ownCopyBlock,
   ownCopyKind,
-  ownCopyMinVersion,
+  ownCopyShapeProblem,
+  ownRunBlock,
   ownProviderHost,
   ownCopyEnv,
   codexModelsFile,
@@ -152,12 +151,15 @@ export {
   loadProviders,
   isClaudeCode,
   providerFamily,
+  reportsHelpers,
   byFamily,
   isManagedEntry,
   managedRecord,
   ownsHookToken,
   claudeConfigDirFor,
   modelChoiceError,
+  modelIdError,
+  agentModel,
   printCommand,
   providersFile,
   providersWithHistory,
@@ -217,7 +219,7 @@ export type {
   ProviderFamily,
   ProviderInfo,
   AgentRunBlock,
-  OwnCopyBlock,
+  OwnRunBlock,
   AgentRunFamily,
   ProviderOverride,
   RunnerConfig,
@@ -360,17 +362,25 @@ export {
   AGENT_INSTRUCTIONS_MAX_BYTES,
   AGENT_MODES,
   AGENT_PROVIDER_MAX,
+  AGENT_ROLES,
   AGENT_TOOL_GROUPS,
   AGENTS_MAX,
   agentColor,
   agentFileText,
+  agentFileUpdate,
   parseAgentFile,
 } from './parley-agents/file.js';
-export type { AgentColor, AgentFileCode, AgentFileInput, AgentMode, AgentToolGroup, ParleyAgent, ParsedAgent } from './parley-agents/file.js';
+export type { AgentColor, AgentFileCode, AgentFileInput, AgentMode, AgentRole, AgentToolGroup, ParleyAgent, ParsedAgent } from './parley-agents/file.js';
 export { agentsDir, listParleyAgents, readParleyAgent } from './parley-agents/catalog.js';
 export { AGENT_MODES_READY } from './parley-agents/modes.js';
-export { AGENT_PROPOSALS_MAX, listAgentProposals, proposeAgent, takeAgentProposal } from './parley-agents/proposals.js';
+export { AGENT_PROPOSALS_MAX, listAgentProposals, proposeAgent, returnAgentProposal, markAgentProposal, takeAgentProposal } from './parley-agents/proposals.js';
 export type { AgentProposal, ProposeResult } from './parley-agents/proposals.js';
+export {
+  AGENT_CHANGE_PROPOSALS_MAX, AGENT_CHANGE_REQUEST_MAX, dropAgentChange, finishAgentChange, listAgentChanges, getAgentChange, loseAgentChange, moveAgentChange,
+  proposeAgentChange, startAgentChange,
+} from './parley-agents/changes.js';
+export type { AgentChange, AgentChangeAction, AgentChangeObject, AgentChangeReason, AgentChangeState, NewAgentChange } from './parley-agents/changes.js';
+export type { ManageAgentsRequest, ManageAgentsResult } from './mcp/context.js';
 export { agentStemExhausted, agentStemFromName } from './parley-agents/stem.js';
 export type { AgentStemExhaustedError } from './parley-agents/stem.js';
 export { AGENT_RUN_MCP_NAME, AGENT_RUN_TOOLS, AGENT_RUN_TOOL_NAMES, runToolNames } from './parley-agents/run-tools.js';
@@ -414,7 +424,6 @@ export {
   discardWorktree,
   DirtyWorktreeError,
   isGitRepo,
-  isGitRoot,
   isBranchMerged,
   removeWorktreeCopy,
   baseBranchOf,
@@ -430,6 +439,7 @@ export {
   NothingToCommitError,
   parseCommits,
   parseMergeTree,
+  supportsMergeTree,
   parseNameStatusZ,
   parseNumstat,
   parsePorcelainPaths,
@@ -452,6 +462,7 @@ export type {
 } from './work/worktree.js';
 export {
   createWork,
+  flowWorkId,
   deleteSessionFiles,
   deleteWorkFiles,
   isDatabaseBusy,
@@ -543,7 +554,7 @@ export type { RunnerBinary, RunnerBinarySource } from './work/find-binary.js';
 export { GUIDE } from './work/guide.js';
 export { SKILL_MD } from './work/skill.js';
 export { PARLEY_BROWSER_SKILL_MD, PARLEY_BROWSER_SKILL_NAME } from './work/parley-browser-skill.js';
-export { installAgentSkill } from './work/skill-install.js';
+export { installAgentSkill, isBuiltinSkillPath } from './work/skill-install.js';
 export type {
   SkillInstallOptions,
   SkillInstallResult,
@@ -634,6 +645,7 @@ export {
   backLine,
   classifyClaudeFailure,
   clampDetail,
+  codexErrorName,
   codexFailureError,
   limitLetter,
   localClock,
@@ -688,6 +700,7 @@ export type {
 } from './work/events.js';
 export {
   deliveryAction,
+  wakesNobody,
   heldWarning,
   isPointerText,
   LIMIT_RETURN_TEXT,
@@ -752,7 +765,7 @@ export {
   workSettingsJson,
   writeWorkSettings,
 } from './work/settings-file.js';
-export { isOwnSession, ownDenyRules, ownToolAllowed, OWN_SESSION_TOOLS, OWN_TOOL_REFUSED } from './work/own-session.js';
+export { isEngineSession, isOwnSession, ownDenyRules, ownToolAllowed, OWN_SESSION_TOOLS, OWN_TOOL_REFUSED } from './work/own-session.js';
 export { isGuestSession, isSandboxedGuest, isTrustedGuest, guestLaunchShapeOk, guestProviderGate, guestProviderProblem, guestResumedRelaunch, guestRoleProblem, guestLaunchRole } from './work/guest-session.js';
 export {
   OWN_SANDBOX_PREFLIGHT_EXIT,
@@ -848,6 +861,8 @@ export type { ChannelProbe } from './work/channel.js';
 export { BROWSER_TOOL_HINTS, BROWSER_TOOL_LIMITS, BROWSER_TOOL_OPS, BROWSER_TOOLS, PAGE_DATA_NOTE } from './mcp/browser-tools.js';
 export { contextFromEnv } from './mcp/context.js';
 export type { McpContext } from './mcp/context.js';
+export type { FlowToolRequest } from './mcp/flow-tools.js';
+export type { TeamProgress, TeamTaskRequest, TeamTaskResult } from './mcp/team-task-tool.js';
 export type { ProviderRow } from './mcp/provider-rows.js';
 export {
   AGENT_TOOLS_PATH,
@@ -930,7 +945,7 @@ export type { KimiPermissionMode, SessionRole } from './work/types.js';
 // Shared project domain. Runtime workPaths continue to use their original local project path.
 export { resolveMainCheckout, resolveSharedProjectContext } from './work/project-context.js';
 export type { SharedProjectContext, ProjectContextOptions } from './work/project-context.js';
-export { sharedProjectPaths, SharedStateError, inspectSharedIgnore, prepareSharedIgnore, withSharedProjectLock, readSharedFile, writeSharedFile, MAP_SNAPSHOT_LIMIT } from './work/store.js';
+export { sharedProjectPaths, SharedStateError, inspectSharedIgnore, prepareSharedIgnore, withSharedProjectLock, readSharedFile, readTransaction, writeSharedFile, MAP_SNAPSHOT_LIMIT } from './work/store.js';
 export type { BacklogFileChoice, SharedProjectPaths, SharedDiagnostic, SharedWriteOptions, SharedStateErrorCode, SharedFileSnapshot } from './work/store.js';
 export { parseBacklog, readBacklog, addBacklogItem, updateBacklogItem, removeBacklogItem, takeBacklogItem, completeBacklogItem } from './work/backlog.js';
 export type { BacklogItem, BacklogDocument, BacklogInput, BacklogPatch, BacklogWriteResult, BacklogSuggestion, SuggestionKind } from './work/backlog.js';
@@ -940,10 +955,10 @@ export { boardInboxPath, ensureBoardInbox, readBoardItems, boardTake, boardMove,
 export type { BoardSkipReason } from './work/board.js';
 export { listBacklogSuggestions, suggestBacklog, acceptBacklogSuggestion, dismissBacklogSuggestion } from './work/backlog-suggestions.js';
 export type { BacklogSuggestionInput, BacklogSuggestionResult, SuggestionOptions } from './work/backlog-suggestions.js';
-export { readProjectPreferences, setBacklogFile, setBacklogRule } from './work/project-preferences.js';
+export { readProjectPreferences, setBacklogFile, setBacklogRule, setStoredBacklogRule } from './work/project-preferences.js';
 export type { BacklogRule, ProjectPreferences } from './work/project-preferences.js';
 
-export { PLAN_ITEM_MAX, PLAN_TEXT_MAX, PLAN_SUBMISSIONS_MAX, PLAN_OLD_EVIDENCE_MAX, PlanConflictError, validateAutonomousDraft, activeRoomPlan, planItemSatisfied, planItemsComplete, cancelRoomPlan, reconcileRoomPlans, savePlanCheckpoint, setRoomMode, submitPlanItem, updatePlanItem, verifyPlanItem } from './work/plans.js';
+export { PLAN_ITEM_MAX, PLAN_TEXT_MAX, PLAN_SUBMISSIONS_MAX, PLAN_OLD_EVIDENCE_MAX, PlanConflictError, activeRoomPlan, planItemSatisfied, planItemsComplete, cancelRoomPlan, closeRetiredPlan, openRetiredPlan, retiredPlanSessions, reconcileRoomPlans, savePlanCheckpoint, setRoomMode, submitPlanItem, updatePlanItem, verifyPlanItem } from './work/plans.js';
 export { planItemDuties, planSubmission } from './work/plan-state.js';
 export type { PlanDuty, PlanDutyAction, PlanDutyRole, PlanWaitingFor } from './work/plan-state.js';
 export { PLAN_TASKS_MAX_BYTES, planTasksNext, planTasksView } from './work/plan-tasks.js';
@@ -959,11 +974,6 @@ export type {
   PlanTasksQuery,
   PlanTasksView,
 } from './work/plan-tasks.js';
-export {
-  intendOp, settleOp, startAttempt, normalizeAttemptSubmission, submitAttempt, receipt, recordCheck, coverageVerdict,
-  returnAttempt, enqueue, integrate, suspend, supersedeByAmendment, lateDefect, halt,
-  reconcileAfterRestart, resume, reserve, release, failureSignature,
-} from './work/autonomous.js';
 export { capturePlanSnapshot, flushPlanSnapshots, PlanSnapshotError } from './work/plan-snapshots.js';
 export type { PlanSnapshotFlushResult } from './work/plan-snapshots.js';
 export { proposeCompletion } from './work/proposals.js';
@@ -977,7 +987,7 @@ export type { TrialSegments, TrialSegmentSource } from './work/trial-trace.js';
 export type { TrialLedgerIo } from './work/trial-ledger.js';
 export { appendTrialLedger, parseTrialLedger, readTrialLedger, trialLedgerFile, unresolvedIntents, withTrialAssignment } from './work/trial-ledger.js';
 export type { TrialCancelLine, TrialConfirmLine, TrialIntentLine, TrialLedger, TrialLedgerLine, TrialTarget, TrialProtocolOptions, UnresolvedIntent } from './work/trial-ledger.js';
-export type { AutonomousDraft, AttemptChannelRequest, AutonomousPlan, PlanAttempt, HandoffManifest, HandoffManifestInput, Receipt, CheckSpec, CheckResult, Integration, AutonomousBudget, AutonomousOp } from './work/types.js';
+export type { AutonomousPlan, PlanAttempt, HandoffManifest, Receipt, CheckSpec, CheckResult, Integration, AutonomousBudget, AutonomousOp } from './work/types.js';
 
 export { parseProjectMemory, readProjectMemory, addProjectMemory, updateProjectMemory, removeProjectMemory, undoProjectMemory } from './work/project-memory.js';
 export type { MemoryKind, MemoryProvenance, MemoryItem, MemoryDocument, MemoryInput, MemoryPatch, MemoryWriteOptions, MemoryWriteResult, MemorySuggestion } from './work/project-memory.js';
@@ -986,7 +996,7 @@ export type { RememberInput, RememberOptions, MemorySuggestionResult, UndoableMe
 export { formatMemoryFactBlock, MEMORY_MAX_BYTES, MEMORY_TRUNCATION_MARKER } from './work/session-layer.js';
 export type { MemoryLayerWarning, SessionLayerWarning } from './work/session-layer.js';
 
-export { capturePlanNotice, reservePlanEffects, PLAN_LETTERS_PER_HOUR, flushPlanEffects, resumablePlanLetter, summarizePlanEffects } from './work/plan-effects.js';
+export { capturePlanNotice, isSettledIntent, reservePlanEffects, PLAN_LETTERS_PER_HOUR, flushPlanBacklog, flushPlanEffects, resumablePlanLetter, summarizePlanEffects } from './work/plan-effects.js';
 export type { PlanEffect, PlanBacklogIntent } from './work/types.js';
 export type { PlanEffectsSummary, PlanReservation } from './work/plan-effects.js';
 
@@ -1129,7 +1139,7 @@ export { fetchLatestVersion, installMethod, isNewer } from './cli-updates.js';
 export { GROK_ACP_ARGS, grokSubscriptionEnv, probeGrokCli, probeGrokLoginHint, probeGrokVersion } from './grok-cli.js';
 export type { GrokCliProbe } from './grok-cli.js';
 export type { CliUpdateProvider, InstallMethod, LatestVersionSource } from './cli-updates.js';
-export { CLI_INSTALL_TOOLS, CLI_TOOLS, LATEST_SOURCE_URLS, isOpenCodeLegacy, parseOpenCodeVersion } from './cli-tools.js';
+export { CLI_INSTALL_TOOLS, CLI_TOOLS, LATEST_SOURCE_URLS, parseOpenCodeVersion } from './cli-tools.js';
 export type {
   CliDescriptor,
   CliInstallDescriptor,
@@ -1211,3 +1221,85 @@ export {
 } from './work/session-link-store.js';
 export type { ShareLink, LinkTarget, LinkPerson, LinkRights, LinkMessage, LinkMessageState, LinkErrorCode } from './work/session-link-store.js';
 export type { GuestSessionTarget, GuestSessionRef, GuestAdmission, GuestAdmissionProof, GuestAuthor, GuestMessageInput, GuestMessage, GuestQueueState, GuestAttachment, GuestResult } from './work/guest-store.js';
+export { readRecentAcceptance, readTaskAcceptance, readTaskWeeks } from './work/task-overview.js';
+export type { TaskWeek } from './work/task-overview.js';
+export { appendTaskEvent, bindTaskNumber, endTaskSegments, ensureTaskProject, readSubmittedAt, readTaskEvents, startTaskSegments, taskJournalGaps, taskProjectPath } from './work/task-events.js';
+export type { TaskEvent, TaskEventInput, TaskEventKind, TaskJournalGap } from './work/task-events.js';
+export { addAskedTask, suggestTask } from './work/task-agent-commands.js';
+export { measureTaskUsage, readTaskUsage } from './work/task-usage.js';
+export type { TaskUsage } from './work/task-usage.js';
+export { dbTaskProject, dismissTaskSuggestion, readTaskBacklog, taskBacklogSignal } from './work/task-backlog-view.js';
+export type { TaskBacklog } from './work/task-backlog-view.js';
+export { TaskStoreError, knownTaskProject, openTaskProject, readLastRun, readOpenRun, readRun, readTask, readTaskByNumber, readTaskList, readTaskProject } from './work/task-store.js';
+export type { TaskList, TaskProject, TaskRun, TaskStoreErrorCode } from './work/task-store.js';
+export {
+  FLOW_ATTEMPT_STAGES, FLOW_ATTEMPT_STATES, FLOW_AUTHORS, FLOW_CONTESTED_KINDS, FLOW_DECISION_KINDS, FLOW_PAUSE_REASONS, FLOW_PERMISSION_MODES, FLOW_ROUTES, FLOW_PROPOSAL_STATES, FLOW_RUN_STATES, FLOW_CHANGE_STAGES, FLOW_STAGES, FLOW_VERDICTS,
+  FLOW_WAIT_REASONS, FlowDataError, readFlowAttempt, readFlowAttempts, readFlowChecks, readFlowCriteria, readFlowDecisions,
+  flowAnswers, flowRemarks, flowRoundAttempts, flowRunChain, readFlowChoice, readFlowDiscussion, readFlowFindings, readFlowKeptCopies, readFlowPartConflicts, readFlowProposal, readFlowQuestions, readFlowResult, readFlowRun,
+} from './work/flow-store.js';
+export type {
+  FlowAttempt, FlowAttemptInput, FlowChoice, FlowFindings, FlowRemark, FlowAttemptStage, FlowAttemptState, FlowCheck, FlowContested, FlowDecisionKind, FlowEvidence, FlowPermissionMode, FlowRoute, FlowWait, FlowCriterion, FlowKeptCopy, FlowDecision, FlowProposal, FlowProposalContent,
+  FlowProposalState, FlowQuestion, FlowResult, FlowPart, FlowReviewOutput, FlowRun, FlowChangeStage, FlowSplitOutput, FlowStage, FlowStagePlan, FlowVerdict, FlowWaitReason,
+} from './work/flow-store.js';
+export {
+  FLOW_FAIL_LIMIT, FLOW_REWORK_LIMIT, FlowRuleError, flowAttemptEnded, flowAttemptTransition, flowProposalTransition,
+  FLOW_TALKERS, flowRunTransition, flowRunsBeside, flowStuck, flowTalk, flowTalker, flowTalkers, nextFindingsStep, nextFlowStep,
+} from './work/flow-rules.js';
+export type {
+  FlowAttemptEvent, FlowFailEvent, FlowOutcome, FlowProposalEvent, FlowRuleCriterion, FlowRunEvent, FlowRunStatus,
+  FlowStep, FlowStepInput, FlowStuck,
+} from './work/flow-rules.js';
+export {
+  FlowCommandError, acceptFlow, answerFlow, askFlow, beginFlowCapture, beginFlowProcess, beginFlowStage, flowReminded, keepFlowCopy, lastFlowCapture, openFlowRuns,
+  projectFlowAttempts, readFlowProcess, readFlowSteps, remindFlow, settleFlowStep, changeFlowCriteria, closeFlowFindings, continueFlow, dismissFlowProposal, editFlowProposal, flowAttemptListens,
+  canResumeFlow, changeFlowStages, flowCopyLoad, flowHolds, redoFlowPart, resumeFlow, splitFlow, finishFlowStage, finishFlowStop, flowStagePlan, implementFlow, interruptedFlowStarts, ownFlowAttempt, publishFlow, readFlowProcessStep, readFlowStep, recordFlowAttempt, recordFlowProcess, requestFlow, returnFlow, startFlow, stopFlow, submitFlow, waitFlow,
+} from './work/flow-commands.js';
+export type {
+  FlowAttemptFacts, FlowAttemptResult, FlowCapture, FlowContinue, FlowPendingStep, FlowEngineWait, FlowLaunch, FlowProcess, FlowProcessEffect, FlowProcessStep, FlowProposalResult, FlowFindingsSeen, FlowReturnSeen, FlowRunResult, FlowSeen, FlowSeq, FlowStart, FlowSubmit,
+  FlowHold, FlowStageChange, FlowSubmitResult, FlowTaskResult,
+} from './work/flow-commands.js';
+export { FLOW_TARGET } from './work/flow-effects.js';
+export { flowLaunchProblem, grokBlanketAllows } from './work/flow-policy.js';
+export type { FlowRunnerProblem } from './work/flow-policy.js';
+export type { FlowEffect } from './work/flow-effects.js';
+export { FLOW_ROLE_DRAFTS, FLOW_TITLE_MAX, buildFlowBrief, flowFollowUp, parseFlowSubmission } from './work/flow-brief.js';
+export type { FlowBriefAgent, FlowBriefInput, FlowCheckInput, FlowSubmission, FlowSubmissionInput } from './work/flow-brief.js';
+export {
+  TASK_HUMAN, TASK_SYSTEM, acceptTaskSuggestion, createTask, dropQueuedRun, isTaskCommandDone, moveTask, moveTasks, orderTask, previewTaskMove, readTaskMoveStates,
+  releaseEndedRuns, releaseTask, removeTask, reservePlanTasks, reserveTaskRun, runTaskCommand, submitTask, submitTaskRun, takeTask, transferTask, undoTaskMove, undoTaskMoves, updateTask, updateTasks,
+} from './work/task-commands.js';
+export { deliverTaskLetters } from './work/task-letters.js';
+export { finishCycle, previewCycleFinish, readCycle, readCycleReport, readCycles, startCycle } from './work/task-cycle-commands.js';
+export type {
+  CycleChange, CycleFields, CycleFinish, CycleFinishResult, CycleOutcome, CyclePreview, CycleReport, CycleReportResult, CycleReportTask, CycleResult, CycleTotals, TaskCycle,
+} from './work/task-cycle-commands.js';
+export { createTaskView, readTaskViews, removeTaskView, setColumnLimit, setTaskSettings, updateTaskView } from './work/task-views.js';
+export { DEFAULT_FLOW_SETTINGS, type TaskFlowSettings } from './work/task-views.js';
+export type { TaskColumnLimits, TaskView, TaskViewSettings, TaskViews, TaskViewsResult } from './work/task-views.js';
+export { attachedFiles, isTaskFilesLinked, taskFilesDir, taskFilesRoot, withAttachments } from './work/task-attachments.js';
+export { noExtras, readLabels, readTaskDetails, readTaskExtras } from './work/task-extras-store.js';
+export type { TaskCardExtras, TaskDetails, TaskDocument, TaskDocumentKind, TaskItem, TaskLabel, TaskLink, TaskLinkKind } from './work/task-extras-store.js';
+export { addTaskDocument, addTaskItem, addTaskLink, moveTaskDocument, removeTaskDocument, createLabel, moveTaskItem, removeLabel, removeTaskItem, removeTaskLink, setTaskLabels, updateLabel, updateTaskItem } from './work/task-extras.js';
+export type { TaskLabelResult } from './work/task-extras.js';
+export { markChangedRead, readAttention, readChanged, snoozeAttention } from './work/task-attention.js';
+export type { AttentionItem, AttentionKind, AttentionResult, ChangedResult, ChangedTask } from './work/task-attention.js';
+export { addGoalDocument, createGoal, moveGoalDocument, relinkGoalDocument, removeGoalDocument, projectZone, readGoals, removeGoal, updateGoal } from './work/task-goals.js';
+export type { Goal, GoalAssessment, GoalPatch, GoalResult } from './work/task-goals.js';
+export { createCycle, removeCycle, updateCycle } from './work/task-cycle-commands.js';
+export type { CyclePatch, CyclesResult } from './work/task-cycle-commands.js';
+export type { CycleState } from './work/task-cycles.js';
+export type { NewTaskParts, TaskBulkMove, TaskBulkResult, TaskChange, TaskCommand, TaskCommandTx, TaskDelivery, TaskFields, TaskFlowSummary, TaskMove, TaskMoveContext, TaskMoveResult, TaskMoveSummary, TaskOwner, TaskPlace, TaskPatch, TaskResult, TaskRunResult, TaskSuggestionResult } from './work/task-commands.js';
+export { applyTaskImport, importSourcesUnchanged, prepareTaskImport } from './work/task-import.js';
+export type { TaskImportOptions, TaskImportResult } from './work/task-import.js';
+export { cancelTaskExport, prepareTaskExport, runTaskExport, taskStoreMarker } from './work/task-export.js';
+export type { TaskExportOptions, TaskExportPlan, TaskExportResult, TaskExportStep } from './work/task-export.js';
+export { recoverTaskSwitch, switchTasksToDb } from './work/task-switch.js';
+export type { TaskSwitchResult, TaskSwitchStep } from './work/task-switch.js';
+export { readTaskExternalEdits, taskFilesSignal } from './work/task-external.js';
+export { lastTransfer, readTransfer, runningTransfers } from './work/task-transfers.js';
+export type { TaskTransfer } from './work/task-transfers.js';
+export type { TaskTransferProblem, TaskTransferProblemCode } from './work/task-transfers.js';
+export { TASK_PRIORITIES, newTask } from './work/task-model.js';
+export type { NewTaskInput, Task, TaskCloseKind, TaskColumn, TaskPriority } from './work/task-model.js';
+export { TASK_POSITION_GAP, decideTaskMove, placeTask } from './work/task-move.js';
+export type { TaskMoveDecision, TaskMoveOffer, TaskMoveRequirement, TaskMoveState, TaskPlacement, TaskSlot } from './work/task-move.js';

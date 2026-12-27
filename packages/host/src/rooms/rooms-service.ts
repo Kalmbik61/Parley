@@ -10,7 +10,7 @@
  * допускает. Сбой записи (лок, диск) остаётся своим кодом.
  */
 
-import { resolveAutonomousProposal } from './autonomous-engine.js';
+import { planCards } from './plan-effects.js';
 import {
   addMember,
   addRecipeRoom,
@@ -19,9 +19,6 @@ import {
   archiveRoom,
   deleteRoom,
   HUMAN,
-  ENGINE,
-  resume,
-  settleOp,
   capturePlanNotice,
   reservePlanEffects,
   PlanConflictError,
@@ -33,6 +30,7 @@ import {
   renameRoom,
   reopenRoom,
   requireOpenRoom,
+  resolveProposal,
   RoomRuleError,
   setRoomLead,
   setRoomOwner,
@@ -70,7 +68,7 @@ function assertDeliverable(map: WorkMap, sessionId: string): void {
  * устаревший ответ на решение (`ProposalConflictError`) — `conflict`. Остальное летит как есть.
  */
 function asHostError(error: unknown): unknown {
-  if (error instanceof RoomRuleError) return bad(error.message);
+  if (error instanceof RoomRuleError) return bad(error.message.startsWith('retired-plan-open:') ? hostText('closeRetiredPlanFirst') : error.message);
   if (error instanceof ProposalConflictError || error instanceof PlanConflictError) return new HostError('conflict', error.message);
   return error;
 }
@@ -114,15 +112,20 @@ export async function createHumanRoom(input: Params<'rooms.create'>): Promise<st
       throw bad(hostText('roomInvalidOrigin'));
     }
 
-    const room = addRecipeRoom(map, letters, {
-      title: input.title,
-      creator: HUMAN,
-      ownerId: null,
-      members,
-      lead,
-      ...(input.mode === undefined ? {} : { mode: input.mode }),
-      ...(input.recipe === undefined ? {} : { recipe: input.recipe }),
-    });
+    let room: Room;
+    try {
+      room = addRecipeRoom(map, letters, {
+        title: input.title,
+        creator: HUMAN,
+        ownerId: null,
+        members,
+        lead,
+        ...(input.mode === undefined ? {} : { mode: input.mode }),
+        ...(input.recipe === undefined ? {} : { recipe: input.recipe }),
+      });
+    } catch (error) {
+      throw asHostError(error);
+    }
     roomId = room.id;
     if (origin !== undefined) addRoomOriginMessage(map, letters, room.id, origin);
     if (input.quiet !== true) {
@@ -160,7 +163,7 @@ export async function deliverRecipeToNewLeads(projectPath: string, map: WorkMap)
  * Письмо человека. Без комнаты — ровно один адресат-сессия; в комнате адресаты
  * должны быть её участниками, пустой `to` — рассылка всем (`recipientsOf`). Комната в архиве — отказ.
  */
-export async function sendHumanLetter(input: Params<'rooms.send'>, options: { via?: MessageVia } = {}): Promise<string> {
+export async function sendHumanLetter(input: Params<'rooms.send'>, options: { via?: MessageVia; typed?: true } = {}): Promise<string> {
   const { projectPath, workId, roomId, to, text, kind, replyTo } = input;
   assertWork(projectPath, workId);
   // Письмо человека — только письма, без разбора карты (спека хранилища 6.2): `writeLettersAsync` кладёт одну строку.
@@ -184,6 +187,7 @@ export async function sendHumanLetter(input: Params<'rooms.send'>, options: { vi
         roomId,
         ...(replyTo === undefined ? {} : { replyTo }),
         ...(options.via === undefined ? {} : { via: options.via }),
+        ...(options.typed === undefined ? {} : { typed: options.typed }),
       }).id;
     }
 
@@ -198,6 +202,7 @@ export async function sendHumanLetter(input: Params<'rooms.send'>, options: { vi
       kind,
       roomId: null,
       ...(options.via === undefined ? {} : { via: options.via }),
+      ...(options.typed === undefined ? {} : { typed: options.typed }),
     }).id;
   });
 }
@@ -235,36 +240,24 @@ export async function resolveRoomProposal(input: Params<'rooms.resolveProposal'>
   const { projectPath, workId, roomId, proposalId, action, note, rev, planId, planRev } = input;
   assertWork(projectPath, workId);
   let messageId = '';
+  const reserveCards = action === 'accept' ? await planCards(projectPath, workId) : undefined;
   await updateMap(projectPath, workId, (map, letters) => {
     try {
       const completion = map.rooms.find(row => row.id === roomId)?.proposal;
-      messageId = resolveAutonomousProposal(map, letters, roomId, proposalId, action, { note, rev, ...(planId === undefined ? {} : { planId }), ...(planRev === undefined ? {} : { planRev }) });
+      const accepting = completion?.plan?.id;
+      const revision = () => map.plans?.find(row => row.id === accepting)?.rev;
+      const before = revision();
+      messageId = resolveProposal(map, letters, roomId, proposalId, action, { note, rev, ...(planId === undefined ? {} : { planId }), ...(planRev === undefined ? {} : { planRev }) }).messageId;
       if (action === 'return' && completion?.kind === 'completion')
         capturePlanNotice(map, letters, roomId, 'completion-returned', messageId, completion.planId);
+      // Устаревшую поправку приём возвращает на доработку: ревизия прежняя, и набор карточек тоже.
+      if (accepting !== undefined && revision() !== before) reserveCards?.(map, accepting);
       reservePlanEffects(map, letters);
     } catch (error) {
       throw asHostError(error);
     }
   });
   return messageId;
-}
-
-/** Explicit human action; the engine observes the committed map through its subscription. */
-export async function resumeAutonomousPlan(input: Params<'plans.resumeAutonomous'>): Promise<void> {
-  const { projectPath, workId, roomId, planId, rev } = input;
-  assertWork(projectPath, workId);
-  await updateMap(projectPath, workId, map => {
-    try {
-      if (map.work.status !== 'active') throw new RoomRuleError('workspace is closed');
-      requireOpenRoom(map, roomId);
-      const index = map.plans?.findIndex(plan => plan.id === planId && plan.roomId === roomId) ?? -1;
-      if (index < 0) throw new PlanConflictError();
-      let plan = resume(map.plans![index]!, { actor: ENGINE, requestedBy: HUMAN, rev, now: new Date().toISOString() });
-      const op = plan.autonomous!.ops.at(-1)!;
-      plan = settleOp(plan, { actor: ENGINE, rev, now: op.at, key: op.key, outcome: 'done', result: { requestedBy: HUMAN } });
-      map.plans![index] = plan;
-    } catch (error) { throw asHostError(error); }
-  });
 }
 
 /**

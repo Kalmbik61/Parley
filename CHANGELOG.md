@@ -4,6 +4,53 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## Unreleased
+
+### Removed
+
+- **Autonomous mode is gone.** A team on a task in Flow takes its place. No new room, plan or recipe can use the mode; a project recipe that names it is shown with the reason and its file is left as it is
+- **Old Autonomous rooms are read-only.** The feed, plan, attempts and report stay. You can continue such a room as Lightweight, archive it or delete it. Unread letters from such a room do not start or wake any agent
+- **Close an unfinished plan yourself after the update.** It stays stopped until you press "Close plan" in the room, in an archived workspace too; the room cannot be archived, deleted or continued before that. A finished plan can no longer be accepted. The branch with the work stays in your project
+- **What a team in Flow does not have:** checks that Parley itself runs in a sandbox on frozen inputs (the Tester does this work), a budget of attempts and minutes, and amendments to an accepted plan
+
+### Added
+
+- **Agents set up agents, schedules and vendors when you ask.** An agent can create, change or delete them, or run an agent once, from a session. Every change shows in Agents with who made it and the request, and you can undo it; a started run cannot be undone. What Parley cannot confirm you asked for, and anything that needs full access or would send a saved key to a new address, waits for your decision. Keys and sign-in are still entered only by you.
+- **An agent has a model.** Choose it in the agent itself next to the vendor, and override it in a schedule, in "Run now" or when you put the agent on a card; an empty field means the agent's model. The list of models is a hint: you can type your own ID. Changing only the model does not pause the agent's schedules.
+- **An agent can have a role in Flow.** Architect, Product, Builder, Tester, Reviewer or Analyst, set in the agent form and shown on its card. It is a hint for the Orchestrator when it picks the team, not a limit. Changing only the role does not pause the agent's schedules.
+- **A session can propose a whole agent.** The proposal names the vendor, model, permissions and schedule, and the card shows the first run. Accept creates the agent and its schedule together or neither; full access for a schedule stays your own tick. You can also edit the proposal, decline it or return it to its author with a note.
+- **Scheduled agents in the workspace card.** The card lists the schedules of that workspace with the agent, vendor and model, the next run and the last result, and adds a new one. A row opens the session of the last run or the history. Sessions started by a schedule no longer stand in the common session list.
+- **Tasks can live in Parley's database.** "Move tasks into Parley" in the project menu checks the project first, stops nothing by itself and shows what holds the move; "Move tasks back to files" writes the files again. Until you move a project, its tasks stay in Markdown with the previous board. Agents keep using the same task tools.
+- **Flow tab.** The Board is now called Flow. A project whose tasks are in Parley shows them as a board or a table with Backlog, In progress, Review and Done, with filters, display settings, drag and drop, bulk changes and moving cards from the keyboard. You accept a result or return it with a note.
+- **Task panel.** A task in Parley has a panel with its properties, subtasks, links, documents, labels and history.
+- **New task for stored projects.** Describe what needs doing, attach files, paste a screenshot or dictate, then leave the card in Backlog or give it to one agent that starts at once.
+- **A team on a task.** In "New task" pick "A team". It first shows how it understood the task: what has to be true at the end and which agent builds, tests and reviews. Nothing runs until you press Start, and you can change the criteria and the agents before that. The work happens in a separate copy on its own branch. The task panel shows the stages, the agents' questions and why the team stopped, with the way to go on. You accept the result or return it with a note; accepting publishes nothing, so you open the pull request yourself. The team's Workspaces stay out of the sidebar, while permission requests still reach you.
+- **Overview in Flow.** Numbers for the project (in progress, stuck, in review, done in 7 days, accepted first time), "Waiting for you" with answers, Start, Accept and Return right in the list and a snooze until tomorrow, what changed since you last looked, the current cycle, tasks added and done by week, and tokens spent by each agent in the last 7 days. A number marked "unknown" or "at least" means the agent's logs do not report all tokens.
+- **Goals and cycles.** A goal says why tasks exist and how you will know it worked; only you mark it reached. A cycle is what you want done by a date, one at a time; finishing it asks where every unfinished task goes. Set the goal and the cycle of a task in its menu, its panel, in bulk or in "New task", see them as table columns, split the board into rows by either and filter by the current cycle.
+- **Flow settings.** Choose per project after how many days without work a task counts as stuck, who leads the team's flow, which vendor and model the Orchestrator uses, which vendors a team may take agents from and whether the team waits for Start. These apply to new tasks only.
+- **With a team.** A button on the Flow board shows only the tasks a team is working on or has done, all of them or by kind of work, with their number.
+- **Plan, parts and report.** For a large task the team may add an architect's plan, a split into parts and a report that becomes the result you read. Parts that do not depend on each other are built at the same time and merged. "Approve the plan before the work" in Flow settings, off by default, makes the team ask you about the plan first. "Discuss before the plan", also off by default, has two or three agents discuss each change first; the plan is written from their findings, and you see both when you approve it.
+- **Only find out.** Choose "Only find out" for a task and the agents discuss the question and hand in findings without changing the project: what they advise, where they disagree and what they could not find out. "Implement…" gives the findings to a team that proposes a change in the same task, or you close the task.
+- **The full view of a team task.** "Open in full" shows the pipeline with its returns, who does what, what each stage got and handed in for every round, the helpers the vendor reports for the current round and the log.
+- **Change a running team.** Change the agent of a stage, add a criterion or continue a stopped team from where it stopped. Only stages that have not started change; in work split into parts, the new agent takes over one part and those not started.
+- **Undo an acceptance.** After Accept you have eight seconds to take it back.
+- **Give a task to a team from a session.** Ask an agent and it hands the task to a team with `give_to_team`; starting and accepting stay yours. It can also tell you how far the team is. When Parley cannot confirm that you asked, only a suggestion is left in the backlog.
+- **Why a team waits.** A provider's usage limit is shown as a limit, with what the provider said and whether the reset time is known. An agent that has not begun its turn within a minute, for example on a folder trust or sign-in question, asks you to open its session.
+
+### Changed
+
+- **Runs and Schedules use a wide window.** Runs keeps a narrow list with the selected run beside it; Schedules groups the schedules by workspace with the next runs beside them. In a narrow window the details open on a click. Agents are named with their vendor and model in words.
+- **A new agent is created from the form.** "Describe it" and its built-in terminal are gone; ready examples are the "Start from" chips in the form.
+- **The CLI version no longer decides whether a session starts.** GLM, Qwen Code, OpenCode, Grok Build, providers with their own address and extra Claude accounts start on any version of their CLI, including one Parley cannot read. A CLI that rejects a flag or does not start shows its own answer. Features that only show more, such as Chat, still need their versions.
+- **Kimi 2.10 project trust.** Parley recognises the CLI's new question about trusting the project folder.
+- **Agents no longer check the CLI version.** A new agent starts as an ordinary session. Read-only runs and separate copies rely on what confines them (the start event of a Claude run, the Parley sandbox for the others), not on a version number. Claude on a subscription works in a separate copy only with a connected agent token, inside the Parley sandbox: run `claude setup-token` once and paste the token in Settings → Providers → Claude, or use an ordinary session. A schedule that cannot start for this reason pauses, and its history names the reason.
+
+### Fixed
+
+- The board keeps updating by itself when an agent writes a card while the board is being read. Before, Parley could take this for a failure and stop live updates of that project until you pressed Refresh.
+- On macOS, a card written at the moment Parley starts watching another folder shows up on the board about a second later. Before, it could stay hidden until the next change.
+- **Closed sessions give their terminal back.** On macOS every session, sign-in or team stage that Parley started kept one terminal busy until Parley quit. The whole Mac has 511 of them, so after several days of work neither a new session nor the Terminal app could open. Parley now frees it at once.
+
 ## 0.48.0
 
 ### Added

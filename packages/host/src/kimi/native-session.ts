@@ -1,16 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { confirmStartupChoice, recogniseKimiFolderTrust, type FolderTrustMenu } from '../feed/folder-trust.js';
 import { setTimeout as delay } from 'node:timers/promises';
-import { captureKimiFollowUp, type FeedDecision, type KimiFollowUpMode, type KimiPermissionMode } from '@parley/core';
+import { captureKimiFollowUp, resolveMainCheckout, type FeedDecision, type KimiFollowUpMode, type KimiPermissionMode } from '@parley/core';
 import { refKey, type KimiRequest, type SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
+import type { NativeFailure } from '../activity/activity-service.js';
 import type { Log } from '../log.js';
 import { PASTE_END, PASTE_START } from '../pty/codex-input.js';
 import type { PtyHandle, PtyManager } from '../pty/pty-manager.js';
 import { typeAndSubmit } from '../pty/type-and-submit.js';
 import { KIMI_ENTER_DELAY_MS, type KimiSendTarget } from '../pty/send.js';
 import { KIMI_STEER_KEY, kimiCacheHintMenu, kimiComposer, kimiSelectiveSteerKey, kimiLazyStartup, kimiScreenVersion, kimiModeMenu, kimiParleyCount, kimiPermissionMenu, kimiQuestionMenu, kimiQuestionReview, kimiStartedId, kimiStartupDialog } from './native-screen.js';
-import { createKimiWire, KIMI_SESSION_ID, parleyCatalogChange, projectKimiWire, proveKimiEmptyStartup, record, type KimiWireEvent } from './native-wire.js';
+import { createKimiWire, KIMI_SESSION_ID, parleyCatalogChange, kimiTurnFailure, projectKimiWire, proveKimiEmptyStartup, record, type KimiWireEvent } from './native-wire.js';
 
 export interface KimiNativeBinding {
   home: string;
@@ -40,6 +41,8 @@ type Pending = Extract<KimiWireEvent, { kind: 'request' }> & {
 type Live = {
   ref: SessionRef;
   binding: KimiNativeBinding;
+  /** The folder a project trust screen names: the main checkout, or the launch folder outside Git. */
+  trustRoot: string;
   instructions: string;
   id: string | null;
   pty?: PtyHandle;
@@ -81,7 +84,7 @@ interface Options {
   reset(ref: SessionRef, sameId: boolean): void;
   requests(ref: SessionRef, requests: KimiRequest[], unresolved: boolean): void;
   refuseScheduledPrompt?(ref: SessionRef, kind: 'approval' | 'question' | 'startup'): boolean;
-  activity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended'): void;
+  activity(ref: SessionRef, state: 'ready' | 'working' | 'blocked' | 'ended', detail?: string, failure?: NativeFailure): void;
   startupFailed(ref: SessionRef, generation: string, message?: string): void;
   readyChanged(ref: SessionRef): void;
   fence(ref: SessionRef): void;
@@ -136,7 +139,7 @@ export function createKimiNativeSession(options: Options) {
   function trustMenu(live: Live, screen: readonly string[]) {
     if (live.pastStartup || live.fenced || live.busy || live.pending.size || live.bootstrap?.task || live.bootstrap?.failed ||
         live.manualTask || live.manualFailed) return;
-    return recogniseKimiFolderTrust(screen, live.binding.cwd);
+    return recogniseKimiFolderTrust(screen, live.binding.cwd, live.trustRoot);
   }
 
   function cacheMenu(live: Live, screen: readonly string[]) {
@@ -470,6 +473,9 @@ export function createKimiNativeSession(options: Options) {
             if (event.kind === 'request' && live.pending.size < 32) live.pending.set(event.id, event);
             if (event.kind === 'resolved' && live.pending.delete(event.id) && live.pending.size === 0) beginWork(live);
           }
+          // A StopFailure hook has no text and may come first; the wire then only adds the error, unless a new turn runs already.
+          const failure = event.kind === 'end' && !live.busy ? kimiTurnFailure(row) : undefined;
+          if (failure !== undefined) options.activity(live.ref, 'ended', undefined, failure);
           // Recovery listens even when a StopFailure hook already ended the work.
           if (event.kind === 'end') options.turnEnd?.(live.ref, live.binding, live.id, event.poison);
         }
@@ -691,7 +697,8 @@ export function createKimiNativeSession(options: Options) {
       if (id !== null && !KIMI_SESSION_ID.test(id)) throw new HostError('conflict', 'The saved Kimi ID is not a stock native session ID.');
       const wire = id === null ? undefined : await createKimiWire({ ...binding, sessionId: id });
       const followUpAtLaunch = await captureKimiFollowUp(binding.home);
-      const live: Live = { ref, binding, id, instructions, busy: false, fenced: false,
+      const trustRoot = await resolveMainCheckout(binding.cwd) ?? binding.cwd;
+      const live: Live = { ref, binding, trustRoot, id, instructions, busy: false, fenced: false,
         pending: new Map(), queue: Promise.resolve(), ...(wire === undefined ? {} : { wire }), ...(permissionMode === undefined ? {} : { permissionMode }),
         ...(bootstrapNonce === undefined ? {} : { bootstrap: { nonce: bootstrapNonce } }),
         ...(followUpAtLaunch === undefined ? {} : { followUpAtLaunch }) };

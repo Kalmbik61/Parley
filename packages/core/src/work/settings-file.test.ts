@@ -465,18 +465,12 @@ describe('writeWorkSettings', () => {
     expect(await writeWorkSettings(project, work.id)).toBe(file);
   });
 
-  it.each([[false, false], [false, true], [true, false], [true, true]])('writes Parley permissions only for autonomous settings and preserves browser rules (autonomous=%s, allowBrowser=%s)', async (autonomous, allowBrowser) => {
-    const { work } = await createWork(project, { title: 'Autonomous permissions' });
-    const file = await writeWorkSettings(project, work.id, { sessionId: 's-01', autonomous, allowBrowser });
+  it.each([false, true])('правила браузера пишутся, только когда они разрешены (allowBrowser=%s)', async (allowBrowser) => {
+    const { work } = await createWork(project, { title: 'Browser permissions' });
+    const file = await writeWorkSettings(project, work.id, { sessionId: 's-01', allowBrowser });
     const settings = JSON.parse(await readFile(file, 'utf8'));
-    const allow = [
-      ...(autonomous ? [`mcp__${MCP_SERVER_NAME}`] : []),
-      ...(allowBrowser ? [...BROWSER_PERMISSIONS, CLOSE_SESSION_PERMISSION] : []),
-    ];
-    expect(settings.permissions).toEqual(allow.length ? { allow } : undefined);
-    expect(settings.sandbox).toEqual(autonomous
-      ? { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true }
-      : undefined);
+    expect(settings.permissions).toEqual(allowBrowser ? { allow: [...BROWSER_PERMISSIONS, CLOSE_SESSION_PERMISSION] } : undefined);
+    expect(settings).not.toHaveProperty('sandbox');
   });
 
   it('с hookUrl пишет HTTP-хуки, без него — снова прежний файл', async () => {
@@ -637,11 +631,6 @@ describe('все инструменты браузера разрешены за
 });
 
 
-it('writes the audited sandbox block only for autonomous settings', () => {
-  expect(workSettings().sandbox).toBeUndefined();
-  expect(workSettings({ autonomous: true }).sandbox).toEqual({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true });
-});
-
 it.each([200, 403])('передаёт гостевой SessionStart в аутентифицированный приёмник и учитывает HTTP %s', async status => {
   const received: Array<{ headers: object; body: string }> = [];
   const server = createServer((request, response) => {
@@ -669,7 +658,7 @@ it.each([200, 403])('передаёт гостевой SessionStart в ауте�
 
 describe('запуск общей песочницы: без командных хуков и строки статуса (Р8, задача 12.4)', () => {
   const url = 'http://127.0.0.1:4321/hooks';
-  const shared = workSettings({ hookUrl: url, sharedSandbox: true, packetBridge: '"/x/bridge" "http://127.0.0.1:4321/packet" PARLEY_HOOK_TOKEN', own: { deny: ['Edit(//tmp/**)'] } });
+  const shared = workSettings({ hookUrl: url, packetBridge: '"/x/bridge" "http://127.0.0.1:4321/packet" PARLEY_HOOK_TOKEN', own: { deny: ['Edit(//tmp/**)'] } });
 
   it('ни одного командного хука и строки статуса; родная песочница CLI выключена — вложенная под общей не стартует', () => {
     const commands = Object.values(shared.hooks).flatMap(groups => groups.flatMap(group => group.hooks)).filter(hook => hook.type === 'command');
@@ -696,7 +685,7 @@ describe('запуск общей песочницы: без командных 
   });
 
   it('без адреса приёмника хуков — отказ: хост не узнал бы ни о вопросе, ни о конце хода', () => {
-    expect(() => workSettings({ sharedSandbox: true })).toThrow('shared-sandbox-needs-hook-url');
+    expect(() => workSettings({ own: { deny: [] } })).toThrow('shared-sandbox-needs-hook-url');
   });
 
   it('без признака файл прежний (строка статуса и журнальные хуки на месте)', () => {

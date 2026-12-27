@@ -162,6 +162,10 @@ describe('autoSleepVerdict: причины не спать — по одной �
     }
   });
 
+  it('flow: агент этапа не засыпает', () => {
+    expect(autoSleepVerdict({ ...base, session: { id: 's-01', lifecycle: 'active', flowAttempt: 'attempt-1' } })).toEqual(blocked('flow'));
+  });
+
   it('keep-awake: человек запретил сон', () => {
     const session = { id: 's-01', lifecycle: 'active', keepAwake: true } as const;
     expect(autoSleepVerdict({ ...base, session })).toEqual(blocked('keep-awake'));

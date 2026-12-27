@@ -8,7 +8,7 @@ import { connect } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { agentFileText, agentRunMinVersion, MCP_SERVER_ENTRY, openMemoryDb, PROVIDERS, type OwnCliAdapter } from '@parley/core';
+import { agentFileText, MCP_SERVER_ENTRY, openMemoryDb, PROVIDERS, type OwnCliAdapter } from '@parley/core';
 import { labShell } from '../../test/codex-lab.js';
 import { kimiUnavailable } from '../../test/kimi-lab.js';
 import { qwenUnavailable } from '../../test/qwen-lab.js';
@@ -124,7 +124,8 @@ for (const provider of Object.keys(SPECS) as ReadsProvider[]) {
       const prepare = stand.prepare(provider, over.productRoots);
       const execute = createRunExecutor({
         home, providers: async () => ({ ...PROVIDERS }), ready: async () => null,
-        version: async () => agentRunMinVersion(PROVIDERS[provider]),
+        // Заведомо старая версия: запрет записи держит песочница, а не номер CLI.
+        version: async () => '0.0.1',
         launchEnv: async () => process.env, binary: async () => stand.cli[provider], tokens: stand.tokens,
         journal: { redact: stand.journal.redact, addNote: (id, note) => { notes.push(note); return stand.journal.addNote(id, note); } },
         endpointUrl: () => stand.url, log: line => logs.push(line),

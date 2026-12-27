@@ -13,7 +13,7 @@
  * (`SuggestionList`), ↑/↓ выбирают, Enter и Tab принимают (Enter тогда не отправляет), Esc закрывает. Окно
  * только вставляет текст — разбирает его CLI. Подсказок `/model <id>` нет: модель меняет меню тулбара.
  *
- * Вложения: картинка из буфера (вставка без текста), файлы, брошенные на вид (их кладёт в стор владелец), и
+ * Вложения: картинка из буфера (вставка без текста), файлы, скопированные в буфер или брошенные на вид (их кладёт в стор владелец), и
  * скрепка в текст поля не попадают — это чипы над ним: у картинки миниатюра, у файла значок и имя,
  * крестик убирает. При отправке к тексту дописываются упоминания Claude Code `@"путь"` (`attachments.ts`),
  * и CLI сам прикладывает файл. Одни вложения без текста тоже можно отправить. Ничего не отправляется само.
@@ -34,7 +34,7 @@ import {
   type ReactNode,
   type SyntheticEvent,
 } from 'react';
-import { Paperclip, Square } from 'lucide-react';
+import { Square } from 'lucide-react';
 import type { SessionRef } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
@@ -46,9 +46,8 @@ import { Button } from '../ui/button.js';
 import { useDictationStore } from '../voice/dictation-store.js';
 import { MicButton } from '../voice/MicButton.js';
 import { useTextareaDictation } from '../voice/targets.js';
-import { pasteHasOnlyImage } from '../terminal/drop.js';
 import { addAttachments, splitAttachments } from './attachments.js';
-import { AttachmentChip } from './AttachmentChip.js';
+import { AttachButton, AttachmentRow, pasteFiles } from './prompt-files.js';
 import { applySuggestion, suggestionContext } from './suggestions.js';
 import { SuggestionList } from './SuggestionList.js';
 import { useSuggestions, type SuggestionItem, type SuggestionSource } from './use-suggestions.js';
@@ -94,6 +93,8 @@ export interface ComposerProps {
   onPickFiles: () => Promise<string[]>;
   /** Скриншот из буфера обмена → путь сохранённого файла; `null` — нет картинки или отказ (тост у владельца). */
   onPasteImage: () => Promise<string | null>;
+  /** Вставленные из буфера файлы до вложения (Codex читает копию картинки); нет — как есть. */
+  onImportFiles?: (paths: string[]) => Promise<string[]>;
   /** Id цели диктовки (`chat:<refKey>`, спека 3.2). */
   dictationId: string;
   /**
@@ -123,6 +124,7 @@ export function Composer({
   grok = false,
   onPickFiles,
   onPasteImage,
+  onImportFiles,
   dictationId,
   dropSession,
   history = NO_HISTORY,
@@ -217,12 +219,7 @@ export function Composer({
     void onPickFiles().then(attach);
   };
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
-    // Текст в буфере — обычная вставка; перехватывается только картинка без текста.
-    if (!pasteHasOnlyImage(event.clipboardData)) return;
-    event.preventDefault();
-    void onPasteImage().then((saved) => {
-      if (saved !== null) attach([saved]);
-    });
+    pasteFiles(event, bridge, paths => { void (onImportFiles?.(paths) ?? Promise.resolve(paths)).then(attach); }, onPasteImage);
   };
 
   const canSend = text.trim() !== '' || attachments.length > 0;
@@ -289,26 +286,9 @@ export function Composer({
     >
       {note}
       {open ? <SuggestionList items={items} selected={current} onSelect={setSelected} onAccept={accept} /> : null}
-      {attachments.length === 0 ? null : (
-        // Предел высоты: десятки брошенных файлов не должны вытеснить ленту — лишние прокручиваются.
-        <div data-testid="chat-attachments" className="flex max-h-[124px] flex-wrap items-center gap-2 overflow-y-auto">
-          {attachments.map((path) => (
-            <AttachmentChip key={path} path={path} bridge={bridge} size="composer" onRemove={() => detach(path)} />
-          ))}
-        </div>
-      )}
+      <AttachmentRow testId="chat-attachments" paths={attachments} bridge={bridge} onRemove={detach} />
       <div className="flex items-end gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          data-testid="chat-attach"
-          title={S.chat.composer.attach}
-          aria-label={S.chat.composer.attach}
-          onClick={pickFiles}
-          className="size-[38px] shrink-0 rounded-full px-0"
-        >
-          <Paperclip className="size-4" aria-hidden="true" />
-        </Button>
+        <AttachButton testId="chat-attach" onClick={pickFiles} />
         <MicButton targetId={dictationId} />
         <textarea
           ref={field}

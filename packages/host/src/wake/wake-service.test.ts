@@ -20,6 +20,7 @@ import {
   reserveAttempt,
   saveConfig,
   sessionTag,
+  setRoomMode,
   setWorkStatus,
   settleAttempt,
   SYSTEM,
@@ -230,6 +231,19 @@ describe('WakeService', () => {
     await sendLetter(workId, sessionId, nudgeText([]), PARLEY);
 
     await waitFor(() => stream().includes(`echo: ${pointer(1)}`), 3000);
+  });
+
+  it('1б: сессии флоу хост пишет, только пока её этап действует', async () => {
+    const { workId, sessionId } = await activeSession();
+    await updateMap(project, workId, (map) => { Object.assign(map.sessions[0]!, { origin: 'flow', flowAttempt: 'attempt-1' }); });
+    let allowed = false;
+    const { stream } = await rig(sessionId, workId, {}, { flowMayType: () => allowed });
+    await sendLetter(workId, sessionId);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(stream()).not.toContain('New messages');
+    allowed = true;
+    await sendLetter(workId, sessionId);
+    await waitFor(() => stream().includes(`echo: ${pointer(2)}`), 3000);
   });
 
   it('2: письмо во время хода — указатель уходит только после Stop', async () => {
@@ -1655,6 +1669,86 @@ describe('WakeService: усыплённая хостом сессия (сон а
     await sendLetter(workId, target, 'новое', sender);
     await waitFor(() => launch.mock.calls.length > 0, 5000);
   }, 30_000);
+});
+
+describe('WakeService: письма комнаты снятого режима никого не поднимают', () => {
+  /** Комната снятого режима с адресатом и отправителем; завести такую уже нельзя, режим ставится в карте. */
+  async function retiredRoom(workId: string, target: string, sender: string): Promise<string> {
+    let roomId = '';
+    await updateMap(project, workId, (map) => {
+      roomId = addRoom(map, { title: 'Старая', creator: sender, lead: target, members: [target, sender] }).id;
+      map.rooms.find((room) => room.id === roomId)!.mode = 'autonomous';
+      const session = map.sessions.find((candidate) => candidate.id === target)!;
+      // Усыплённую хостом письмо поднимает и после старта хоста.
+      session.autoSleep = { reason: 'idle', at: new Date().toISOString(), waitTarget: null };
+    });
+    return roomId;
+  }
+
+  async function sendToRoom(workId: string, roomId: string, to: string, from: string): Promise<void> {
+    await updateMap(project, workId, (map, letters) => {
+      letters.add({ roomId, kind: 'question', from, to: [to], text: 'в комнату' });
+    });
+  }
+
+  const launcher = () => {
+    const launch = vi.fn(async () => 'started' as const);
+    const forWake = (real: SessionsService): SessionsService => {
+      const spy = Object.create(real) as SessionsService;
+      spy.launch = launch;
+      return spy;
+    };
+    return { launch, forWake };
+  };
+
+  it('ни на старте, ни позже; личное письмо поднимает, письма комнаты остаются непрочитанными и в счёт не идут', async () => {
+    const { workId, target, sender } = await sleepingPair();
+    const roomId = await retiredRoom(workId, target, sender);
+    await sendToRoom(workId, roomId, target, sender);
+    await sendToRoom(workId, roomId, target, PARLEY);
+    const { launch, forWake } = launcher();
+    await resumeRig({}, forWake);
+
+    await sendToRoom(workId, roomId, target, sender);
+    await settle(500);
+    expect(launch).not.toHaveBeenCalled();
+
+    await sendLetter(workId, target, 'личное', sender);
+    await waitFor(() => launch.mock.calls.length > 0, 5000);
+    expect(launch.mock.calls[0]).toEqual([{ projectPath: project, workId, sessionId: target }, 'resume', { by: 'wake', prompt: pointer(1), launchClass: 'mail' }]);
+    expect(unreadFor(readStoredMap(project, workId), target).filter((m) => m.roomId === roomId)).toHaveLength(3);
+  }, 20_000);
+
+  it('в живую сессию, поднятую человеком, указатель на них не печатается', async () => {
+    const { workId, sessionId } = await activeSession();
+    let roomId = '';
+    await updateMap(project, workId, (map) => {
+      const sender = addSession(map, { provider: 'claude', label: 'отправитель', task: 'писать' }).id;
+      roomId = addRoom(map, { title: 'Старая', creator: sender, lead: sessionId, members: [sessionId, sender] }).id;
+      map.rooms.find((room) => room.id === roomId)!.mode = 'autonomous';
+    });
+    const { stream } = await rig(sessionId, workId);
+    await sendToRoom(workId, roomId, sessionId, PARLEY);
+    await settle(500);
+    expect(stream()).not.toContain('New messages');
+  }, 20_000);
+
+  it('после перевода в другой режим старые служебные письма сами не поднимают, новое — поднимает', async () => {
+    const { workId, target, sender } = await sleepingPair();
+    const roomId = await retiredRoom(workId, target, sender);
+    await sendToRoom(workId, roomId, target, PARLEY);
+    const { launch, forWake } = launcher();
+    await resumeRig({}, forWake);
+
+    await updateMap(project, workId, (map, letters) => {
+      setRoomMode(map, letters, roomId, HUMAN, 'free', 'дальше без Autonomous');
+    });
+    await settle(500);
+    expect(launch).not.toHaveBeenCalled();
+
+    await sendToRoom(workId, roomId, target, sender);
+    await waitFor(() => launch.mock.calls.length > 0, 5000);
+  }, 20_000);
 });
 
 /** Работа с тремя живыми сессиями хоста; `events/` заведён, как при настоящем запуске. */

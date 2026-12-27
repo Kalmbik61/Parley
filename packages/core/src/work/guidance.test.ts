@@ -43,18 +43,10 @@ const TOOLS = [
 ];
 
 describe('системная вставка', () => {
-  it('объясняет автономный режим и исключение движка для сессий', () => {
-    const text = systemGuidance(mapOf('Autonomous', ''), 's-01');
-    expect(text).toContain('autonomous');
-    expect(text).toContain('attempt_*');
-    expect(text).toContain('engine');
-    expect(text).toContain('engine creates and closes');
-    expect(GUIDE).toContain('same draft');
-    expect(GUIDE).toContain('every criterion');
-    expect(GUIDE).toContain('code');
-    expect(GUIDE).toContain('manifests and cards');
-    expect(SKILL_MD).toContain('autonomous');
-    expect(SKILL_MD).toContain('engine creates and closes');
+  it('в текстах агенту нет снятого режима Autonomous', () => {
+    for (const text of [systemGuidance(mapOf('Authorization', ''), 's-01'), GUIDE, SKILL_MD]) {
+      expect(text).not.toMatch(/attempt_|autonomous/i);
+    }
   });
   it('короткая (≤14 строк), называет работу, сессию и активные инструменты', () => {
     const text = systemGuidance(mapOf('Authorization', 'login by e-mail'), 's-03');
@@ -160,7 +152,7 @@ describe('системная вставка', () => {
     const line = stableGuidance().split('\n').find((candidate) => candidate.startsWith('close_session'));
 
     expect(line).toBe(
-      'close_session — yours: after the human\'s "wrap up" or, if work.closeFinished, after report(done); sessions you created: once accepted; autonomous stage 1: the engine creates and closes sessions.',
+      'close_session — yours: after the human\'s "wrap up" or, if work.closeFinished, after report(done); sessions you created: once accepted.',
     );
     expect(systemGuidance(mapOf('Authorization', 'login by e-mail'), 's-03').split('\n').length).toBeLessThanOrEqual(14);
   });
@@ -716,7 +708,7 @@ it('the first guidance line tells the model to search for an MCP tool before cal
 });
 
 it('the read_guide line names plan_tasks and plan_progress without a new line or a budget overrun', () => {
-  const clause = 'plan_tasks, plan_update/plan_progress/plan_submit/plan_verify: planId/rev; autonomous: engine and attempt_*; read_guide(topic: plans).';
+  const clause = 'plan_tasks, plan_update/plan_progress/plan_submit/plan_verify: planId/rev; read_guide(topic: plans).';
   for (const skillNavigator of [false, true]) for (const skillList of [undefined, 'names', 'removed'] as const) {
     const options = { skillNavigator, ...(skillList === undefined ? {} : { skillList }) };
     const stable = stableGuidance(options);

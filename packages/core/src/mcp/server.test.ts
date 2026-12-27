@@ -238,10 +238,9 @@ describe('список инструментов', () => {
 
     expect(tools.map((tool) => tool.name).sort()).toEqual([
       'add_to_room',
+      'agents_change',
+      'agents_list',
       'archive_room',
-      'attempt_status',
-      'attempt_submit',
-      'attempt_verify',
       'backlog_list',
       'backlog_suggest',
       'backlog_take',
@@ -250,6 +249,7 @@ describe('список инструментов', () => {
       'create_room',
       'get_capacity',
       'get_map',
+      'give_to_team',
       'list_roles',
       'mcp_call',
       'mcp_find',
@@ -311,6 +311,10 @@ describe('список инструментов', () => {
       const response = await call(client, 'propose_agent', { ...good, ...patch });
       expect(response.isError, JSON.stringify(patch)).toBe(true);
     }
+    // Негодный интервал отклоняется сразу, с причиной автору, а не после Accept.
+    const often = await call(client, 'propose_agent', { ...good, schedule: { every: 1, task: 'Check the diff.' } });
+    expect(often.isError).toBe(true);
+    expect(JSON.stringify(often)).toContain('schedule.every must be from 15 to 10080 minutes');
     expect((await call(await connect(null), 'propose_agent', good)).isError).toBe(true);
     expect((await call(await connect('s-99'), 'propose_agent', good)).isError).toBe(true);
     expect(await listAgentProposals(home)).toEqual([]);
@@ -980,6 +984,8 @@ describe('get_map: компактная карта и страницы (P35)', (
       current.sessions[1]!.summary = 'я'.repeat(20_000);
     });
     const other = await createWork(project, { title: 'Старая работа', goal: '' });
+    // Workspace команды агентам не показываем.
+    await createWork(project, { title: 'Скрытая', flowTask: 'task-1' });
     const client = await connect('s-01');
     const summaries = await callOk(client, 'get_map', { field: 'summaries', maxBytes: 8192 });
     const list = summaries['summaries'] as { id: string; text: string; textBytes?: number }[];
@@ -1027,7 +1033,7 @@ describe('GLM readiness in MCP', () => {
   async function versionStub(version: string): Promise<void> {
     await writeFile(process.env.PARLEY_CLAUDE_BIN!, `#!/bin/sh\necho "${version}"\n`, { mode: 0o755 });
   }
-  it('get_map reports unavailable without key, after key removal, or with old/unknown/custom CLI', async () => {
+  it('get_map reports unavailable without key, after key removal, or with a custom CLI; its version does not matter', async () => {
     const client = await connect('s-01');
     const available = async () => ((await callOk(client, 'get_map', { field: 'providers' }))['providers'] as { id: string; available: boolean }[]).find((entry) => entry.id === 'glm')!.available;
     await versionStub('2.1.287');
@@ -1039,7 +1045,7 @@ describe('GLM readiness in MCP', () => {
     await writeSecret('zai', 'fake-key');
     for (const version of ['2.1.286', 'unknown']) {
       await versionStub(version);
-      expect(await available()).toBe(false);
+      expect(await available()).toBe(true);
     }
     await writeFile(path.join(home, 'providers.json'), JSON.stringify({ glm: { command: 'wrapper' } }));
     expect(await available()).toBe(false);
@@ -3763,6 +3769,15 @@ describe('карточки доски в MCP', () => {
     const item = (await readBoardItems(project)).items[0]!;
     expect(item).toMatchObject({ taken: `${workId}/s-01`, state: 'in-progress' });
     expect(item.sent).toBeDefined();
+  });
+
+  it('backlog_take сессии этапа команды — отказ с причиной, карточка свободна', async () => {
+    await addBacklogItem(project, { title: 'Card' });
+    await updateMap(project, workId, map => { Object.assign(map.sessions.find(row => row.id === 's-01')!, { origin: 'flow', flowAttempt: 'a-1' }); });
+    const response = await call(await connect('s-01'), 'backlog_take', { id: 'b-001' });
+    expect(response.isError).toBe(true);
+    expect(response.text).toMatch(/^A session of a team stage cannot take cards/);
+    expect(await stateOf('b-001')).toBe('backlog');
   });
 
   it('backlog_take чужой взятой карточки — backlog-conflict', async () => {

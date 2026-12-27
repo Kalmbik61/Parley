@@ -115,6 +115,8 @@ export interface NewSession {
   /** Путь создания сессии; без поля ключа в записи нет. */
   origin?: string;
   scheduledAgent?: true;
+  /** Попытка флоу; только с `origin: 'flow'`. */
+  flowAttempt?: string;
   recipeStart?: { key: string; row: number; at: string };
   contextFrom?: string[];
   /** Роль Claude Code, которой запустится сессия; без неё — обычная сессия. */
@@ -131,6 +133,13 @@ export interface NewSession {
   trial?: SessionTrial;
 }
 
+/** Сессия флоу — ровно `origin: 'flow'` с попыткой, без признаков расписания, рецепта и копии автономного движка. */
+const flowMarksMixed = (session: { [mark in 'origin' | 'flowAttempt' | 'scheduledAgent' | 'recipeStart' | 'workspace']?: unknown }): boolean =>
+  session.origin === 'flow' || session.flowAttempt !== undefined
+    ? session.origin !== 'flow' || !nonEmptyString(session.flowAttempt) ||
+      session.scheduledAgent !== undefined || session.recipeStart !== undefined || session.workspace !== undefined
+    : false;
+
 /**
  * Заводит в карте сессию `pending` — так её создаёт и агент, и пользователь. Пустой (после обрезки) ярлык и
  * `NEW_LABEL` имени не дают: сессия получает `defaultSessionName` по своему номеру, как бы её ни завели.
@@ -143,6 +152,7 @@ export function addSession(
   if (init.scheduledAgent !== undefined && (init.scheduledAgent !== true || init.origin !== 'board' || init.workspace !== undefined)) {
     throw new Error('invalid scheduled session');
   }
+  if (flowMarksMixed(init)) throw new Error('invalid flow session');
   if (init.parent != null) throw new Error('Parley sessions cannot have a parent');
   if (init.agent !== undefined && init.role !== undefined) throw new Error('agent-and-role-conflict');
   if (init.kimiPermissionMode !== undefined && (init.provider !== 'kimi' || !isKimiPermissionMode(init.kimiPermissionMode))) {
@@ -177,6 +187,7 @@ export function addSession(
     ...(init.createdBy === undefined ? {} : { createdBy: init.createdBy }),
     ...(init.origin === undefined ? {} : { origin: init.origin }),
     ...(init.scheduledAgent === true ? { scheduledAgent: true as const } : {}),
+    ...(init.flowAttempt === undefined ? {} : { flowAttempt: init.flowAttempt }),
     ...(init.recipeStart === undefined ? {} : { recipeStart: init.recipeStart }),
     ...(init.model === undefined ? {} : { model: init.model }),
     ...(init.effort === undefined ? {} : { effort: init.effort }),
@@ -765,6 +776,7 @@ function migrateRoom(room: unknown, sessions: WorkSession[]): void {
   if (room['memberLog'] !== undefined && !isMemberLog(room['memberLog'])) delete room['memberLog'];
   // Пороги входа (`joinedSeq`): битое поле убирается, комната читается как без порогов.
   if (room['joinedSeq'] !== undefined && !isJoinedSeq(room['joinedSeq'])) delete room['joinedSeq'];
+  if (room['retiredSeq'] !== undefined && !Number.isInteger(room['retiredSeq'])) delete room['retiredSeq'];
   const start = room['start'];
   // Запуск рецепта (`start`) — учёт, а не поле прав: битое поле убирается, как `memberLog`.
   if (start !== undefined && !(isRecord(start) && nonEmptyString(start['by']) && nonEmptyString(start['key']))) delete room['start'];
@@ -846,6 +858,7 @@ function migrateSession(session: Record<string, unknown>): void {
   if (session['scheduledAgent'] !== undefined && (session['scheduledAgent'] !== true || session['origin'] !== 'board' || session['workspace'] !== undefined)) {
     throw new Error('invalid scheduled session');
   }
+  if (flowMarksMixed(session)) throw new Error('invalid flow session');
   const recipeStart = session['recipeStart'];
   if (recipeStart !== undefined && !(isRecord(recipeStart) && nonEmptyString(recipeStart['key']) &&
     Number.isInteger(recipeStart['row']) && (recipeStart['row'] as number) >= 0 && isIsoTime(recipeStart['at']))) {

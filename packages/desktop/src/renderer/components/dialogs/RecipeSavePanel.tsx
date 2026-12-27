@@ -10,7 +10,7 @@ import { toast } from 'sonner';
 import type { RecipeAgent } from '@parley/core';
 import type { ParleyBridge } from '../../../shared/bridge.js';
 import { decodeIpcError } from '../../../shared/ipc-error.js';
-import { RECIPE_FILE_STEM, recipeFileStem } from '../../../shared/recipe-save.js';
+import { RECIPE_FILE_STEM, recipeFileStem, type RecipeSaveRequest } from '../../../shared/recipe-save.js';
 import { errorText, S } from '../../../shared/strings.js';
 import { Button } from '../../ui/button.js';
 import { DialogFooter } from '../../ui/dialog.js';
@@ -20,7 +20,7 @@ import { Textarea } from '../../ui/textarea.js';
 export interface RecipeSavePanelProps {
   bridge: ParleyBridge;
   projectPath: string;
-  mode: 'discussion' | 'free' | 'checklist' | 'verified' | 'autonomous';
+  mode: RecipeSaveRequest['mode'] | 'autonomous';
   /** Состав диалога; `null` — у какой-то строки нет роли, и рецепт из такого состава не собрать. */
   agents: RecipeAgent[] | null;
   /** Плейбук выбранного рецепта или шаблон этапов. */
@@ -43,6 +43,7 @@ export function RecipeSavePanel({ bridge, projectPath, mode, agents, playbook, o
 
   const save = async (replace: boolean): Promise<void> => {
     if (busy) return;
+    if (mode === 'autonomous') { setError(R.reason['retired-mode'] ?? null); return; }
     if (agents === null) { setError(R.needRoles); return; }
     if (agents.length < 2) { setError(R.needAgents); return; }
     if (name.trim() === '' || description.trim() === '') { setError(R.nameRequired); return; }

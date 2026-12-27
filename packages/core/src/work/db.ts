@@ -361,7 +361,7 @@ CREATE TABLE IF NOT EXISTS board_dispatch_starts (row_id TEXT NOT NULL, work_id 
 CREATE INDEX IF NOT EXISTS board_dispatch_starts_work ON board_dispatch_starts (work_id, at);
 CREATE TABLE IF NOT EXISTS board_dispatch_clock (id INTEGER PRIMARY KEY CHECK (id = 1), ticked_at TEXT NOT NULL);`;
 
-/** Столбцы записи диспетчера, которых нет в `SCHEMA_BOARD_DISPATCH`: связь с расписанием (7.1), копия агента `own` (11.4), причина для перевода (12.10). */
+/** Столбцы записи диспетчера, которых нет в `SCHEMA_BOARD_DISPATCH`: связь с расписанием (7.1), копия агента `own` (11.4), причина для перевода (12.10), резерв задачи (этап 5, 5.3г.2). */
 const BOARD_DISPATCH_COLUMNS = [
   ['schedule_id', 'TEXT'],
   ['copy_path', 'TEXT'],
@@ -370,6 +370,9 @@ const BOARD_DISPATCH_COLUMNS = [
   ['branch', 'TEXT'],
   ['files_changed', 'INTEGER'],
   ['detail_text', 'TEXT'],
+  ['task_run_id', 'TEXT'],
+  // Начало ожидания человека: пишется один раз при остановке, по нему «Ждёт вас» отличает новую остановку от отложенной.
+  ['waiting_since', 'TEXT'],
 ] as const;
 
 /** Таблицы диспетчера со всеми столбцами, повторяемо: их зовут шаг 23 и открытие хранилища записей диспетчера. */
@@ -496,6 +499,336 @@ CREATE TRIGGER IF NOT EXISTS guest_map_state AFTER UPDATE OF state ON guest_sess
     WHERE project_path = NEW.project_path AND work_id = NEW.work_id AND kind = 'session' AND key = NEW.session_id;
   UPDATE works SET version = version + 1 WHERE project_path = NEW.project_path AND id = NEW.work_id;
 END;
+`;
+
+/**
+ * Общий проект задач, номера и журнал (спецификация 2026-12-25, §2). `path` — общая папка проекта (`sharedProjectPaths`),
+ * `journal_seq` — последний выданный номер события в проекте. `task_numbers` связывает номер `b-NNN` с постоянным ID
+ * задачи. `task_events` только пополняется: порядок задаёт `seq`, ключ повтора — команда и номер события внутри неё. `session` —
+ * сессия отрезка или назначения: по ней старт и выход процесса находят свои задачи, не читая весь журнал.
+ */
+const SCHEMA_TASK_EVENTS = `
+CREATE TABLE IF NOT EXISTS task_projects (
+  id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, journal_seq INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS task_numbers (
+  project_id TEXT NOT NULL REFERENCES task_projects(id), number TEXT NOT NULL, task_id TEXT NOT NULL UNIQUE,
+  PRIMARY KEY (project_id, number), UNIQUE (project_id, task_id));
+CREATE TABLE IF NOT EXISTS task_events (
+  project_id TEXT NOT NULL REFERENCES task_projects(id), seq INTEGER NOT NULL,
+  command_id TEXT NOT NULL, command_index INTEGER NOT NULL,
+  at TEXT NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL,
+  task_id TEXT, from_column TEXT, to_column TEXT, cycle_id TEXT, run_id TEXT, round INTEGER, attempt_id TEXT,
+  data_json TEXT,
+  session TEXT GENERATED ALWAYS AS (coalesce(json_extract(data_json, '$.session'), json_extract(data_json, '$.taken'))) VIRTUAL,
+  PRIMARY KEY (project_id, seq),
+  UNIQUE (project_id, command_id, command_index),
+  FOREIGN KEY (project_id, task_id) REFERENCES task_numbers(project_id, task_id));
+CREATE INDEX IF NOT EXISTS task_events_task ON task_events(project_id, task_id, seq);
+CREATE INDEX IF NOT EXISTS task_events_session ON task_events(project_id, session, task_id) WHERE session IS NOT NULL;
+`;
+
+/**
+ * Хранилище задач (спецификация 2026-12-25, §2). `mode` проекта — кто хранит карточки (`files` или `db`), `generation` —
+ * поколение записи: растёт при переключении и лишает прежнего писателя права записи. `task_seq` и `suggestion_seq` —
+ * последние выданные номера `b-NNN` и `sg-NN`. `task_project_paths` помнит, под какими папками проект открывали: общий
+ * путь лежит в `task_projects.path`. Строка `task_numbers` переживает удаление задачи, `moved_to` ведёт на неё же в
+ * другом проекте. Цели, циклы и назначения придут со своими таблицами.
+ */
+const TASK_STORE_COLUMNS = [
+  ['task_projects', 'kind', "TEXT NOT NULL DEFAULT 'project'"],
+  ['task_projects', 'mode', "TEXT NOT NULL DEFAULT 'files'"],
+  ['task_projects', 'generation', 'INTEGER NOT NULL DEFAULT 0'],
+  ['task_projects', 'task_seq', 'INTEGER NOT NULL DEFAULT 0'],
+  ['task_projects', 'suggestion_seq', 'INTEGER NOT NULL DEFAULT 0'],
+  ['task_numbers', 'moved_to', 'TEXT REFERENCES task_numbers(task_id)'],
+] as const;
+
+const SCHEMA_TASK_STORE = `
+CREATE UNIQUE INDEX IF NOT EXISTS task_numbers_identity ON task_numbers (project_id, number, task_id);
+CREATE TABLE IF NOT EXISTS task_project_paths (
+  path TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES task_projects(id));
+CREATE TABLE IF NOT EXISTS tasks (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, number TEXT NOT NULL,
+  title TEXT NOT NULL, description TEXT NOT NULL, section TEXT, author TEXT, work_id TEXT, due_date TEXT,
+  priority TEXT NOT NULL, board_column TEXT NOT NULL, position INTEGER NOT NULL,
+  goal_id TEXT, cycle_id TEXT, cycle_entered_at TEXT,
+  criteria_version INTEGER NOT NULL, last_work_at TEXT, closed_at TEXT, closed_kind TEXT, archived_at TEXT,
+  version INTEGER NOT NULL, created_at TEXT, updated_at TEXT NOT NULL,
+  UNIQUE (project_id, number),
+  FOREIGN KEY (project_id, number, id) REFERENCES task_numbers(project_id, number, task_id));
+CREATE INDEX IF NOT EXISTS tasks_order ON tasks (project_id, board_column, position);
+CREATE TABLE IF NOT EXISTS task_columns (
+  project_id TEXT NOT NULL REFERENCES task_projects(id), board_column TEXT NOT NULL, order_version INTEGER NOT NULL,
+  PRIMARY KEY (project_id, board_column));
+CREATE TABLE IF NOT EXISTS task_suggestions (
+  project_id TEXT NOT NULL REFERENCES task_projects(id), id TEXT NOT NULL, kind TEXT NOT NULL,
+  title TEXT NOT NULL, details TEXT NOT NULL, why TEXT NOT NULL, work_id TEXT NOT NULL, session_id TEXT NOT NULL,
+  created_at TEXT NOT NULL, status TEXT NOT NULL, task_id TEXT,
+  PRIMARY KEY (project_id, id),
+  FOREIGN KEY (project_id, task_id) REFERENCES task_numbers(project_id, task_id));
+CREATE TABLE IF NOT EXISTS task_commands (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES task_projects(id), caller TEXT NOT NULL,
+  command_id TEXT NOT NULL, fingerprint TEXT NOT NULL, result_json TEXT NOT NULL, at TEXT NOT NULL,
+  UNIQUE (project_id, caller, command_id));
+CREATE TABLE IF NOT EXISTS task_outbox (
+  project_id TEXT NOT NULL REFERENCES task_projects(id), effect_key TEXT NOT NULL,
+  command_id TEXT NOT NULL REFERENCES task_commands(id) DEFERRABLE INITIALLY DEFERRED,
+  target TEXT NOT NULL, payload_json TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, acked_at TEXT,
+  PRIMARY KEY (project_id, effect_key));
+`;
+
+/** Сохранённые виды доски (доска, Х10); лимит колонки лежит рядом с версией её порядка. */
+const TASK_VIEW_COLUMNS = [['task_columns', 'soft_limit', 'INTEGER']] as const;
+const SCHEMA_TASK_VIEWS = `
+CREATE TABLE IF NOT EXISTS task_views (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES task_projects(id), name TEXT NOT NULL, position INTEGER NOT NULL,
+  settings_json TEXT NOT NULL, version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS task_views_project ON task_views (project_id, position);
+`;
+
+/**
+ * Цели и циклы (этап 8, задача 8.0а). У `tasks.goal_id` и `tasks.cycle_id` внешних ключей нет: составной ключ SQLite не
+ * добавит без пересборки таблицы, поэтому цель и цикл проверяют команды. Снимки не ссылаются и на задачи: отчёт переживает
+ * их удаление и перенос.
+ */
+const TASK_PLANNING_COLUMNS = [
+  ['task_projects', 'time_zone', 'TEXT'],
+  ['task_projects', 'stall_hours', 'INTEGER NOT NULL DEFAULT 72 CHECK (stall_hours BETWEEN 1 AND 720)'],
+  ['document_links', 'goal_id', 'TEXT REFERENCES goals(id) ON DELETE CASCADE'],
+] as const;
+const SCHEMA_TASK_PLANNING = `
+CREATE TABLE IF NOT EXISTS goals (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES task_projects(id), name TEXT NOT NULL, result TEXT NOT NULL,
+  start_date TEXT NOT NULL, due_date TEXT NOT NULL, assessment TEXT, assessed_by TEXT, assessed_at TEXT,
+  version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE (project_id, id), CHECK (due_date > start_date));
+CREATE TABLE IF NOT EXISTS cycles (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES task_projects(id), name TEXT NOT NULL, purpose TEXT NOT NULL,
+  goal_id TEXT, start_date TEXT NOT NULL, end_date TEXT NOT NULL, state TEXT NOT NULL,
+  started_at TEXT, finished_at TEXT, started_seq INTEGER, finished_seq INTEGER,
+  version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE (project_id, id), CHECK (end_date >= start_date),
+  FOREIGN KEY (project_id, goal_id) REFERENCES goals(project_id, id));
+CREATE UNIQUE INDEX IF NOT EXISTS cycles_active ON cycles (project_id) WHERE state = 'active';
+CREATE TABLE IF NOT EXISTS cycle_snapshots (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, cycle_id TEXT NOT NULL, kind TEXT NOT NULL, at TEXT NOT NULL, seq INTEGER NOT NULL,
+  start_date TEXT NOT NULL, end_date TEXT NOT NULL, time_zone TEXT NOT NULL, calc_version INTEGER NOT NULL,
+  totals_json TEXT NOT NULL, days_json TEXT NOT NULL,
+  UNIQUE (cycle_id, kind), FOREIGN KEY (project_id, cycle_id) REFERENCES cycles(project_id, id));
+CREATE TABLE IF NOT EXISTS cycle_snapshot_tasks (
+  snapshot_id TEXT NOT NULL REFERENCES cycle_snapshots(id), project_id TEXT NOT NULL REFERENCES task_projects(id), task_id TEXT NOT NULL,
+  number TEXT NOT NULL, title TEXT NOT NULL, board_column TEXT NOT NULL, closed_kind TEXT, entered_at TEXT, added INTEGER NOT NULL,
+  outcome TEXT NOT NULL, target_cycle_id TEXT, left_at TEXT,
+  PRIMARY KEY (snapshot_id, task_id));
+CREATE INDEX IF NOT EXISTS tasks_goal ON tasks (goal_id) WHERE goal_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS tasks_cycle ON tasks (cycle_id) WHERE cycle_id IS NOT NULL;
+`;
+const TASK_GOAL_DOCUMENTS = 'CREATE UNIQUE INDEX IF NOT EXISTS document_links_goal ON document_links (goal_id, kind, path) WHERE goal_id IS NOT NULL;';
+
+/**
+ * Пояс компьютера: сроки проекта считаются в нём и не сдвигаются, когда человек уезжает. При непонятном `TZ` среда пояса
+ * не называет, хотя тип обещает строку.
+ */
+export const computerZone = (): string => (Intl.DateTimeFormat().resolvedOptions().timeZone as string | undefined) ?? 'UTC';
+
+/**
+ * Назначения задач (спецификация 2026-12-25, §4). Строка без `released_at` — единственный владелец карточки, в том числе
+ * в очереди: второго не пускает частичный уникальный индекс. `generation` растёт с каждым назначением задачи и отличает
+ * ответ прежнего исполнителя. `owner` — `w-NN/s-NN` или `w-NN/r-NN` в работе проекта `work_project_path`; пусто, пока
+ * сессии ещё нет.
+ */
+const SCHEMA_TASK_RUNS = `
+CREATE TABLE IF NOT EXISTS task_runs (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
+  kind TEXT NOT NULL, initiator TEXT NOT NULL, work_project_path TEXT, owner TEXT,
+  round INTEGER NOT NULL, generation INTEGER NOT NULL, state TEXT NOT NULL,
+  created_at TEXT NOT NULL, released_at TEXT,
+  UNIQUE (task_id, generation),
+  FOREIGN KEY (project_id, task_id) REFERENCES task_numbers(project_id, task_id));
+CREATE UNIQUE INDEX IF NOT EXISTS task_runs_open ON task_runs (task_id) WHERE released_at IS NULL;
+`;
+
+/**
+ * Метки, подзадачи, связи и документы карточки (спецификация 2026-12-25, §2.1; доска, Х6–Х9). Строки уходят вместе с
+ * карточкой; перенос в другой проект переписывает их заранее. `goal_id` у документов добавит этап 8.
+ */
+const SCHEMA_TASK_EXTRAS = `
+CREATE UNIQUE INDEX IF NOT EXISTS tasks_identity ON tasks (project_id, id);
+CREATE TABLE IF NOT EXISTS labels (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES task_projects(id), name TEXT NOT NULL, name_key TEXT NOT NULL,
+  color TEXT NOT NULL, version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE (project_id, name_key), UNIQUE (project_id, id));
+CREATE TABLE IF NOT EXISTS task_labels (
+  project_id TEXT NOT NULL, task_id TEXT NOT NULL, label_id TEXT NOT NULL,
+  PRIMARY KEY (task_id, label_id),
+  FOREIGN KEY (project_id, task_id) REFERENCES tasks(project_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (project_id, label_id) REFERENCES labels(project_id, id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS task_items (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL, text TEXT NOT NULL, position INTEGER NOT NULL,
+  done INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  FOREIGN KEY (project_id, task_id) REFERENCES tasks(project_id, id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS task_items_task ON task_items (task_id, position);
+CREATE TABLE IF NOT EXISTS task_links (
+  project_id TEXT NOT NULL, from_task_id TEXT NOT NULL, to_task_id TEXT NOT NULL, kind TEXT NOT NULL, created_at TEXT NOT NULL,
+  PRIMARY KEY (from_task_id, to_task_id, kind), CHECK (from_task_id <> to_task_id),
+  FOREIGN KEY (project_id, from_task_id) REFERENCES tasks(project_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (project_id, to_task_id) REFERENCES tasks(project_id, id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS document_links (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT, position INTEGER NOT NULL, label TEXT, kind TEXT NOT NULL,
+  path TEXT NOT NULL, created_at TEXT NOT NULL,
+  UNIQUE (task_id, kind, path),
+  FOREIGN KEY (project_id, task_id) REFERENCES tasks(project_id, id) ON DELETE CASCADE);
+`;
+
+/**
+ * Переводы проекта между файлами и базой (спецификация 2026-12-25, §7; этап 5, задачи 5.3е.2 и 5.3ж). `kind` — `import` или
+ * `export`, `generation` — поколение проекта, для которого перевод готовили. В `before_bytes` исходный файл байт в байт
+ * (NULL — файла не было), в `after_bytes` — он же после перевода: у импорта файлы не меняются, и там текст с выданными
+ * номерами, основа обратной выгрузки.
+ */
+const SCHEMA_TASK_TRANSFERS = `
+CREATE TABLE IF NOT EXISTS task_transfers (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES task_projects(id), kind TEXT NOT NULL, state TEXT NOT NULL,
+  generation INTEGER NOT NULL, digest TEXT NOT NULL, data_json TEXT NOT NULL, created_at TEXT NOT NULL, finished_at TEXT);
+CREATE INDEX IF NOT EXISTS task_transfers_state ON task_transfers (project_id, kind, state);
+CREATE TABLE IF NOT EXISTS task_transfer_files (
+  transfer_id TEXT NOT NULL REFERENCES task_transfers(id) ON DELETE CASCADE, role TEXT NOT NULL, path TEXT NOT NULL,
+  before_bytes BLOB, after_bytes BLOB,
+  PRIMARY KEY (transfer_id, role));
+`;
+
+/**
+ * Расход по агентам (этап 8, задача 8.4б): сессия с одним агентом за сутки проекта. Задачи в ключе нет — иначе сессия с двумя
+ * задачами посчиталась бы дважды; `coverage` в него не входит, потому что у той же строки меняется. `input` — весь вход вместе
+ * с кэшем, `null` — неизвестно.
+ */
+/**
+ * Отсрочки «Ждёт вас» и позиция чтения «Изменилось» (этап 8, задача 8.1а). Сами причины не хранятся: их считают из задач.
+ * `cause` — ключ причины; пустой — строка позиции чтения задачи.
+ */
+const SCHEMA_TASK_ATTENTION = `
+CREATE TABLE IF NOT EXISTS task_attention (
+  project_id TEXT NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, cause TEXT NOT NULL,
+  snoozed_until TEXT, read_seq INTEGER, PRIMARY KEY (task_id, cause));
+CREATE INDEX IF NOT EXISTS task_attention_project ON task_attention (project_id);
+`;
+const SCHEMA_TASK_USAGE = `
+CREATE TABLE IF NOT EXISTS task_usage (
+  project_id TEXT NOT NULL REFERENCES task_projects(id), work_path TEXT NOT NULL, session TEXT NOT NULL, agent_key TEXT NOT NULL, day TEXT NOT NULL,
+  task_id TEXT, attempt_id TEXT, from_at TEXT NOT NULL, to_at TEXT NOT NULL, input INTEGER, output INTEGER, coverage TEXT,
+  completeness TEXT NOT NULL, stale INTEGER NOT NULL, observed_at TEXT, updated_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, day, work_path, session, agent_key));
+`;
+
+/** Что агент сделал или предложил в Agents (`parley-agents/changes.ts`). `before_json` — запись до действия, без ключей. */
+const SCHEMA_AGENT_CHANGES = `
+CREATE TABLE IF NOT EXISTS agent_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  state TEXT NOT NULL CHECK (state IN ('running', 'unknown', 'proposed', 'applied', 'undone', 'dismissed')),
+  action TEXT NOT NULL, object TEXT NOT NULL, object_id TEXT, method TEXT NOT NULL, params_json TEXT NOT NULL,
+  before_json TEXT, after_seen TEXT, result_json TEXT, reason TEXT, why TEXT NOT NULL, request TEXT,
+  project_path TEXT NOT NULL, work_id TEXT NOT NULL, session_id TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS agent_changes_state ON agent_changes (state);
+`;
+
+/**
+ * Флоу: задача, которую ведёт команда (спецификация движка 2026-12-25, §2; задача 7.2а). Открытая строка `task_runs` с
+ * `kind = 'flow'` держит карточку и без `owner`. `head_sha` — внутренняя голова, от неё создают копии этапов; `branch` и
+ * `branch_sha` — ветка, выданная человеку. `queue_seq` — место среди флоу проекта. Прочим назначениям столбцы не нужны.
+ * `receipt_json` в `task_outbox` — чем подтверждён шаг движка (PID, SHA, ref).
+ */
+const FLOW_COLUMNS = [
+  ['task_runs', 'route', 'TEXT'],
+  ['task_runs', 'wait_reason', 'TEXT'],
+  ['task_runs', 'wait_json', 'TEXT'],
+  ['task_runs', 'queue_seq', 'INTEGER'],
+  ['task_runs', 'head_sha', 'TEXT'],
+  ['task_runs', 'branch', 'TEXT'],
+  ['task_runs', 'branch_sha', 'TEXT'],
+  ['task_runs', 'stages_json', 'TEXT'],
+  ['task_runs', 'previous_run_id', 'TEXT REFERENCES task_runs(id)'],
+  ['task_outbox', 'receipt_json', 'TEXT'],
+] as const;
+
+/**
+ * `task_attempts.ended_at` — попытка отдала место следующей. `unknown` его не отдаёт: пока исход не доказан, второго
+ * старта быть не должно. `not-submitted` и `interrupted` держат место, пока их не продолжат или не начнут этап заново.
+ * У разбора (`parse`) нет запуска: до Start карточка свободна. Действует разбор, чей ID стоит в `flow_proposals`.
+ *
+ * `code_sha` в `task_results` — проверенный код у проверяющих, снимок у разработки. `since_version` критерия — версия
+ * условий задачи, с которой действует его текст: вердикты по прежнему тексту в счёт неудач не идут. Вердикт засчитан,
+ * только если его `code_sha` и `criteria_version` совпали с текущими; повтор сдачи второго вердикта не создаёт.
+ */
+const SCHEMA_FLOW = `
+CREATE UNIQUE INDEX IF NOT EXISTS task_runs_identity ON task_runs (project_id, task_id, id);
+CREATE TABLE IF NOT EXISTS task_attempts (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL, run_id TEXT,
+  round INTEGER NOT NULL, stage TEXT NOT NULL, part TEXT NOT NULL DEFAULT '', number INTEGER NOT NULL, parent_id TEXT,
+  start_key TEXT NOT NULL UNIQUE, brief TEXT NOT NULL, input_json TEXT, criteria_version INTEGER NOT NULL,
+  agent TEXT NOT NULL, agent_hash TEXT, provider TEXT NOT NULL, model TEXT, permission_mode TEXT NOT NULL,
+  work_id TEXT, session_id TEXT, base_sha TEXT, copy_path TEXT, branch TEXT, conversation_id TEXT, turn_id TEXT,
+  state TEXT NOT NULL, reason TEXT,
+  created_at TEXT NOT NULL, queued_at TEXT, started_at TEXT, ended_at TEXT, updated_at TEXT NOT NULL,
+  UNIQUE (project_id, task_id, id),
+  CHECK ((stage = 'parse') = (run_id IS NULL)),
+  CHECK (CASE WHEN state IN ('reserved', 'starting', 'running', 'submitted', 'unknown') THEN ended_at IS NULL
+    WHEN state IN ('finished', 'cancelled', 'refused') THEN ended_at IS NOT NULL
+    ELSE state IN ('not-submitted', 'interrupted') END),
+  FOREIGN KEY (project_id, task_id) REFERENCES task_numbers(project_id, task_id),
+  FOREIGN KEY (project_id, task_id, run_id) REFERENCES task_runs(project_id, task_id, id),
+  FOREIGN KEY (project_id, task_id, parent_id) REFERENCES task_attempts(project_id, task_id, id));
+CREATE UNIQUE INDEX IF NOT EXISTS task_attempts_active ON task_attempts (run_id) WHERE ended_at IS NULL AND run_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS task_attempts_parsing ON task_attempts (task_id) WHERE ended_at IS NULL AND run_id IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS task_attempts_key ON task_attempts (run_id, round, stage, part, number) WHERE run_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS task_attempts_parse_key ON task_attempts (task_id, number) WHERE run_id IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS task_attempts_session ON task_attempts (project_id, work_id, session_id) WHERE session_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS flow_proposals (
+  task_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, version INTEGER NOT NULL, attempt_id TEXT,
+  state TEXT NOT NULL CHECK (state IN ('parsing', 'ready', 'failed', 'dismissed')), reason TEXT, action TEXT,
+  content_json TEXT, work_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  CHECK (state <> 'parsing' OR attempt_id IS NOT NULL),
+  FOREIGN KEY (project_id, task_id) REFERENCES task_numbers(project_id, task_id),
+  FOREIGN KEY (project_id, task_id, attempt_id) REFERENCES task_attempts(project_id, task_id, id));
+CREATE TABLE IF NOT EXISTS task_results (
+  attempt_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
+  text TEXT, artifacts_json TEXT NOT NULL, output_json TEXT, code_sha TEXT, source TEXT NOT NULL, submitted_at TEXT NOT NULL,
+  UNIQUE (project_id, task_id, attempt_id),
+  FOREIGN KEY (project_id, task_id, attempt_id) REFERENCES task_attempts(project_id, task_id, id));
+CREATE TABLE IF NOT EXISTS task_criteria (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL, position INTEGER NOT NULL,
+  text TEXT NOT NULL, author TEXT NOT NULL, since_version INTEGER NOT NULL,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, removed_at TEXT,
+  UNIQUE (project_id, task_id, id),
+  FOREIGN KEY (project_id, task_id) REFERENCES task_numbers(project_id, task_id));
+CREATE TABLE IF NOT EXISTS task_checks (
+  attempt_id TEXT NOT NULL, criterion_id TEXT NOT NULL, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
+  stage TEXT NOT NULL, code_sha TEXT NOT NULL, criteria_version INTEGER NOT NULL,
+  verdict TEXT NOT NULL CHECK (verdict IN ('pass', 'fail', 'not-checked')),
+  expected TEXT, actual TEXT, reason TEXT, evidence_json TEXT, at TEXT NOT NULL,
+  PRIMARY KEY (attempt_id, criterion_id),
+  FOREIGN KEY (project_id, task_id, attempt_id) REFERENCES task_results(project_id, task_id, attempt_id),
+  FOREIGN KEY (project_id, task_id, criterion_id) REFERENCES task_criteria(project_id, task_id, id));
+CREATE INDEX IF NOT EXISTS task_checks_result ON task_checks (project_id, task_id, code_sha, criteria_version, stage, criterion_id);
+CREATE TABLE IF NOT EXISTS task_questions (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL, run_id TEXT, round INTEGER, attempt_id TEXT,
+  recipient TEXT NOT NULL, question_key TEXT NOT NULL, text TEXT NOT NULL, options_json TEXT,
+  state TEXT NOT NULL CHECK (state IN ('open', 'answered', 'withdrawn')),
+  answer TEXT, answered_by TEXT, answered_at TEXT, withdrawn_reason TEXT, created_at TEXT NOT NULL,
+  UNIQUE (project_id, recipient, question_key),
+  CHECK ((state = 'answered') = (answered_at IS NOT NULL)),
+  FOREIGN KEY (project_id, task_id) REFERENCES task_numbers(project_id, task_id),
+  FOREIGN KEY (project_id, task_id, run_id) REFERENCES task_runs(project_id, task_id, id),
+  FOREIGN KEY (project_id, task_id, attempt_id) REFERENCES task_attempts(project_id, task_id, id));
+CREATE INDEX IF NOT EXISTS task_questions_task ON task_questions (project_id, task_id, state);
+CREATE TABLE IF NOT EXISTS task_decisions (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL, run_id TEXT, round INTEGER, attempt_id TEXT,
+  kind TEXT NOT NULL, code_sha TEXT, criteria_version INTEGER, note TEXT,
+  undoes_id TEXT REFERENCES task_decisions(id), undo_until TEXT, actor TEXT NOT NULL, at TEXT NOT NULL,
+  FOREIGN KEY (project_id, task_id) REFERENCES task_numbers(project_id, task_id),
+  FOREIGN KEY (project_id, task_id, run_id) REFERENCES task_runs(project_id, task_id, id),
+  FOREIGN KEY (project_id, task_id, attempt_id) REFERENCES task_attempts(project_id, task_id, id));
+CREATE INDEX IF NOT EXISTS task_decisions_task ON task_decisions (project_id, task_id, at);
 `;
 
 export const MIGRATIONS: readonly MigrationStep[] = [
@@ -664,6 +997,54 @@ export const MIGRATIONS: readonly MigrationStep[] = [
   } },
   // 31: признак общего браузера по ссылке на сессию.
   { version: 31, up: (db) => db.exec(SCHEMA_SESSION_LINK_BROWSER) },
+  // 32: идентичность проекта задач, номера и журнал событий (этап 5, задача 5.2а): таблицы пока пусты.
+  { version: 32, up: (db) => db.exec(SCHEMA_TASK_EVENTS) },
+  // 33: хранилище задач (этап 5, задача 5.3б): карточки, режим проекта, предложения, квитанции команд и доставка.
+  { version: 33, up: (db) => {
+    addColumns(db, TASK_STORE_COLUMNS);
+    db.exec(SCHEMA_TASK_STORE);
+  } },
+  // 34: назначения задач с единственным открытым резервом на карточку (этап 5, задача 5.3г.1).
+  { version: 34, up: (db) => db.exec(SCHEMA_TASK_RUNS) },
+  // 35: снимки и журналы перевода проекта в базу и обратно (этап 5, задача 5.3е.2).
+  { version: 35, up: (db) => db.exec(SCHEMA_TASK_TRANSFERS) },
+  // 36: флоу — предложения, попытки, сдачи, критерии и проверки, вопросы и решения (этап 7, задача 7.2а).
+  { version: 36, up: (db) => {
+    addColumns(db, FLOW_COLUMNS);
+    db.exec(SCHEMA_FLOW);
+  } },
+  // 37: метки, подзадачи, связи и документы задач (доска, Х6–Х9).
+  { version: 37, up: (db) => db.exec(SCHEMA_TASK_EXTRAS) },
+  // 38: изменения и предложения агентов в Agents (этап 4, задача 4.2в).
+  { version: 38, up: (db) => db.exec(SCHEMA_AGENT_CHANGES) },
+  // 39: сохранённые виды доски и мягкий лимит колонки (доска, Х10).
+  { version: 39, up: (db) => {
+    addColumns(db, TASK_VIEW_COLUMNS);
+    db.exec(SCHEMA_TASK_VIEWS);
+  } },
+  // 40: цели, циклы и снимки их отчётов, пояс и порог застоя проекта (этап 8, задача 8.0а).
+  { version: 40, up: (db) => {
+    db.exec(SCHEMA_TASK_PLANNING);
+    addColumns(db, TASK_PLANNING_COLUMNS);
+    db.exec(TASK_GOAL_DOCUMENTS);
+    db.prepare('UPDATE task_projects SET time_zone = ? WHERE time_zone IS NULL').run(computerZone());
+  } },
+  { version: 41, up: (db) => db.exec(SCHEMA_TASK_ATTENTION) },
+  // 42: расход по агентам (этап 8, задача 8.4б).
+  { version: 42, up: (db) => db.exec(SCHEMA_TASK_USAGE) },
+  // 43: с какого момента запуск команды ждёт человека (этап 8, задача 8.1в): новая остановка не прячется за старой отсрочкой.
+  { version: 43, up: (db) => addColumns(db, [['task_runs', 'waiting_since', 'TEXT']]) },
+  // 44: части, на которые команда поделила задачу (этап 7, задача 7.9а.1).
+  { version: 44, up: (db) => addColumns(db, [['task_runs', 'parts_json', 'TEXT']]) },
+  // 45: части задачи делают одновременно — попытка одна на часть, а не на запуск; размер копии нужен, чтобы хватило диска
+  // (этап 7, задача 7.9в).
+  { version: 45, up: (db) => {
+    addColumns(db, [['task_attempts', 'copy_bytes', 'INTEGER']]);
+    db.exec(`DROP INDEX IF EXISTS task_attempts_active;
+CREATE UNIQUE INDEX task_attempts_active ON task_attempts (run_id, part) WHERE ended_at IS NULL AND run_id IS NOT NULL;`);
+  } },
+  // 46: настройки Flow проекта (план 2026-12-24, §7.8; задача 7.6б) — JSON; NULL — всё по умолчанию.
+  { version: 46, up: (db) => addColumns(db, [['task_projects', 'flow_settings', 'TEXT']]) },
 ];
 
 export const WORK_DB_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
@@ -693,6 +1074,14 @@ export function runMigrations(db: DatabaseSync, steps: readonly MigrationStep[] 
       }
       throw error;
     }
+  }
+}
+
+/** Добавляет столбцы, которых ещё нет: шаг повторяют и на базе с опущенной версией. */
+function addColumns(db: DatabaseSync, columns: readonly (readonly [table: string, name: string, type: string])[]): void {
+  for (const [table, name, type] of columns) {
+    const has = db.prepare(`PRAGMA table_info(${table})`).all().some((column) => column['name'] === name);
+    if (!has) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   }
 }
 

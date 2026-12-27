@@ -57,6 +57,12 @@ import { backlogMethodSchemas } from './backlog.js';
 import { boardDispatchMethodSchemas } from './board-dispatch.js';
 import type { BoardDispatchMethodResults } from './board-dispatch.js';
 import type { BacklogMethodResults } from './backlog.js';
+import { taskMethodSchemas } from './tasks.js';
+import type { TaskMethodResults } from './tasks.js';
+import { taskFlowMethodSchemas } from './task-flow.js';
+import type { TaskFlowMethodResults } from './task-flow.js';
+import { taskTransitionMethodSchemas } from './task-transition.js';
+import type { TaskTransitionMethodResults } from './task-transition.js';
 import { worksSyncRequest } from './works-sync.js';
 import type { WorksSyncResult } from './works-sync.js';
 import { worksMailStateRequest } from './works-mail-state.js';
@@ -127,6 +133,9 @@ export const METHODS = {
   ...capabilitySkillMethodSchemas,
   ...backlogMethodSchemas,
   ...boardDispatchMethodSchemas,
+  ...taskMethodSchemas,
+  ...taskFlowMethodSchemas,
+  ...taskTransitionMethodSchemas,
   ...planMethodSchemas,
   ...journalMethodSchemas,
   ...memoryMethodSchemas,
@@ -321,7 +330,7 @@ export const METHODS = {
     // сессии уже работают и о комнате иначе не узнают. Старый хост поле отбросит.
     quiet: z.boolean().optional(),
     // Режим комнаты (планы и режимы): без него комната свободная, как прежде. Старый хост поле отбросит.
-    mode: z.enum(['discussion', 'free', 'checklist', 'verified', 'autonomous']).optional(),
+    mode: z.enum(['discussion', 'free', 'checklist', 'verified']).optional(),
     // Снимок рецепта на момент создания (спека рецептов, 6.2): хост кладёт его в комнату как есть, правка
     // файла рецепта комнату потом не меняет. Лишние поля не принимаются.
     recipe: recipeSnapshot.optional(),
@@ -369,13 +378,6 @@ export const METHODS = {
     planId: z.string().regex(/^pl-\d+$/).max(128).optional(),
     planRev: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
   }).refine(value => (value.planId === undefined) === (value.planRev === undefined)),
-  'plans.resumeAutonomous': z.strictObject({
-    projectPath: z.string().min(1).max(32768),
-    workId: z.string().regex(/^w-\d+$/).max(128),
-    roomId: z.string().regex(/^r-\d+$/).max(128),
-    planId: z.string().regex(/^pl-\d+$/).max(128),
-    rev: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-  }),
   'rooms.send': z.object({
     projectPath: z.string(),
     workId: z.string(),
@@ -460,7 +462,7 @@ export const NOTIFICATIONS = {
   'activity.seen': z.object({ ref: sessionRef }),
 } as const;
 
-export interface Results extends KimiMethodResults, GrokMethodResults, AssistantMethodResults, VoiceMethodResults, CardsMethodResults, TelegramMethodResults, ParleyAgentsMethodResults, VoiceProviderMethodResults, ConsentMethodResults, CustomProviderMethodResults, CapabilitySkillMethodResults, BacklogMethodResults, BoardDispatchMethodResults, CapabilityPluginMethodResults, PlanMethodResults, JournalMethodResults, MemoryMethodResults, HistoryMethodResults, ContextPageMethodResults {
+export interface Results extends KimiMethodResults, GrokMethodResults, AssistantMethodResults, VoiceMethodResults, CardsMethodResults, TelegramMethodResults, ParleyAgentsMethodResults, VoiceProviderMethodResults, ConsentMethodResults, CustomProviderMethodResults, CapabilitySkillMethodResults, BacklogMethodResults, BoardDispatchMethodResults, TaskMethodResults, TaskFlowMethodResults, TaskTransitionMethodResults, CapabilityPluginMethodResults, PlanMethodResults, JournalMethodResults, MemoryMethodResults, HistoryMethodResults, ContextPageMethodResults {
   /** `methods` — все методы и уведомления хоста; нет поля — хост до этапа 3 (спека 3.2). */
   /** `features` — что хост умеет сверх протокола 1 (например, компактные снимки): нет поля — хост до P35. */
   hello: { hostVersion: string; protocol: number; pid: number; methods?: string[]; features?: string[] };
@@ -542,6 +544,8 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
        * список в `providers.json`; тогда действуют прежние `low`, `medium` и `high`.
        */
       models?: ModelOption[] | null;
+      /** Передаётся ли провайдеру модель при запуске; поля нет — старый хост, окно судит по `models`. */
+      takesModel?: boolean;
       /** Принимает ли провайдер усилие при запуске: нет — окно прячет контрол. */
       effort?: boolean;
       /**
@@ -731,9 +735,8 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
   'rooms.usage': RoomUsage;
   /** `messageId` — сообщение `decision` при `accept`, письмо ведущему при `return`. */
   'rooms.resolveProposal': { messageId: string };
-  'plans.resumeAutonomous': { ok: true };
   'rooms.send': { messageId: string };
-  'worktrees.available': { available: boolean; gitRoot?: boolean };
+  'worktrees.available': { available: boolean };
   'worktrees.diff': WorktreeDiff;
   'worktrees.version': { version: string };
   'worktrees.commit': { commit: string };

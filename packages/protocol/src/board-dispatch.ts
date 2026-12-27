@@ -19,7 +19,7 @@ export const dispatchReason = z.enum([
   'limit-hour', 'limit-alive', 'limit-work', 'spacing',
   'start-failed', 'provider-unavailable', 'role-missing', 'recipe-gone', 'taken-elsewhere', 'card-gone', 'work-unavailable',
   'session-closed', 'room-archived',
-  'reported-failed', 'cannot-wake', 'silent', 'room-no-lead', 'plan-cancelled',
+  'reported-failed', 'cannot-wake', 'silent', 'room-no-lead', 'plan-cancelled', 'vendor-error',
   'done-without-card', 'overdue', 'waited-too-long', 'attempts-used', 'retries-used', 'return-failed',
   'previous-run-open',
   'asked-approval', 'asked-question', 'sign-in', 'limit', 'time-limit', 'capture-failed', 'branch-exists', 'interrupted',
@@ -50,6 +50,8 @@ export const dispatchView = z.strictObject({
   startAt: iso, attempts: z.number().int().min(0), label: z.string().max(4096).nullable(), runRef: z.string().max(512).nullable(),
   lastSeenAt: iso.nullable(), doneAt: iso.nullable(), createdAt: iso, updatedAt: iso,
   agent: dispatchAgent.nullable().optional(),
+  /** Only while `returning`: why the card is still held, once the run has failed to stop for a minute. */
+  held: text.optional(),
   branch: z.string().max(4096).nullable().optional(), filesChanged: z.number().int().min(0).nullable().optional(),
 });
 export type DispatchView = z.infer<typeof dispatchView>;

@@ -3,7 +3,7 @@ import { readFile, readdir, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
-import { isClaudeCode, isTrusted, qwenHome, qwenSystemSettingsPath, scheduledClaudeProjectTrusted, scheduledClaudeStateFile, type ProviderEntry } from '@parley/core';
+import { isClaudeCode, isTrusted, qwenHome, qwenSystemSettingsPath, resolveMainCheckout, scheduledClaudeProjectTrusted, scheduledClaudeStateFile, type ProviderEntry } from '@parley/core';
 import { object } from '../capabilities/redact.js';
 import { grokProfilePath } from '../grok/native-terminal.js';
 import { hostText, type HostText } from '../host-text.js';
@@ -77,14 +77,6 @@ async function kimiFolderTrusted(home: string, folder: string): Promise<boolean>
   }
 }
 
-function grokFolderTrust(folders: Record<string, unknown> | null, cwd: string): boolean | undefined {
-  for (let folder = cwd; ; folder = path.dirname(folder)) {
-    const trust = object(folders?.[folder])?.trusted;
-    if (typeof trust === 'boolean') return trust;
-    if (folder === path.dirname(folder)) return undefined;
-  }
-}
-
 interface ScheduledLaunchTrust {
   problem: HostText | null;
   qwenTrust?: Record<string, unknown>;
@@ -126,14 +118,20 @@ export async function scheduledLaunchTrust(
       try {
         const file = path.join(await grokProfilePath(), 'trusted_folders.toml');
         const folders = object(parseToml(await readFile(file, 'utf8')).folders);
-        const trust = grokFolderTrust(folders, checkout) ?? grokFolderTrust(folders, project);
-        return { problem: trust === true ? null : problem };
+        // Grok 1.0.116 reads one record: of the main checkout in Git, of the very folder outside it. A linked worktree and
+        // a subfolder inherit it; a record of a parent folder does not cover a repository inside (`grok inspect` shows it).
+        const root = await resolveMainCheckout(project) ?? project;
+        return { problem: object(folders?.[root])?.trusted === true ? null : problem };
       } catch {
         return { problem };
       }
     }
     const home = boundKimiHome ?? await kimiHome(process.env, cwd);
-    return { problem: await kimiTrustDisabled(home) || await kimiFolderTrusted(home, checkout) ? null : problem };
+    // Kimi 2.10.1 keeps one receipt per repository, under the main checkout: a linked worktree and a subfolder
+    // inherit it, and a receipt for the worktree itself is ignored. Nothing has to be written for the copy.
+    // An older Kimi that still asks per folder shows its trust screen, which refuses an unattended start.
+    const root = await resolveMainCheckout(project) ?? project;
+    return { problem: await kimiTrustDisabled(home) || await kimiFolderTrusted(home, root) ? null : problem };
   }
   return { problem: null };
 }

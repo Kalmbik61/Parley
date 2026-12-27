@@ -29,6 +29,9 @@
    раунд исправлений 1, находка M3). */
 @custom-variant dark (&:is(.dark *));
 
+/* Значки родных полей даты и времени в тёмной теме — светлые. */
+.dark input[type='date'] { color-scheme: dark; }
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);

@@ -13,6 +13,7 @@ import {
   parleyHome,
   prepareCustomProviderDir,
   readCustomProviders,
+  readSecret,
   removeCustomProviderDir,
   slugProviderId,
   syncApiKeyApproval,
@@ -23,6 +24,7 @@ import type { CustomAccountRecord, CustomEndpointRecord, CustomProviderRecord } 
 import type { Params } from '@parley/protocol';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
+import { providerSeen, requireSeen } from '../agent/record-seen.js';
 import type { Handler } from '../context.js';
 import { HostError } from '../errors.js';
 import type { AuthService } from '../providers/auth-service.js';
@@ -123,6 +125,9 @@ export function createCustomProviderHandlers(
           throw new HostError('bad_request', hostText('providerKindImmutable'));
         }
       }
+      const seen = isAccountParams(params) ? undefined : params.seen;
+      const hasKey = seen === undefined ? false : (await readSecret(customProviderSecret(id))) !== null;
+      requireSeen(seen, providerSeen(records.find((item) => item.id === id) ?? null, hasKey));
       const record: CustomProviderRecord = isAccountParams(params) ? accountRecordOf(params, id, records) : endpointRecordOf(params, id);
       const next = params.id === null ? [...records, record] : records.map((item) => (item.id === id ? record : item));
       try {
@@ -138,14 +143,15 @@ export function createCustomProviderHandlers(
       request.host.broadcast('providers.changed', { provider: id });
       // Сохранённый аккаунт сразу проверяется на вход (К5); ответ проверку не ждёт, смену состояния окно получит событием.
       if (isAccountRecord(record)) void auth?.refresh(id);
-      return { id };
+      return { id, ...(seen === undefined ? {} : { seen: providerSeen(record, hasKey) }) };
     });
 
-  const deleteCustom: Handler<'providers.deleteCustom'> = ({ id, removeFolder }, request) =>
+  const deleteCustom: Handler<'providers.deleteCustom'> = ({ id, removeFolder, seen }, request) =>
     serialized(async () => {
       const records = await readCustomProviders();
       const existing = records.find((record) => record.id === id);
       if (existing === undefined) throw new HostError('bad_request', hostText('unknownCustomProvider'));
+      if (seen !== undefined) requireSeen(seen, providerSeen(existing, (await readSecret(customProviderSecret(id))) !== null));
       // Папка с живыми сессиями не удаляется (спека подписок 10); запись без папки — как прежде, сессии дорабатывают ход.
       if (removeFolder && liveProvider?.(id) === true) {
         const name = isAccountRecord(existing) ? accountLabel(existing, records) : existing.label;

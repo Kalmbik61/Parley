@@ -38,10 +38,10 @@ const READ_ADAPTERS: Readonly<Record<string, (run: OwnReadRun) => OwnCliAdapter>
 
 /**
  * Адаптер запуска чтения у Codex, Kimi и Qwen: `adapter.args` — все аргументы CLI, засев — настройки с сервером запуска.
- * `null` — запись идёт другим путём, это аккаунт или команда подменена. Версию проверяет вызывающий через `agentRunBlock`.
+ * `null` — запись идёт другим путём, это аккаунт или команда подменена.
  */
 export function agentReadAdapter(entry: ProviderEntry, run: AgentReadRun): OwnCliAdapter | null {
-  if (ownCopyKind(entry) !== 'shared' || agentRunBlock(entry, null) === 'custom-command') return null;
+  if (ownCopyKind(entry) !== 'shared' || agentRunBlock(entry) === 'custom-command') return null;
   const { system, prompt, model, state } = run;
   assertAgentRunValues({ system, prompt, model }, ['system', 'prompt', 'model'], ['system', 'prompt']);
   return READ_ADAPTERS[entry.id]!({ server: runServer(run), token: run.token, system, prompt, model, state });

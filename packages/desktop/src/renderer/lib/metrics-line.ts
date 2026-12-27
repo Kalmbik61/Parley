@@ -17,14 +17,17 @@ export function formatDuration(ms: number | null): string {
   if (ms === null) return '—';
   const [second, minute, hour, day] = appI18n.locale === 'ru' ? ['с', 'м', 'ч', 'д'] : ['s', 'm', 'h', 'd'];
   if (ms < MINUTE) return `${Math.max(0, Math.round(ms / 1000))}${second}`;
-  if (ms < HOUR) return `${Math.round(ms / MINUTE)}${minute}`;
-  if (ms < DAY) {
-    const hours = Math.floor(ms / HOUR);
-    const minutes = Math.round((ms % HOUR) / MINUTE);
+  // Сначала округляем, потом делим: иначе 1ч 59м 40с превращались в «1ч 60м».
+  const total = Math.round(ms / MINUTE);
+  if (total < 60) return `${total}${minute}`;
+  if (total < DAY / MINUTE) {
+    const hours = Math.floor(total / 60);
+    const minutes = total % 60;
     return minutes === 0 ? `${hours}${hour}` : `${hours}${hour} ${minutes}${minute}`;
   }
-  const days = Math.floor(ms / DAY);
-  const hours = Math.round((ms % DAY) / HOUR);
+  const inHours = Math.round(ms / HOUR);
+  const days = Math.floor(inHours / 24);
+  const hours = inHours % 24;
   return hours === 0 ? `${days}${day}` : `${days}${day} ${hours}${hour}`;
 }
 

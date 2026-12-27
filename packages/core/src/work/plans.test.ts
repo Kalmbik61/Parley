@@ -5,7 +5,16 @@ import {
   removeSession,
   transitionSession,
 } from "./map.js";
-import { addRoom, RoomRuleError } from "./rooms.js";
+import {
+  addMember,
+  addRoom,
+  archiveRoom,
+  deleteRoom,
+  requireOpenRoom,
+  RoomRuleError,
+  setRoomLead,
+} from "./rooms.js";
+import { autonomousMap } from "../../test/autonomous-map.js";
 import {
   proposeCompletion,
   resolveProposal,
@@ -14,15 +23,15 @@ import {
 import {
   activeRoomPlan,
   cancelRoomPlan,
+  closeRetiredPlan,
+  retiredPlanSessions,
   reconcileRoomPlans,
   savePlanCheckpoint,
   setRoomMode,
   submitPlanItem,
   updatePlanItem,
   verifyPlanItem,
-  validateAutonomousDraft,
   proposedRoomPlan,
-  acceptRoomPlan,
   PlanConflictError,
   planVerifierUnavailable,
   PLAN_OLD_ARTIFACTS_MAX,
@@ -33,8 +42,8 @@ import {
   planRemaining,
   planSubmission,
 } from "./plan-state.js";
-import { ENGINE, HUMAN } from "./types.js";
-import type { AutonomousDraft, PlanDraft, WorkMap } from "./types.js";
+import { HUMAN } from "./types.js";
+import type { PlanDraft, WorkMap } from "./types.js";
 import { mapLetterTx, type LetterTx, type NewLetter } from "./letter-store.js";
 const lt = (map: Parameters<typeof mapLetterTx>[0]) => mapLetterTx(map).letters;
 const AT = "2026-10-04T01:00:00.000Z";
@@ -111,270 +120,150 @@ function accept(
 }
 const evidence = { text: "Test passed", artifacts: ["src/a.ts"] };
 
-function autonomousDraft(): PlanDraft & { autonomous: AutonomousDraft } {
-  return {
-    mode: "autonomous",
-    goal: "Engine-owned work",
-    items: [
-      {
-        id: 1,
-        title: "Implement",
-        owner: ENGINE,
-        verifier: ENGINE,
-        scope: "src/a.ts",
-        criteria: ["Works", "Reviewed"],
-      },
-    ],
-    autonomous: {
-      budget: {
-        attemptsPerItem: 3,
-        repairWaves: 2,
-        minutesPerAttempt: 10,
-        sessions: 6,
-        concurrent: 2,
-      },
-      checks: [
-        {
-          id: "ck-spec-01",
-          item: 1,
-          argv: ["pnpm", "test"],
-          cwd: ".",
-          env: {},
-          inputs: ["test.ts"],
-          timeoutMs: 1000,
-        },
-      ],
-      coverage: { 1: { 0: ["ck-spec-01"], 1: ["verifier"] } },
-    },
+describe("retired Autonomous mode", () => {
+  const closeSessions = (map: WorkMap) => {
+    for (const session of map.sessions) session.lifecycle = "closed";
   };
-}
-function autonomousMap() {
-  const map = fixture("verified");
-  map.rooms[0]!.mode = "autonomous";
-  return map;
-}
-describe("autonomous plan rules", () => {
-  it("creates a room directly in autonomous mode", () => {
+  const letters = (map: WorkMap) => {
+    map.messages ??= [];
+    return lt(map);
+  };
+
+  it("nobody can enter the mode: neither a new room nor a mode change", () => {
     const map = fixture();
-    expect(
-      addRoom(map, {
-        title: "Engine room",
-        creator: HUMAN,
-        members: ["s-02"],
-        lead: "s-02",
-        mode: "autonomous",
-      }).mode,
-    ).toBe("autonomous");
+    expect(() =>
+      addRoom(map, { title: "Engine room", creator: HUMAN, members: ["s-02"], lead: "s-02", mode: "autonomous" }),
+    ).toThrow("Autonomous mode was removed");
+    for (const actor of ["s-01", HUMAN])
+      expect(() => setRoomMode(map, lt(map), "r-01", actor, "autonomous", "Engine")).toThrow(
+        "Autonomous mode was removed",
+      );
+    expect(map.rooms[0]!.mode).toBe("checklist");
   });
-  it("reserves ENGINE ownership and verification for autonomous plans", () => {
+
+  it("the room is read-only: no letters, members, lead or decisions", () => {
     const map = autonomousMap();
-    const proposed = proposedRoomPlan(map, "r-01", "s-01", autonomousDraft());
-    expect(proposed.items[0]).toMatchObject({
-      owner: ENGINE,
-      verifier: ENGINE,
-      criteria: ["Works", "Reviewed"],
-    });
-    acceptRoomPlan(map, lt(map), proposed, AT);
-    reconcileRoomPlans(map, AT);
-    expect(map.plans![0]!.items[0]!.status).toBe("ready");
-    for (const mode of ["checklist", "verified"] as const) {
-      for (const field of ["owner", "verifier"] as const) {
-        const ordinary = input(mode);
-        ordinary.items[0]![field] = ENGINE;
-        expect(() =>
-          proposedRoomPlan(fixture(mode), "r-01", "s-01", ordinary),
-        ).toThrow();
-      }
+    const before = JSON.stringify(map);
+    for (const operation of [
+      () => requireOpenRoom(map, "r-01"),
+      () => addMember(map, letters(map), "r-01", "s-01"),
+      () => setRoomLead(map, letters(map), "r-01", "s-02"),
+      () => setProposal(map, "r-01", "s-01", "Decision", AT),
+      () => proposeCompletion(map, "r-01", "s-01", "pl-01", 1, "Done", AT),
+      () => setRoomMode(map, letters(map), "r-01", "s-01", "free", "By the lead"),
+    ])
+      expect(operation).toThrow("read-only: Autonomous mode was removed");
+    delete map.messages;
+    expect(JSON.stringify(map)).toBe(before);
+  });
+
+  it("an open plan holds the room: no archive, deletion or another mode", () => {
+    for (const status of ["active", "completing"] as const) {
+      const map = autonomousMap();
+      map.plans![0]!.status = status;
+      closeSessions(map);
+      const before = JSON.stringify(map);
+      for (const operation of [
+        () => archiveRoom(map, letters(map), "r-01", AT),
+        () => deleteRoom(map, letters(map), "r-01", AT),
+        () => setRoomMode(map, letters(map), "r-01", HUMAN, "free", "Continue", { confirmCancel: true }, AT),
+      ])
+        expect(operation).toThrow("retired-plan-open");
+      expect(() => cancelRoomPlan(map, letters(map), "pl-01", 1, AT)).toThrow("read-only");
+      delete map.messages;
+      expect(JSON.stringify(map)).toBe(before);
+      // Сверка планов не отменяет его за человека, хотя живых участников уже нет.
+      reconcileRoomPlans(map, AT);
+      expect(map.plans![0]!.status).toBe(status);
     }
   });
-  it("rejects legacy mutations by participants and the human by plan mode", () => {
+
+  it("legacy mutations are refused by the plan mode, even when the room mode was changed earlier", () => {
     const map = autonomousMap();
-    acceptRoomPlan(
-      map,
-      lt(map),
-      proposedRoomPlan(map, "r-01", "s-01", autonomousDraft()),
-      AT,
-    );
-    // A room mode change must not reopen legacy mutation of the accepted autonomous plan.
     map.rooms[0]!.mode = "verified";
     const before = JSON.stringify(map);
-    for (const actor of ["s-01", "s-02", "s-03", HUMAN, ENGINE]) {
+    for (const actor of ["s-01", "s-02", "s-03", HUMAN])
       for (const operation of [
-        () => updatePlanItem(map, "pl-01", 0, 1, actor, "in_progress"),
-        () => submitPlanItem(map, lt(map), "pl-01", 0, 1, actor, evidence),
-        () => verifyPlanItem(map, lt(map), "pl-01", 0, 1, actor, "verified", "Checked"),
+        () => updatePlanItem(map, "pl-01", 1, 1, actor, "in_progress"),
+        () => submitPlanItem(map, letters(map), "pl-01", 1, 1, actor, evidence),
+        () => verifyPlanItem(map, letters(map), "pl-01", 1, 1, actor, "verified", "Checked"),
       ])
-        expect(operation).toThrow("autonomous plan is driven by the engine");
-    }
+        expect(operation).toThrow("Autonomous mode was removed");
+    delete map.messages;
     expect(JSON.stringify(map)).toBe(before);
   });
-  it("validates a detached autonomous proposal without allocating plan identities", () => {
+
+  it("names the plan's open sessions, including one created right before a crash, and nobody else's", () => {
     const map = autonomousMap();
+    const plan = map.plans![0]!;
+    const add = (label: string, extra: object = {}) =>
+      addSession(map, { provider: "codex", label, task: "Fixture", ...extra }, AT).id;
+    const folder = { workspace: { kind: "clone", path: "/tmp/c", branch: "b", sha: "a".repeat(40) } } as const;
+    const orphan = add("pl-01/at-0002/worker/op-0009", folder);
+    add("pl-02/at-0001/worker/op-0001", folder);
+    add("pl-01/notes");
+    add("pl-01/board", { ...folder, origin: "board" });
+    expect(retiredPlanSessions(map, plan)).toEqual(["s-02", "s-03", orphan]);
+    map.sessions.find((session) => session.id === "s-02")!.lifecycle = "closed";
+    expect(retiredPlanSessions(map, plan)).toEqual(["s-03", orphan]);
+  });
+
+  it("the human closes the plan once its sessions are closed; a repeat changes nothing", () => {
+    const map = autonomousMap();
+    const plan = map.plans![0]!;
+    plan.autonomous!.ops.push({
+      key: "op-0002", kind: "launch", attemptId: "at-0001", payload: {}, state: "intended", at: AT, settledAt: null, result: null,
+    });
     const before = JSON.stringify(map);
-    expect(() =>
-      validateAutonomousDraft(map, "r-01", "s-01", autonomousDraft()),
-    ).not.toThrow();
+    expect(() => closeRetiredPlan(map, letters(map), "pl-01", 1, AT)).toThrow("still open");
+    delete map.messages;
     expect(JSON.stringify(map)).toBe(before);
+    closeSessions(map);
+    expect(() => closeRetiredPlan(map, letters(map), "pl-01", 0, AT)).toThrow(PlanConflictError);
+    expect(() => closeRetiredPlan(map, letters(map), "pl-09", 1, AT)).toThrow(PlanConflictError);
+    closeRetiredPlan(map, letters(map), "pl-01", 1, AT);
+    const closed = map.plans![0]!;
+    expect(closed).toMatchObject({ status: "cancelled", cancelledAt: AT, rev: 1 });
+    expect(closed.autonomous!.budget.reservations).toEqual([]);
+    expect(closed.autonomous!.ops.map((op) => op.state)).toEqual(["done", "failed"]);
+    expect(closed.autonomous!.attempts[0]).toMatchObject({ status: "aborted", endedAt: AT });
+    // Закрытый план по-прежнему читается из хранилища.
+    expect(parseMap(JSON.stringify(map), "fixture").plans![0]!.status).toBe("cancelled");
+    const after = JSON.stringify(map);
+    closeRetiredPlan(map, lt(map), "pl-01", 1, "2026-10-05T00:00:00.000Z");
+    expect(JSON.stringify(map)).toBe(after);
   });
-  it("refuses participant and ENGINE verification even for a done autonomous item", () => {
+
+  it("a finished plan is not closed again, and an archived Workspace or room does not stop the closing", () => {
     const map = autonomousMap();
-    const input = autonomousDraft();
-    input.items.push({ ...input.items[0]!, id: 2, after: [1] });
-    acceptRoomPlan(map, lt(map), proposedRoomPlan(map, "r-01", "s-01", input), AT);
-    map.plans![0]!.items[0]!.status = "done";
-    map.plans![0]!.items[0]!.evidence = evidence;
-    const before = JSON.stringify(map);
-    for (const actor of ["s-02", ENGINE])
-      expect(() =>
-        verifyPlanItem(
-          map,
-          lt(map),
-          "pl-01",
-          0,
-          1,
-          actor,
-          "verified",
-          "Claimed integrated",
-          AT,
-        ),
-      ).toThrow("autonomous plan is driven by the engine");
-    expect(JSON.stringify(map)).toBe(before);
-    expect(map.plans![0]!.items[1]!.status).toBe("waiting");
+    closeSessions(map);
+    map.plans![0]!.status = "completed";
+    expect(() => closeRetiredPlan(map, letters(map), "pl-01", 1, AT)).toThrow(PlanConflictError);
+    map.plans![0]!.status = "completing";
+    map.work.status = "archived";
+    map.rooms[0]!.archivedAt = AT;
+    closeRetiredPlan(map, letters(map), "pl-01", 1, AT);
+    expect(map.plans![0]!.status).toBe("cancelled");
   });
-  it.each([
-    [
-      "owner",
-      (d: ReturnType<typeof autonomousDraft>) => {
-        d.items[0]!.owner = "s-02";
-      },
-    ],
-    [
-      "verifier",
-      (d: ReturnType<typeof autonomousDraft>) => {
-        d.items[0]!.verifier = "s-03";
-      },
-    ],
-    [
-      "coverage item",
-      (d: ReturnType<typeof autonomousDraft>) => {
-        d.autonomous.coverage[2] = { 0: ["verifier"] };
-      },
-    ],
-    [
-      "criterion",
-      (d: ReturnType<typeof autonomousDraft>) => {
-        d.autonomous.coverage[1]![2] = ["verifier"];
-      },
-    ],
-    [
-      "noncanonical criterion",
-      (d: ReturnType<typeof autonomousDraft>) => {
-        (d.autonomous.coverage[1]! as Record<string, string[]>)["01"] = [
-          "verifier",
-        ];
-      },
-    ],
-    [
-      "unknown check",
-      (d: ReturnType<typeof autonomousDraft>) => {
-        d.autonomous.coverage[1]![0] = ["missing"];
-      },
-    ],
-    [
-      "missing criterion coverage",
-      (d: ReturnType<typeof autonomousDraft>) => {
-        delete d.autonomous.coverage[1]![1];
-      },
-    ],
-    [
-      "empty criterion coverage",
-      (d: ReturnType<typeof autonomousDraft>) => {
-        d.autonomous.coverage[1]![1] = [];
-      },
-    ],
-    [
-      "another item's check",
-      (d: ReturnType<typeof autonomousDraft>) => {
-        d.items.push({ ...d.items[0]!, id: 2 });
-        d.autonomous.coverage[2] = { 0: ["ck-spec-01"], 1: ["verifier"] };
-      },
-    ],
-    [
-      "duplicate check",
-      (d: ReturnType<typeof autonomousDraft>) => {
-        d.autonomous.checks.push(structuredClone(d.autonomous.checks[0]!));
-      },
-    ],
-    [
-      "check item",
-      (d: ReturnType<typeof autonomousDraft>) => {
-        d.autonomous.checks[0]!.item = 2;
-      },
-    ],
-    [
-      "unsafe budget",
-      (d: ReturnType<typeof autonomousDraft>) => {
-        d.autonomous.budget.sessions = Number.MAX_SAFE_INTEGER + 1;
-      },
-    ],
-    [
-      "zero budget",
-      (d: ReturnType<typeof autonomousDraft>) => {
-        d.autonomous.budget.concurrent = 0;
-      },
-    ],
-    [
-      "fractional budget",
-      (d: ReturnType<typeof autonomousDraft>) => {
-        d.autonomous.budget.repairWaves = 1.5;
-      },
-    ],
-    [
-      "empty argv",
-      (d: ReturnType<typeof autonomousDraft>) => {
-        d.autonomous.checks[0]!.argv = [];
-      },
-    ],
-    [
-      "invalid timeout",
-      (d: ReturnType<typeof autonomousDraft>) => {
-        d.autonomous.checks[0]!.timeoutMs = -1;
-      },
-    ],
-  ])("rejects invalid autonomous %s", (_name, mutate) => {
-    const draft = autonomousDraft();
-    mutate(draft);
-    expect(() =>
-      validateAutonomousDraft(autonomousMap(), "r-01", "s-01", draft),
-    ).toThrow();
-  });
-  it("uses revision CAS for stale and competing autonomous amendments", () => {
+
+  it("the human continues the room in another mode, even with no live members; an old card is dropped", () => {
     const map = autonomousMap();
-    acceptRoomPlan(
-      map,
-      lt(map),
-      proposedRoomPlan(map, "r-01", "s-01", autonomousDraft()),
-      AT,
-    );
-    const amendment = { ...autonomousDraft(), id: "pl-01", rev: 0 };
-    const first = proposedRoomPlan(map, "r-01", "s-01", amendment);
-    const competing = proposedRoomPlan(map, "r-01", "s-01", amendment);
-    acceptRoomPlan(map, lt(map), first, AT);
-    expect(() => acceptRoomPlan(map, lt(map), competing, AT)).toThrow(PlanConflictError);
-    expect(() =>
-      validateAutonomousDraft(map, "r-01", "s-01", amendment),
-    ).toThrow(PlanConflictError);
+    closeSessions(map);
+    closeRetiredPlan(map, letters(map), "pl-01", 1, AT);
+    map.rooms[0]!.proposal = { id: "p-01", from: "s-01", text: "Accept", rev: 0, at: AT };
+    setRoomMode(map, lt(map), "r-01", HUMAN, "free", "Continue as Lightweight", {}, AT);
+    expect(map.rooms[0]).toMatchObject({ mode: "free", proposal: null });
+    expect(requireOpenRoom(map, "r-01").id).toBe("r-01");
   });
-  it("lets the lead raise through autonomous and only the human lower it", () => {
-    const map = fixture();
-    for (const mode of ["verified", "autonomous"] as const)
-      setRoomMode(map, lt(map), "r-01", "s-01", mode, "Stronger verification", {}, AT);
-    for (const mode of ["verified", "checklist", "free"] as const)
-      expect(() => setRoomMode(map, lt(map), "r-01", "s-01", mode, "Lower")).toThrow(
-        "only the human",
-      );
-    setRoomMode(map, lt(map), "r-01", HUMAN, "verified", "Human choice", {}, AT);
-    expect(map.rooms[0]!.mode).toBe("verified");
+
+  it("a room without an open plan is archived and deleted as usual", () => {
+    const map = autonomousMap();
+    closeSessions(map);
+    map.plans![0]!.status = "completed";
+    archiveRoom(map, letters(map), "r-01", AT);
+    expect(map.rooms[0]!.archivedAt).toBe(AT);
+    deleteRoom(map, lt(map), "r-01", AT);
+    expect(map.rooms).toEqual([]);
   });
 });
 
@@ -1142,132 +1031,6 @@ it.each(["goal", "evidence", "summary"])(
   },
 );
 
-it("autonomous completion is idempotent and rejects unsettled or halted acceptance", () => {
-  const map = autonomousMap();
-  acceptRoomPlan(map, lt(map), proposedRoomPlan(map, "r-01", "s-01", autonomousDraft()), AT);
-  const plan = map.plans![0]!;
-  plan.autonomous = {
-    budget: {
-      limits: {
-        attemptsPerItem: 3,
-        repairWaves: 2,
-        minutesPerAttempt: 10,
-        sessions: 6,
-        concurrent: 2,
-      },
-      spent: { attempts: 0, repairWaves: 0, sessions: 0, verifiers: 0, minutes: 0, launches: 0 },
-      reservations: [],
-    },
-    integration: {
-      branch: "integration",
-      baseSha: "a".repeat(40),
-      verifiedHead: "a".repeat(40),
-      candidateHead: null,
-      queue: [],
-      suspended: null,
-    },
-    checks: [],
-    coverage: {},
-    criteriaVersion: {},
-    attempts: [],
-    ops: [
-      {
-        key: "op-0001",
-        kind: "cleanup",
-        attemptId: null,
-        payload: { purpose: "completion", dir: "/integration" },
-        state: "done",
-        at: AT,
-        settledAt: AT,
-        result: { removed: true },
-      },
-    ],
-    halted: null,
-    seq: { attempt: 0, receipt: 0, check: 0, op: 1 },
-  };
-  plan.items.forEach((item) => {
-    item.status = "verified";
-  });
-  expect(() =>
-    proposeCompletion(map, "r-01", "s-01", plan.id, plan.rev, "By a session", AT),
-  ).toThrow("only the engine");
-  const card = proposeCompletion(
-    map,
-    "r-01",
-    "s-01",
-    plan.id,
-    plan.rev,
-    "Verified head and budget",
-    AT,
-    ENGINE,
-  );
-  const before = JSON.stringify(map);
-  expect(
-    proposeCompletion(
-      map,
-      "r-01",
-      "s-01",
-      plan.id,
-      plan.rev,
-      "Verified head and budget",
-      AT,
-      ENGINE,
-    ),
-  ).toEqual(card);
-  expect(JSON.stringify(map)).toBe(before);
-  for (const blocked of ["halted", "queue", "candidate", "intended"] as const) {
-    const draft = structuredClone(map),
-      a = draft.plans![0]!.autonomous!;
-    if (blocked === "halted") a.halted = { reason: "human", at: AT, detail: "Paused" };
-    if (blocked === "queue") a.integration.queue.push("at-0001");
-    if (blocked === "candidate") a.integration.candidateHead = a.integration.verifiedHead;
-    if (blocked === "intended")
-      a.ops.push({
-        key: "op-0001",
-        kind: "cleanup",
-        attemptId: null,
-        payload: {},
-        state: "intended",
-        at: AT,
-        settledAt: null,
-        result: null,
-      });
-    const snapshot = JSON.stringify(draft);
-    expect(() =>
-      resolveProposal(
-        draft,
-        lt(draft),
-        "r-01",
-        card.proposalId,
-        "accept",
-        { rev: card.rev, planId: plan.id, planRev: plan.rev },
-        AT,
-      ),
-    ).toThrow();
-    expect(JSON.stringify(draft)).toBe(snapshot);
-  }
-  resolveProposal(
-    map,
-    lt(map),
-    "r-01",
-    card.proposalId,
-    "accept",
-    { rev: card.rev, planId: plan.id, planRev: plan.rev },
-    AT,
-  );
-  expect(map.plans![0]!.status).toBe("completed");
-});
-
-it("leaves a closed autonomous room to the engine instead of cancelling before cleanup", () => {
-  const map = autonomousMap();
-  acceptRoomPlan(map, lt(map), proposedRoomPlan(map, "r-01", "s-01", autonomousDraft()), AT);
-  for (const session of map.sessions) session.lifecycle = "closed";
-  const before = JSON.stringify(map);
-  reconcileRoomPlans(map, AT);
-  expect(JSON.stringify(map)).toBe(before);
-  expect(map.plans![0]!.status).toBe("active");
-});
-
 describe("plan item checkpoints", () => {
   const save = { done: "Parser done", next: "Wire the tests" };
   const full = {
@@ -1622,18 +1385,6 @@ describe("plan item checkpoints", () => {
       expect(item1(map).progress?.owner).toMatchObject({ by: "s-02" });
     });
   });
-
-  it("autonomous plan refuses checkpoints with a usable message", () => {
-    const map = autonomousMap();
-    acceptRoomPlan(map, lt(map), proposedRoomPlan(map, "r-01", "s-01", autonomousDraft()), AT);
-    const plan = map.plans![0]!;
-    const before = JSON.stringify(map);
-    const attempt = () =>
-      savePlanCheckpoint(map, plan.id, plan.rev, plan.items[0]!.id, "s-01", save, AT);
-    expect(attempt).toThrow(RoomRuleError);
-    expect(attempt).toThrow("checkpoints are not used in autonomous plans");
-    expect(JSON.stringify(map)).toBe(before);
-  });
 });
 
 describe("planRemaining agrees with acceptRoomPlan", () => {
@@ -1810,17 +1561,6 @@ describe("planRemaining agrees with acceptRoomPlan", () => {
         .filter((row) => !planItemSatisfied(accepted, row))
         .map((row) => [row.id, row.status]),
     );
-  });
-  it("an autonomous proposal lists its items without marks and does not model acceptance", () => {
-    const map = autonomousMap();
-    const result = planRemaining(
-      undefined,
-      proposedRoomPlan(map, "r-01", "s-01", autonomousDraft()),
-    );
-    expect(result.base).toBeNull();
-    expect(result.doneHidden).toBe(0);
-    expect(result.removed).toEqual([]);
-    expect(result.items.map((entry) => entry.mark)).toEqual([null]);
   });
 });
 

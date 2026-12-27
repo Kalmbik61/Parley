@@ -249,7 +249,7 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     const other = await createWork('Current work');
     const workCard = (id: string) => window.locator(`[data-work-key="${project} ${id}"]:not([role="tab"])`);
     await expect(workCard(saved.workId)).toHaveCount(1, { timeout: 20_000 });
-    await workCard(other.workId).click();
+    await workCard(other.workId).locator('[data-work-title]').first().click();
 
     const nav = window.locator('[data-sidebar-nav]');
     const openSchedules = async (): Promise<void> => {
@@ -263,7 +263,7 @@ test.describe('Расписания агентов Parley в окне 800×500 (
       await window.getByRole('option', { name: option, exact: true }).click();
     };
     const schedules = window.locator('[data-schedules]');
-    const row = (name: string) => schedules.getByRole('row').filter({ has: window.getByText(name, { exact: true }) });
+    const row = (name: string) => schedules.locator('[data-schedule]:visible').filter({ has: window.getByText(name, { exact: true }) });
     const menu = async (name: string, item: string): Promise<void> => {
       await row(name).getByRole('button', { name: `Schedule actions: ${name}`, exact: true }).click();
       await window.getByRole('menuitem', { name: item, exact: true }).click();
@@ -306,7 +306,7 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(form.getByRole('combobox', { name: 'Provider', exact: true })).toContainText('Claude');
     await expect(form.getByLabel('Start without me')).toHaveCount(0);
     await form.getByLabel('Task', { exact: true }).fill(task);
-    await select('Model', 'Haiku');
+    await form.getByRole('combobox', { name: 'Model', exact: true }).fill('haiku');
     await form.getByRole('button', { name: 'Every 30 min', exact: true }).click();
     await expect(form.locator('[data-schedule-per-day]')).toHaveText('about 48 runs a day');
     await form.locator('[data-schedule-per-day]').scrollIntoViewIfNeeded();
@@ -332,7 +332,7 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await snapBoth(electronApp, window, 'schedule-resave-required', auditShots);
     await timerRow.getByRole('button', { name: `Review: ${timerName}`, exact: true }).click();
     await expect(form.getByLabel('Task', { exact: true })).toHaveValue(task);
-    await expect(form.getByRole('combobox', { name: 'Model', exact: true })).toHaveText('Haiku');
+    await expect(form.getByRole('combobox', { name: 'Model', exact: true })).toHaveValue('haiku');
     await expect(form.locator('[data-schedule-permissions]')).toBeInViewport({ ratio: 0.99 });
     await form.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(form).toHaveCount(0);
@@ -341,13 +341,13 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(timerRow.getByRole('button', { name: 'Run now', exact: true })).toBeEnabled();
 
     await menu(timerName, 'Edit');
-    await expect(form.getByRole('combobox', { name: 'Model', exact: true })).toHaveText('Haiku');
+    await expect(form.getByRole('combobox', { name: 'Model', exact: true })).toHaveValue('haiku');
     await form.getByRole('button', { name: 'Weekdays', exact: true }).click();
     await form.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(form).toHaveCount(0);
     await expect(row(timerName).locator('[data-schedule-every]')).toHaveText('Weekdays at 09:00');
     await menu(timerName, 'Edit');
-    await expect(form.getByRole('combobox', { name: 'Model', exact: true })).toHaveText('Haiku');
+    await expect(form.getByRole('combobox', { name: 'Model', exact: true })).toHaveValue('haiku');
     await form.getByRole('button', { name: 'Every 30 min', exact: true }).click();
     await form.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(form).toHaveCount(0);
@@ -536,11 +536,8 @@ test.describe('Расписания агентов Parley в окне 800×500 (
 
     // Хост отмечает сданную карточку как done при обходе диспетчера (60 с), отдельно от её перехода в Review.
     await waitForDispatch(dispatch => dispatch.id === run.id && dispatch.state === 'done', TICK_WAIT_MS);
-    // Открытие из Runs должно раскрыть группу в сохранённой работе, даже если выбрана другая.
-    const groupToggle = workCard(saved.workId).locator('[data-agent-sessions]');
-    if (await groupToggle.getAttribute('aria-expanded') === 'true') await groupToggle.click();
-    await expect(groupToggle).toHaveAttribute('aria-expanded', 'false');
-    await workCard(other.workId).click();
+    // Открытие из Runs переключает на сохранённую работу, даже если выбрана другая.
+    await workCard(other.workId).locator('[data-work-title]').first().click();
     await nav.getByRole('button', { name: /^Agents/ }).click();
     await window.getByRole('button', { name: 'Runs', exact: true }).click();
     const runs = window.getByRole('region', { name: 'Runs', exact: true });
@@ -553,9 +550,11 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await snapBoth(electronApp, window, 'runs-scheduled-mixed', auditShots);
     await completed.getByRole('button').click();
     await window.locator(`[data-card-run-details="${run.id}"]`).getByRole('button', { name: 'Open session', exact: true }).click();
-    const selected = workCard(saved.workId).locator(`[data-agent-sessions-list] [data-session-id="${ref.sessionId}"]`);
-    await expect(selected).toHaveAttribute('data-selected', 'true');
-    await expect(selected).toBeInViewport();
+    await expect(window.locator(`[role="tab"][data-work-key="${project} ${saved.workId}"][data-tab-id="terminal:${ref.sessionId}"]`))
+      .toHaveAttribute('data-active', 'true');
+    // Сессия запуска по расписанию не стоит в общем списке карточки: её открывают из запуска, блока или истории.
+    await expect(workCard(saved.workId).locator(`[data-session-id="${ref.sessionId}"]`)).toHaveCount(0);
+    await expect(workCard(saved.workId).locator('[data-scheduled-agents]')).toBeVisible();
     await snapBoth(electronApp, window, 'scheduled-session-sidebar', auditShots);
 
     await openSchedules();
@@ -693,14 +692,14 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     const { workId } = await call<{ workId: string }>(window, 'works.create', { projectPath: project, title: 'e2e-agent-schedule', goal: '' });
     const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
     await expect(workCard).toHaveCount(1, { timeout: 20_000 });
-    await workCard.click();
+    await workCard.locator('[data-work-title]').first().click();
     const nav = window.locator('[data-sidebar-nav]');
     await nav.getByRole('button', { name: 'Agents', exact: true }).click();
     await expect(window.locator('[role="tab"][data-tab-id="agents"]')).toHaveAttribute('data-active', 'true');
     await expect(window.locator('[data-agent="reviewer"]')).toBeVisible({ timeout: 20_000 });
 
     const block = window.locator('[data-schedules]');
-    const rows = block.locator('tr[data-schedule]');
+    const rows = block.locator('[data-schedule]');
     const budget = block.locator('[data-schedule-budget]');
     const runRows = window.getByRole('region', { name: 'Runs', exact: true }).locator('[data-activity^="run:"]');
     const badge = nav.locator('[data-agents-waiting]');

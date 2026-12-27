@@ -637,6 +637,37 @@ async function renderShell(entries: WindowWorkEntry[]): Promise<void> {
   await waitFor(() => expect(useLayoutStore.getState().activeWorkKey).not.toBeNull());
 }
 
+describe('AppShell — старт со скрытой работой команды', () => {
+  const hidden = (): WindowWorkEntry => {
+    const entry = work('w-09', '2026-01-09', 'Команда', [session('s-09', 'этап')]);
+    return { ...entry, map: { ...entry.map, work: { ...entry.map.work, flowTask: { projectId: 'p-1', taskId: 't-1' } } } };
+  };
+
+  it('прежняя работа открывается, хотя в списке есть скрытая', async () => {
+    bridge.app.loadUi = async () => ({ ...DEFAULT_UI, activeWorkKey: keyOf('w-02') });
+    await renderShell([...fourWorks().slice(0, 2), hidden()]);
+    expect(useLayoutStore.getState().activeWorkKey).toBe(keyOf('w-02'));
+  });
+
+  it('Flow без выбранной работы открывается в первой из списка', async () => {
+    await renderShell(fourWorks().slice(0, 2));
+    act(() => useLayoutStore.getState().setActiveWork(null));
+    fireEvent.click(screen.getByRole('button', { name: 'Flow' }));
+    const key = useLayoutStore.getState().activeWorkKey;
+    expect(key).not.toBeNull();
+    await waitFor(() => expect(groups(useLayoutStore.getState().layouts[key!]!).flatMap((group) => group.tabs.map((tab) => tab.id))).toContain(tabId.flow()));
+  });
+
+  it('все работы в архиве — Flow объясняет, что нужно', async () => {
+    const entry = work('w-01', '2026-01-01', 'Первая', [session('s-01', 'один')]);
+    useWorksStore.setState({ entries: [{ ...entry, map: { ...entry.map, work: { ...entry.map.work, status: 'archived' } } }], branches: {}, loading: false, error: null });
+    render(<AppShell bridge={bridge} status={STATUS} fontFamily="Menlo" fontSize={13} />);
+    await flush();
+    fireEvent.click(screen.getByRole('button', { name: /^Flow/ }));
+    expect(vi.mocked(toast)).toHaveBeenCalledWith(S.sidebar.needsWork);
+  });
+});
+
 describe('AppShell — выбор сессии «Изменений» (кусок 8.2b)', () => {
   it('смена активной работы стирает выбор той, с которой ушли; после размонтирования подписки нет', async () => {
     useReviewStore.setState({ changesSession: {} });
@@ -814,13 +845,13 @@ describe('AppShell — вход Board сайдбара', () => {
     act(() => useLayoutStore.getState().setActiveWork(keyOf('w-02')));
     await waitFor(() => expect(useLayoutStore.getState().hydrated[keyOf('w-02')]).toBe(true));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Board' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Flow' }));
 
     const tabsOf = (key: string): string[] => {
       const layout = useLayoutStore.getState().layouts[key];
       return layout === undefined ? [] : groups(layout).flatMap((group) => group.tabs.map((tab) => tab.id));
     };
-    expect(tabsOf(keyOf('w-02'))).toEqual([tabId.board()]);
+    expect(tabsOf(keyOf('w-02'))).toEqual([tabId.flow()]);
     expect(tabsOf(keyOf('w-01'))).toEqual([]);
   });
 });
@@ -2452,8 +2483,8 @@ it.each([false, true])('prepared backlog Retry keeps the same target and fresh t
   expect(bridge.calls.filter(row => row.method === 'rooms.create')).toHaveLength(1);
   expect(bridge.calls.filter(row => row.method === 'sessions.create')).toHaveLength(2);
   expect(bridge.calls.filter(row => row.method === 'backlog.take').map(row => row.params)).toEqual([
-    { projectPath: entry.projectPath, id: 'b-001', version: 'fresh-1', target: { projectPath: entry.projectPath, workId: 'w-01', roomId: 'r-01' } },
-    ...(alreadyApplied ? [] : [{ projectPath: entry.projectPath, id: 'b-001', version: 'fresh-2', target: { projectPath: entry.projectPath, workId: 'w-01', roomId: 'r-01' } }]),
+    { projectPath: entry.projectPath, id: 'b-001', version: 'fresh-1', commandId: expect.any(String), target: { projectPath: entry.projectPath, workId: 'w-01', roomId: 'r-01' } },
+    ...(alreadyApplied ? [] : [{ projectPath: entry.projectPath, id: 'b-001', version: 'fresh-2', commandId: expect.any(String), target: { projectPath: entry.projectPath, workId: 'w-01', roomId: 'r-01' } }]),
   ]);
   expect(document.body.textContent).not.toContain('PRIVATE_MARK_FAILURE');
 });
@@ -2516,6 +2547,6 @@ it('take по itemText, когда Task — письмо карточки', asyn
   fireEvent.click(screen.getByRole('button', { name: 'Create room' }));
   await waitFor(() => expect(useUiStore.getState().dialogs.newSession.open).toBe(false));
   expect(bridge.calls.filter(row => row.method === 'backlog.take').map(row => row.params)).toEqual([
-    { projectPath: entry.projectPath, id: 'b-001', version: 'fresh-1', target: { projectPath: entry.projectPath, workId: 'w-01', roomId: 'r-01' } },
+    { projectPath: entry.projectPath, id: 'b-001', version: 'fresh-1', commandId: expect.any(String), target: { projectPath: entry.projectPath, workId: 'w-01', roomId: 'r-01' } },
   ]);
 });

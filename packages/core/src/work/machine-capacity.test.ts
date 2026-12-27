@@ -12,7 +12,7 @@ import {
   type Admission,
   type AdmissionInput,
 } from './machine-capacity.js';
-import { ENGINE, HUMAN, type QueuedLaunch } from './types.js';
+import { HUMAN, type QueuedLaunch } from './types.js';
 
 const GIB = 2 ** 30;
 
@@ -75,7 +75,6 @@ describe('launchClassOf', () => {
     [undefined, 'human'],
     [HUMAN, 'human'],
     ['wake', 'mail'],
-    [ENGINE, 'engine'],
     ['s-07', 'agent'],
     ['auto', 'agent'],
   ] as const)('by %s — класс %s', (by, expected) => {
@@ -235,7 +234,6 @@ describe('machineAdmission', () => {
       input({ launchClass: 'human', occupied: 0, limit: 18, pressure: 'critical', overflowLive: 1 }),
       { kind: 'overflow', reason: 'memory-critical' },
     ],
-    ['движок, потолок давно перейдён и давление critical', input({ launchClass: 'engine', occupied: 99, limit: 2, pressure: 'critical' }), { kind: 'start' }],
     ['агент, потолок выключен (limit null) и давление critical', input({ launchClass: 'agent', occupied: 50, limit: null, pressure: 'critical' }), { kind: 'start' }],
     ['агент, слот свободен, но впереди в очереди один', input({ launchClass: 'agent', occupied: 1, limit: 2, ahead: 1 }), { kind: 'queue', reason: 'machine-limit' }],
     ['человек, слот свободен (1/2)', input({ launchClass: 'human', occupied: 1, limit: 2 }), { kind: 'start' }],

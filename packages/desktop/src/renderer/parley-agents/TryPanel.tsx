@@ -5,7 +5,7 @@ import { S } from '../../shared/strings.js';
 import { projectName } from '../lib/project-name.js';
 import { useNow } from '../lib/use-now.js';
 import { useUiStore } from '../store/ui.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import { Button } from '../ui/button.js';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select.js';
 import { Textarea } from '../ui/textarea.js';
@@ -19,16 +19,18 @@ interface TryPanelProps {
   bridge: ParleyBridge;
   draft: TryDraft;
   provider: string | undefined;
+  /** Модель черновика; без неё — по умолчанию провайдера. */
+  model?: string | undefined;
   locked: boolean;
   valid: boolean;
   onOpenRun(runId: string): void;
 }
 
-export function TryPanel({ bridge, draft, provider, locked, valid, onOpenRun }: TryPanelProps): JSX.Element {
+export function TryPanel({ bridge, draft, provider, model, locked, valid, onOpenRun }: TryPanelProps): JSX.Element {
   const T = S.parleyAgents.tryPanel;
   const R = S.parleyAgents.runs;
   const id = useId();
-  const entries = useWorksStore(s => s.entries);
+  const entries = useWorksStore(s => listedWorks(s.entries));
   const hidden = useUiStore(s => s.ui.hiddenProjects);
   const projects = [...new Set(entries.map(entry => entry.projectPath))].filter(path => !hidden.includes(path)).sort();
   const [selectedProject, setSelectedProject] = useState<string | null>(null);
@@ -48,7 +50,7 @@ export function TryPanel({ bridge, draft, provider, locked, valid, onOpenRun }: 
     setStarting(true);
     setError(null);
     try {
-      const result = await bridge.call('agents.runNow', { draft, projectPath: project, task, provider });
+      const result = await bridge.call('agents.runNow', { draft, projectPath: project, task, provider, ...(model === undefined ? {} : { model }) });
       if (result.kind !== 'run') { setError(R.form.failed); return; }
       setRunId(result.runId);
       // После первого чтения строку обновляет AgentsSync по agents.changed.

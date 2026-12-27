@@ -156,7 +156,7 @@ export interface AgentRuns {
   /** Запись `queued`, затем очередь. Бросает на неверное сочетание триггера и хеша и на предел минут вне допустимого: это ошибка вызывающего, запись не создаётся. */
   submit(input: RunInput): AgentRun;
   /** Запись `skipped` без запуска; `reason` — код причины. */
-  skip(input: RunInput, reason: string): AgentRun;
+  skip(input: RunInput, reason: string, summary?: string): AgentRun;
   /** `true` — запись ждала или шла и отмена принята; идущая завершится через `RunHandle.cancel`. */
   cancel(id: string): boolean;
   /**
@@ -360,14 +360,14 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
   }
 
   /** Новая запись `queued` или `skipped`; события и очередь — на вызывающем. */
-  function insert(input: RunInput, state: 'queued' | 'skipped', reason: string | null): AgentRun {
+  function insert(input: RunInput, state: 'queued' | 'skipped', reason: string | null, summary = ''): AgentRun {
     assertInput(input);
     const stamp = now();
     const at = iso(stamp);
     const id = `run-${stamp.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     db.prepare(
-      `INSERT INTO agent_runs (id, schedule_id, agent, agent_hash, draft_text, project_path, task, provider, model, "trigger", state, reason, max_minutes, created_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(id, input.scheduleId, input.agent, input.expectedHash ?? '', input.draftText ?? null, input.projectPath, input.task, input.provider, input.model, input.trigger, state, reason, input.maxMinutes, at, state === 'skipped' ? at : null);
+      `INSERT INTO agent_runs (id, schedule_id, agent, agent_hash, draft_text, project_path, task, provider, model, "trigger", state, reason, summary, max_minutes, created_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(id, input.scheduleId, input.agent, input.expectedHash ?? '', input.draftText ?? null, input.projectPath, input.task, input.provider, input.model, input.trigger, state, reason, summary, input.maxMinutes, at, state === 'skipped' ? at : null);
     return get(id) as AgentRun;
   }
 
@@ -620,9 +620,9 @@ export function createAgentRuns(deps: AgentRunsDeps): AgentRuns {
       pump();
       return run;
     },
-    skip(input, reason) {
+    skip(input, reason, summary) {
       writeUnwritten();
-      const run = insert(input, 'skipped', reason);
+      const run = insert(input, 'skipped', reason, summary);
       prune(run.scheduleId);
       emit(run);
       return run;

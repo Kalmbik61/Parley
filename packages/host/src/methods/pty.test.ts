@@ -279,6 +279,29 @@ describe('createPtyHandlers', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('только сообщение местного окна может подтвердить просьбу человека; исход сообщается всегда', async () => {
+    const pty = fakePtyManager();
+    pty.markLive(ref());
+    const settle = vi.fn();
+    const sending = vi.fn(() => settle);
+    const send = vi.fn(async (): Promise<SendResult> => ({ inserted: true, submitted: true, reason: null }));
+    const handlers = createPtyHandlers({ pty: pty.manager, wake: fakeWake(), activity: fakeActivity(), works: fakeWorks(), send, humanRequests: { sending } });
+    const local = requestOf(fakeClient());
+    const params = { ref: ref(), text: 'create an agent', submit: true };
+    await handlers.ptySend(params, requestOf({ ...fakeClient(), role: 'remote' }));
+    await handlers.ptySend(params, requestOf({ ...fakeClient(), role: 'guest' }));
+    await handlers.ptySend({ ...params, submit: false }, local);
+    expect(sending).not.toHaveBeenCalled();
+    await handlers.ptySend(params, local);
+    expect(sending).toHaveBeenCalledWith(ref(), 'create an agent');
+    expect(settle.mock.calls).toEqual([[true]]);
+    send.mockResolvedValueOnce({ inserted: true, submitted: false, reason: 'input' });
+    await handlers.ptySend(params, local);
+    send.mockRejectedValueOnce(new Error('write failed'));
+    await expect(handlers.ptySend(params, local)).rejects.toThrow('write failed');
+    expect(settle.mock.calls).toEqual([[true], [false], [false]]);
+  });
+
   it('guest terminal can be viewed locally but cannot be attached or read by phone', async () => {
     const pty = fakePtyManager();
     pty.markLive(ref());

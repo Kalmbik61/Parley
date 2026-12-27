@@ -5,33 +5,35 @@
  * работ — ручные, чтобы считать живые ожидания.
  */
 import { randomUUID } from 'node:crypto';
-import { execFile } from 'node:child_process';
-import { EventEmitter } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, request, type Server } from 'node:http';
-import type { IncomingMessage, ServerResponse } from 'node:http';
 import { connect, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { Readable } from 'node:stream';
-import { promisify } from 'node:util';
 import {
   AGENT_TOOLS_PATH,
   AGENT_TOOLS_REQUEST_BYTES,
   DEFAULT_CONFIG,
+  HOST_NOT_RESPONDING,
+  TASK_HUMAN,
   addRoom,
   addSession,
+  createTask,
+  createToolRunner,
+  openTaskProject,
+  readOpenRun,
+  readTaskBacklog,
+  releaseTask,
+  workDb,
   buildRoleCatalog,
   createRemoteToolRunner,
   fingerprint,
   recordDefaults,
   createWork,
-  ENGINE,
   HUMAN,
   readRegistry,
   readStoredMap,
-  resolveProposal,
   updateMap,
   updateRegistry,
   workPaths,
@@ -49,7 +51,6 @@ import type { ActivityService } from '../activity/activity-service.js';
 import type { Handler, RequestInfo } from '../context.js';
 import { createConsentHandlers } from '../methods/consents.js';
 import { createBrowserEndpoint } from './browser-endpoint.js';
-import { createAttemptsEndpoint } from './attempts-endpoint.js';
 import { hostToolContext, mapChangeSignal, turnBoundarySource } from './tool-context.js';
 import { CALL_REPLAY_LIMIT, CALL_REPLAY_TTL_MS, createToolsEndpoint } from './tools-endpoint.js';
 
@@ -1290,9 +1291,134 @@ describe('маршрут /agent/tools и настоящий удалённый �
   });
 });
 
-describe('host-local attempts', () => {
-  afterEach(() => vi.unstubAllGlobals());
+describe('задачи проекта в базе', () => {
+  const FILES = ['backlog.md', 'board.json', 'backlog-suggestions.json'];
+  const files = () => Promise.all(FILES.map((name) => readFile(path.join(project, '.parley', name), 'utf8').catch(() => null)));
+  /** Карточка в файле и другая — в базе: по названию видно, откуда отвечает инструмент. */
+  async function stored() {
+    // Файл пишется руками: штатное добавление заняло бы номер b-001 в журнале проекта.
+    await writeFile(path.join(project, '.parley', 'backlog.md'), '- [ ] In the file <!-- b-001 -->\n');
+    const { id } = await openTaskProject(workDb(), project);
+    workDb().prepare("UPDATE task_projects SET mode = 'db', generation = generation + 1 WHERE id = ?").run(id);
+    const { task } = await createTask(workDb(), { projectId: id, commandId: randomUUID(), actor: TASK_HUMAN, generation: 1 }, { title: 'In the database', description: 'Needle' });
+    const backlog = () => readTaskBacklog(workDb(), id);
+    return { id, task, backlog, before: await files() };
+  }
+  const call = (name: string, args: object = {}, callId: string = randomUUID(), launch: ToolLaunch = {}) => ({ op: 'call', launch, name, args, callId });
+  const json = (envelope: Envelope) => JSON.parse(textOf(envelope)) as Record<string, unknown>;
 
+  it('backlog_list читает базу с прежними фильтрами, поиск по истории тоже', async () => {
+    const { before } = await stored();
+    const { post } = await boot();
+    const titles = async (args: object) => (json(await post(call('backlog_list', args)))['items'] as { title: string }[]).map((row) => row.title);
+    expect(await titles({})).toEqual(['In the database']);
+    expect(await titles({ text: 'needle' })).toEqual(['In the database']);
+    expect(await titles({ filter: 'taken' })).toEqual([]);
+    await post(call('backlog_take', { id: 'b-001' }));
+    expect(await titles({ filter: 'taken' })).toEqual(['In the database']);
+    expect(await titles({ filter: 'done' })).toEqual([]);
+    expect(json(await post(call('backlog_list', { filter: 'all' })))).toMatchObject({ rule: 'problems', suggestions: [] });
+    expect(textOf(await post(call('search_history', { query: 'needle', scope: 'backlog' })))).toContain('In the database');
+    expect(await files()).toEqual(before);
+  });
+
+  it('предложение несёт автора из токена; повтор вызова вне кэша хоста не создаёт ни второй карточки, ни второй строки в ленте', async () => {
+    const { backlog, before } = await stored();
+    await updateMap(project, workId, (map) => { addRoom(map, { creator: HUMAN, title: 'Room', lead: 's-01', members: ['s-01', 's-02'] }); });
+    let clock = 0;
+    const { post, endpoint, ref } = await boot({ now: () => clock });
+    const suggest = call('backlog_suggest', { kind: 'bug', title: 'Regression', why: 'Seen' });
+    const first = json(await post(suggest));
+    expect(first).toMatchObject({ message: 'added: b-002' });
+    clock += CALL_REPLAY_TTL_MS;
+    expect(json(await post(suggest))).toEqual(first);
+    endpoint.forget(ref);
+    expect(json(await post(suggest))).toEqual(first);
+    expect(backlog().items.map((row) => [row.id, row.by])).toEqual([['b-001', undefined], ['b-002', 's-01']]);
+    expect(readStoredMap(project, workId).messages.filter((row) => row.text.includes('added to the backlog'))).toHaveLength(1);
+    expect(textOf(await post(call('backlog_suggest', { kind: 'bug', title: 'Spoof', why: 'Seen', sessionId: 's-02' })))).toContain('backlog-invalid');
+    expect(await files()).toEqual(before);
+  });
+
+  it('взятие: свой повтор тих, чужая карточка называет владельца, старый повтор не забирает возвращённую', async () => {
+    const { id, task, backlog, before } = await stored();
+    const { post, registry, endpoint, ref } = await boot();
+    const take = call('backlog_take', { id: 'b-001' });
+    expect(json(await post(take))).toEqual({ message: 'taken: b-001', id: 'b-001' });
+    expect(json(await post(call('backlog_take', { id: 'b-001' })))).toEqual({ message: 'taken: b-001', id: 'b-001' });
+    const other = registry.register({ ...ref, sessionId: 's-02' });
+    expect(textOf(await post(call('backlog_take', { id: 'b-001' }), { token: other }))).toBe(`Backlog operation failed (task-conflict, held by ${workId}/s-01).`);
+    expect(textOf(await post(call('backlog_take', { id: 'b-099' })))).toBe('Backlog operation failed (task-not-found).');
+
+    await releaseTask(workDb(), { projectId: id, commandId: randomUUID(), actor: TASK_HUMAN, generation: 1 }, readOpenRun(workDb(), task.id)!);
+    endpoint.forget(ref);
+    expect(json(await post(take))).toMatchObject({ id: 'b-001' });
+    expect(backlog().items[0]).toMatchObject({ state: 'backlog' });
+    expect(backlog().items[0]).not.toHaveProperty('taken');
+    expect(await files()).toEqual(before);
+  });
+
+  it('report(done) сдаёт карточку в Review и хранит её отчёт; повтор вызова второй сдачи и второго снимка не пишет', async () => {
+    const { backlog, before } = await stored();
+    const { post, endpoint, ref } = await boot();
+    await post(call('backlog_take', { id: 'b-001' }));
+    expect(json(await post(call('report', { status: 'done', summary: 'No cards' })))['backlogHint']).toContain('b-001');
+    const done = call('report', { status: 'done', summary: 'Fixed', backlog: ['b-001', 'b-099'] });
+    const answer = json(await post(done));
+    expect(answer['backlog']).toEqual({ review: ['b-001'], skipped: [{ id: 'b-099', reason: 'missing' }] });
+    endpoint.forget(ref);
+    expect(json(await post(done))['backlog']).toEqual(answer['backlog']);
+    const [item] = backlog().items;
+    expect(item).toMatchObject({ state: 'review', taken: `${workId}/s-01` });
+    expect(readStoredMap(project, workId).sessions[0]!.boardReports).toEqual([{ cardIds: ['b-001'], reviewAt: item!.review, summary: 'Fixed', artifacts: [] }]);
+    expect(json(await post(call('report', { status: 'done', summary: 'Later' })))).not.toHaveProperty('backlogHint');
+    expect(await files()).toEqual(before);
+  });
+
+  it('report без хоста сохраняет итог, а карточку пропускает с причиной', async () => {
+    const { backlog, before } = await stored();
+    const local = createToolRunner({ projectPath: project, workId, workDir: workPaths(project, workId).dir, sessionId: 's-01', channel: false });
+    const { version } = backlog();
+    const answer = await local.call('report', { status: 'done', summary: 'Result', backlog: ['b-001'] }, undefined);
+    expect(JSON.stringify(answer)).toContain('host-required');
+    expect(readStoredMap(project, workId).sessions[0]).toMatchObject({ summary: 'Result', result: 'done' });
+    expect(backlog().version).toBe(version);
+    expect(await files()).toEqual(before);
+  });
+
+  it('процесс прежнего агента и закрытая сессия не пишут', async () => {
+    const { backlog } = await stored();
+    const { post } = await boot();
+    await updateMap(project, workId, (map) => { map.sessions[0]!.agentRevision = 'new'; });
+    expect(textOf(await post(call('backlog_take', { id: 'b-001' }, randomUUID(), { agentRevision: 'old' })))).toContain('another agent');
+    await updateMap(project, workId, (map) => { map.sessions[0]!.lifecycle = 'closed'; });
+    expect(textOf(await post(call('backlog_take', { id: 'b-001' }, randomUUID(), { agentRevision: 'new' })))).toContain('live launched session');
+    expect(backlog().items).toMatchObject([{ state: 'backlog' }]);
+  });
+
+  it('хост без маршрута (404) или недоступен: ни файлы, ни база не меняются, список читается', async () => {
+    const { backlog, before } = await stored();
+    const local = createToolRunner({ projectPath: project, workId, workDir: workPaths(project, workId).dir, sessionId: 's-01', channel: false });
+    const server = createServer((_req, res) => { res.writeHead(404); res.end(); });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/agent/browser`;
+    const version = backlog().version;
+    const old = createRemoteToolRunner({ url, token: 'token' }, {}, { fallback: local });
+    for (const [name, args] of [['backlog_take', { id: 'b-001' }], ['backlog_suggest', { kind: 'bug', title: 'Late', why: 'Seen' }]] as const) {
+      expect(await old.call(name, args, undefined)).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('only through the Parley host') }] });
+    }
+    expect(JSON.stringify(await old.call('backlog_list', {}, undefined))).toContain('In the database');
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    const dead = createRemoteToolRunner({ url, token: 'token' }, {}, { fallback: local, retryBudgetMs: 0 });
+    expect(await dead.call('backlog_take', { id: 'b-001' }, undefined)).toMatchObject({ isError: true, content: [{ text: HOST_NOT_RESPONDING }] });
+    expect(backlog().version).toBe(version);
+    expect(await files()).toEqual(before);
+  });
+});
+
+describe('host-local token registry', () => {
   it('checks current registration in the existing token registry, including revocation and scope', () => {
     const registry = createBrowserEndpoint({ log: { info() {}, warn() {}, error() {} }, clients: () => [], roomsOf: () => [] });
     const ref: SessionRef = { projectPath: project, workId, sessionId: 's-01' };
@@ -1307,95 +1433,17 @@ describe('host-local attempts', () => {
     registry.unregister(ref);
     expect(registry.isRegistered(ref)).toBe(false);
   });
-
-  it('runs forwarded proposal, hashless submit and status through the host context without an HTTP loop', async () => {
-    const git = async (...args: string[]) => (await promisify(execFile)('git', ['-c', 'core.fsmonitor=false', '-C', project, ...args])).stdout.trim();
-    await git('init', '-b', 'main');
-    await writeFile(path.join(project, 'test.js'), 'console.log("pass");\n');
-    await git('add', 'test.js');
-    await git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-m', 'Initial attempts fixture');
-    await updateMap(project, workId, map => { addRoom(map, { creator: HUMAN, title: 'Autonomous', mode: 'autonomous', lead: 's-01', members: ['s-01', 's-02'] }); });
-    const log = { info() {}, warn() {}, error() {} };
-    const registry = createBrowserEndpoint({ log, clients: () => [], roomsOf: () => [] });
-    const ref = (sessionId: string): SessionRef => ({ projectPath: project, workId, sessionId });
-    const tokens = { 's-01': registry.register(ref('s-01')), 's-02': registry.register(ref('s-02')) };
-    const submit = vi.fn(async () => ({ ok: true as const, result: { receipt: { id: 'rc-internal' } } }));
-    const attemptsEndpoint = createAttemptsEndpoint({ authenticate: req => registry.authenticate(req), engine: { submit, verify: async () => ({ ok: true, result: { recorded: true } }) } });
-    const perform = vi.spyOn(attemptsEndpoint, 'perform');
-    const endpoint = createToolsEndpoint({
-      log, authenticate: req => registry.authenticate(req),
-      contextFor: (target, launch) => hostToolContext(target, launch, {
-        providerRows: async () => [], onWorksChange: () => () => {},
-        attempts: (scope, request) => attemptsEndpoint.perform(scope, request, () => registry.isRegistered(scope)),
-      }),
-    });
-    const fetch = vi.fn(); vi.stubGlobal('fetch', fetch);
-    const call = (name: string, args: Record<string, unknown>, session: keyof typeof tokens = 's-01') => new Promise<unknown>((resolve, reject) => {
-      const data = Buffer.from(JSON.stringify({ op: 'call', name, args, callId: randomUUID(), launch: {} }));
-      const req = Object.assign(Readable.from([data]), { method: 'POST', headers: { authorization: `Bearer ${tokens[session]}`, 'content-length': String(data.length) } });
-      const res = Object.assign(new EventEmitter(), {
-        writableEnded: false, destroyed: false,
-        writeHead(status: number) { if (status !== 200) reject(new Error(`HTTP ${status}`)); },
-        end(text: string) {
-          this.writableEnded = true;
-          const body = JSON.parse(text) as { ok: boolean; result?: { isError?: boolean; content: { text: string }[] } };
-          if (!body.ok || body.result?.isError) reject(new Error(text));
-          else resolve(JSON.parse(body.result!.content[0]!.text));
-        },
-      });
-      req.on('error', reject);
-      endpoint.handle(req as IncomingMessage, res as unknown as ServerResponse);
-    });
-    const plan = {
-      mode: 'autonomous', goal: 'Host-owned handoff',
-      items: [{ id: 1, title: 'Change', owner: ENGINE, verifier: ENGINE, scope: 'src', criteria: ['Works'] }],
-      autonomous: {
-        budget: { attemptsPerItem: 3, repairWaves: 4, minutesPerAttempt: 30, sessions: 10, concurrent: 2 },
-        checks: [{ id: 'test', item: 1, argv: ['node', 'test.js'], cwd: '.', env: {}, inputs: ['test.js'], timeoutMs: 1000 }],
-        coverage: { 1: { 0: ['test'] } },
-      },
-    };
-    const proposed = await call('propose_decision', { room: 'r-01', text: 'Implement', plan });
-    expect(proposed).toEqual({ proposalId: 'p-01', rev: 0 });
-    expect(perform.mock.calls[0]![0]).toEqual(ref('s-01'));
-    expect(perform.mock.calls[0]![1]).toMatchObject({ action: 'propose-plan', roomId: 'r-01' });
-    await updateMap(project, workId, (map, letters) => {
-      const proposal = map.rooms[0]!.proposal!;
-      resolveProposal(map, letters, 'r-01', proposal.id, 'accept', { rev: proposal.rev, planId: proposal.plan!.id, planRev: proposal.plan!.rev });
-      const accepted = map.plans![0]!;
-      accepted.autonomous!.attempts.push({
-        id: 'at-0001', item: 1, n: 1, planRev: accepted.rev, criteriaVersion: 1, worker: 's-02', verifier: null,
-        branch: 'attempt', baseSha: accepted.autonomous!.integration.baseSha, sha: null, tree: null, submissionKey: null,
-        status: 'running', manifest: null, receipt: null, checks: [], failureSignature: null, startedAt: new Date().toISOString(), endedAt: null, log: [],
-      });
-    });
-    const manifest = { version: 1, criteriaVersion: 1, dependsOn: [], coverage: 'covered', scope: 'src', facts: ['Works'], hypotheses: [], notFound: [], gaps: [], text: 'Done', artifacts: [], submittedAt: new Date().toISOString() };
-    const received = await call('attempt_submit', { attemptId: 'at-0001', manifest }, 's-02');
-    expect(received).toMatchObject({ receipt: { id: 'rc-internal' }, submissionKey: expect.stringMatching(/^[a-f0-9]{64}$/) });
-    expect(perform.mock.calls[1]![0]).toEqual(ref('s-02'));
-    expect(submit).toHaveBeenCalledWith(ref('s-02'), expect.any(String), expect.any(Number), expect.objectContaining({ action: 'submit', manifest: expect.objectContaining({ hash: expect.any(String) }) }));
-    expect(await call('attempt_status', {})).toMatchObject({ attempts: [{ id: 'at-0001' }] });
-    expect(perform).toHaveBeenCalledTimes(2); // Status remains a host-owned map read.
-    expect(fetch).not.toHaveBeenCalled();
-    registry.unregister(ref('s-02'));
-    expect(await attemptsEndpoint.perform(ref('s-02'), { action: 'submit', attemptId: 'at-0001', manifest }, () => registry.isRegistered(ref('s-02')))).toMatchObject({ ok: false, error: { code: 'forbidden' } });
-    expect(submit).toHaveBeenCalledTimes(1);
-  });
 });
 
 describe('hostToolContext', () => {
   const scope = (): SessionRef => ({ projectPath: project, workId, sessionId: 's-01' });
   const noRows = async (): Promise<ProviderRow[]> => [];
 
-  it('binds an optional attempts channel to the trusted session and forwards its signal', async () => {
-    const attempts = vi.fn(async () => ({ ok: true, result: {} }));
-    const context = await hostToolContext(scope(), {}, { providerRows: noRows, onWorksChange: () => () => {}, attempts });
-    const signal = new AbortController().signal;
-    const request = { action: 'verify' as const, attemptId: 'at-0001', sha: 'a'.repeat(40), criterion: 0, verdict: 'pass' as const, note: 'Checked' };
-    await expect(context.attempts!(request, signal)).resolves.toEqual({ ok: true, result: {} });
-    expect(attempts).toHaveBeenCalledWith(scope(), request, signal);
-    expect(context).not.toHaveProperty('agent');
-    expect(await hostToolContext(scope(), {}, { providerRows: noRows, onWorksChange: () => () => {} })).not.toHaveProperty('attempts');
+  it('names the trusted session when foreign text was delivered to it', async () => {
+    const lettersDelivered = vi.fn();
+    const context = await hostToolContext(scope(), {}, { providerRows: noRows, onWorksChange: () => () => {}, lettersDelivered });
+    context.lettersDelivered!();
+    expect(lettersDelivered).toHaveBeenCalledWith(scope(), undefined);
   });
 
   it('builds the context of the host-side executor from the token scope, with no agent channel', async () => {

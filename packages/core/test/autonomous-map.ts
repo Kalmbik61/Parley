@@ -160,7 +160,8 @@ export function addAutonomousRoom(map: WorkMap): void {
     },
     AT,
   );
-  addRoom(map, { title: 'Autonomous', creator: HUMAN, members: ['s-01', 's-02', 's-03'], lead: 's-01', mode: 'autonomous' }, AT);
+  // Завести такую комнату больше нельзя: режим снят, поэтому он ставится прямо в карту, как в сохранённых данных.
+  addRoom(map, { title: 'Autonomous', creator: HUMAN, members: ['s-01', 's-02', 's-03'], lead: 's-01' }, AT).mode = 'autonomous';
   map.plans = [autonomousPlan()];
 }
 

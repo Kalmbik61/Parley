@@ -39,6 +39,7 @@ import {
   resumablePlanLetter,
   unreadCount,
   unreadLetters,
+  wakesNobody,
   updateMap,
   viewMap,
   workPaths,
@@ -58,6 +59,7 @@ import { hostText, type HostText } from '../host-text.js';
 import type { HostContext } from '../context.js';
 import type { WindowCounters } from '../health/window-counters.js';
 import { HostError } from '../errors.js';
+import { isFlowSession } from '../flow/launch.js';
 import { mailSessions } from '../mail-sessions.js';
 import { CODEX_SUBMIT_DELAY_MS } from '../pty/codex-input.js';
 import { GROK_ENTER_DELAY_MS, KIMI_ENTER_DELAY_MS } from '../pty/send.js';
@@ -106,6 +108,8 @@ export interface WakeServiceOptions {
    * через тот же запас, что после известного сброса, не дожидаясь `retryMs` (спека застрявших 6.3). Без них — только срок.
    */
   limits?: Pick<LimitsService, 'get'>;
+  /** Допуск сессий флоу (`FlowGate.mayType`): можно ли ещё печатать в живой терминал этапа. Без него — нельзя. */
+  flowMayType?: (ref: SessionRef, session: WorkSession) => boolean;
   /** Сроки возврата после сброса лимита; по умолчанию `LIMIT_RETURN_GRACE_MS` и `LIMIT_RETRY_MS`. Рычаги E2E. */
   limitReturn?: { graceMs?: number; retryMs?: number };
   /** Окно тишины для несрочных писем и его потолок (мс); не заданы — `SETTLE_MS` и `SETTLE_MAX_MS` из core. Рычаги тестов. */
@@ -642,11 +646,15 @@ export function createWakeService(
    * (спека хранилища 6.2). Живые правила идут по этой карте, письма из базы нужны только в таблицах (задача 7).
    */
   const unreadOf = (entry: WorkEntry, sessionId: string): Message[] =>
-    unreadLetters(entry.projectPath, entry.map.work.id, sessionId, { map: entry.map });
+    unreadLetters(entry.projectPath, entry.map.work.id, sessionId, { map: entry.map }).filter(
+      (message) => !wakesNobody(message, entry.map.rooms),
+    );
 
   /** Есть ли непрочитанное: счёт без копий писем, карта снимка — по тем же причинам, что у `unreadOf` (спека хранилища 6.2). */
   const hasUnread = (entry: WorkEntry, sessionId: string): boolean =>
-    unreadCount(entry.projectPath, entry.map.work.id, sessionId, { map: entry.map }).total > 0;
+    entry.map.rooms.some((room) => room.mode === 'autonomous' || room.retiredSeq !== undefined)
+      ? unreadOf(entry, sessionId).length > 0
+      : unreadCount(entry.projectPath, entry.map.work.id, sessionId, { map: entry.map }).total > 0;
 
   /** Письма, непрочитанные сейчас, считаются уже указанными: будить ими некого. */
   function markUnreadPointed(ref: SessionRef, state: AttemptState, allowPlanRestart = false): void {
@@ -1626,6 +1634,13 @@ export function createWakeService(
       return;
     }
     const handle = pty.get(ref);
+    // Этап флоу письмо не поднимает: его продолжает движок. В живой терминал пишем, пока этап не остановлен.
+    if (isFlowSession(session) && (handle === undefined || options.flowMayType?.(ref, session) !== true)) {
+      state.returnTurn = null;
+      dropLimit(state);
+      publishWaiting(ref, state, null);
+      return;
+    }
     trackLimit(ref, state, entry, session, handle);
 
     if (handle === undefined) {

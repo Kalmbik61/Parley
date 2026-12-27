@@ -16,6 +16,7 @@ import { settleVanishedWork } from '../files/SaveChangesDialog.js';
 import { workTitleText } from '../lib/participant.js';
 import { isRoomArchived } from '../lib/room-archive.js';
 import { workKey as workKeyOf } from '../lib/tree-order.js';
+import { useWorksStore } from '../store/works.js';
 import { servicePath } from '../browser/panel/service-path.js';
 import { ownerOfKey } from './ids.js';
 import { prunePanels } from './panels.js';
@@ -39,7 +40,7 @@ export function isTabAlive(entry: WindowWorkEntry, tab: TabSpec): boolean {
     case 'room':
       return entry.map.rooms.some((room) => room.id === tab.roomId);
     case 'mail':
-    case 'board':
+    case 'flow':
     case 'agents':
     case 'browser':
       return true;
@@ -269,7 +270,10 @@ export function useLayoutPersistence({ bridge, works, worksLoaded, order, visibl
     const store = useLayoutStore.getState;
     const current = orderRef.current;
     const visible = visibleRef.current;
-    const isArchived = (key: string): boolean => archivedRef.current.has(key);
+    // Скрытое рабочее пространство задачи команды само активным не становится: в сайдбаре его нет.
+    const hidden = new Set(useWorksStore.getState().entries.filter((entry) => entry.map.work.flowTask !== undefined)
+      .map((entry) => workKeyOf(entry.projectPath, entry.map.work.id)));
+    const isArchived = (key: string): boolean => archivedRef.current.has(key) || hidden.has(key);
     // «Первая видимая» — неархивная: показанные архивные (6.3) стоят в visibleOrder.
     const firstLive = (): string | null =>
       visible?.find((key) => !isArchived(key)) ?? current.find((key) => !isArchived(key)) ?? null;
@@ -506,6 +510,9 @@ export function useLayoutPersistence({ bridge, works, worksLoaded, order, visibl
 
     const unsubscribe = useLayoutStore.subscribe((state, prevState) => {
       if (state.activeWorkKey === prevState.activeWorkKey) return;
+      // Скрытое пространство задачи команды выбранной работой не запоминается: при запуске открывается прежняя.
+      if (useWorksStore.getState().entries.some((entry) => entry.map.work.flowTask !== undefined
+        && workKeyOf(entry.projectPath, entry.map.work.id) === state.activeWorkKey)) return;
       if (timer !== null) clearTimeout(timer);
       pendingKey = state.activeWorkKey;
       timer = setTimeout(flush, ACTIVE_WORK_SILENCE_MS);

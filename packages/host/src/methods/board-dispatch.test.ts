@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BOARD_START_DELAY_MS, BOARD_ATTEMPTS_MAX, BOARD_WAITING_MAX, PROVIDERS, agentFileText, agentsDir, boardTake, createWork, customProviderEntry, markBoardReview, openMemoryDb, readBoardItems, readParleyAgent, updateBacklogItem } from '@parley/core';
-import { METHODS, dispatchView } from '@parley/protocol';
+import { BOARD_START_DELAY_MS, BOARD_ATTEMPTS_MAX, BOARD_WAITING_MAX, PROVIDERS, agentFileText, agentsDir, boardTake, clearSecret, closeWorkDb, createTask, createWork, customProviderEntry, markBoardReview, openMemoryDb, openTaskProject, readBoardItems, readParleyAgent, updateBacklogItem, workDb, writeClaudeToken } from '@parley/core';
+import { FLOW_TASKS_FEATURE, METHODS, dispatchView } from '@parley/protocol';
 import type { ProviderEntry } from '@parley/core';
 import type { BoardDispatchMethodName, BoardDispatchMethodResults, Params, Result } from '@parley/protocol';
 import { isRemoteForbidden } from '@parley/protocol/remote';
@@ -513,6 +513,7 @@ describe('agents.runNow own cards (задача 11.2 плана agents v2)', () 
   async function ownRun() {
     const board = build();
     const home = process.env['PARLEY_HOME']!;
+    await writeClaudeToken(`sk-ant-oat01-${'FAKEfake0123_-'.repeat(7)}`);
     const work = await createWork(project, { title: 'Work' });
     await promisify(execFile)('git', ['init', '-q', project]);
     await mkdir(agentsDir(home), { recursive: true });
@@ -527,7 +528,7 @@ describe('agents.runNow own cards (задача 11.2 плана agents v2)', () 
     });
     const registry: Record<string, ProviderEntry> = { claude: PROVIDERS.claude, glm: PROVIDERS.glm, 'custom-claude-2': custom, 'custom-local': local };
     const readiness = vi.fn(async (entry: ProviderEntry, mode: 'session' | 'own' = 'session') =>
-      (await agentModesFor(entry, { ready: async () => null, version: () => '2.1.345', sandbox: async () => null }))[mode]);
+      (await agentModesFor(entry, { ready: async () => null, sandbox: async () => null }))[mode]);
     const handlers = createParleyAgentsHandlers(home, {
       runs: createAgentRuns({ db: openMemoryDb(), home, execute: vi.fn() }),
       providers: async () => registry, ready: async () => null, projectKnown: p => p === project,
@@ -555,8 +556,18 @@ describe('agents.runNow own cards (задача 11.2 плана agents v2)', () 
     expect(t.store.get(session.dispatchId)).toMatchObject({ worktree: true });
   });
 
+  it('Claude по подписке без токена агентов — отказ с советом до карточки; агент session идёт как прежде', async () => {
+    const t = await ownRun();
+    await clearSecret('claude-token');
+    await expect(t.run()).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('Run "claude setup-token" once') });
+    expect((await t.snapshot()).file.exists).toBe(false);
+    expect(t.store.listProject(project)).toEqual([]);
+    expect(await t.run({ stem: 'reviewer' })).toMatchObject({ kind: 'card' });
+  });
+
   it('GLM для агента own (12.5) — карточка и запись диспетчера без worktree', async () => {
     const t = await ownRun();
+    await clearSecret('claude-token');
     const card = await t.run({ provider: 'glm' });
     if (card.kind !== 'card') throw new Error('Expected a card');
     expect(t.store.get(card.dispatchId)).toMatchObject({ provider: 'glm', worktree: false });
@@ -573,5 +584,31 @@ describe('agents.runNow own cards (задача 11.2 плана agents v2)', () 
     const t = await ownRun();
     await expect(t.run({ accept: [] })).rejects.toMatchObject({ code: 'bad_request' });
     expect((await t.snapshot()).file.exists).toBe(false);
+  });
+});
+
+describe('проект в базе и окно без flowTasksV1', () => {
+  it('ни один записывающий метод доски не доходит до диспетчера, резерв не создаётся; новый метод закрыт сразу', async () => {
+    const env = await setup();
+    const row = await env.methods['board.dispatch.delegate']!(env.params);
+    const { id } = await openTaskProject(workDb(), project);
+    workDb().prepare("UPDATE task_projects SET mode = 'db', task_seq = 1, generation = generation + 1 WHERE id = ?").run(id);
+    const { task } = await createTask(workDb(), { projectId: id, commandId: 'c-1', actor: 'human', generation: 1 }, { title: 'Stored' });
+    const spy = Object.fromEntries(['delegate', 'startRule', 'cancel', 'startNow', 'retry', 'keepWaiting', 'clear'].map((name) => [name, vi.fn(() => null)]));
+    const handlers = createBoardDispatchHandlers({ dispatcher: { ...env.dispatcher, ...spy } as never, get: (rowId) => env.store.get(rowId) });
+    const writers = Object.keys(METHODS).filter((name) => name.startsWith('board.dispatch.') && !['board.dispatch.list', 'board.dispatch.resultDiff'].includes(name));
+    const params = (name: string): object[] => name === 'board.dispatch.delegate' ? [{ ...env.params, cardId: task.number }]
+      : name === 'board.dispatch.startRule' ? [{ projectPath: project, cardId: task.number }, { cardId: task.number }] : [{ rowId: row.id }];
+    expect(writers).toHaveLength(7);
+    for (const name of writers) for (const input of params(name)) for (const request of [requestOf(), { client: { features: new Set() } }, undefined]) {
+      await expect((handlers as Record<string, AnyHandler>)[name]!(input as never, request as never), name).rejects.toMatchObject({ code: 'conflict', data: { code: 'backlog-moved' } });
+    }
+    for (const call of Object.values(spy)) expect(call).not.toHaveBeenCalled();
+    expect(workDb().prepare('SELECT COUNT(*) AS n FROM task_runs').get()).toEqual({ n: 0 });
+    expect(await (handlers['board.dispatch.list'] as AnyHandler)({ projectPath: project } as never, requestOf())).toHaveLength(1);
+    // Окно с признаком до диспетчера доходит.
+    await expect((handlers['board.dispatch.cancel'] as AnyHandler)({ rowId: row.id } as never, { client: { features: new Set([FLOW_TASKS_FEATURE]) } } as never)).rejects.toMatchObject({ code: 'not_found' });
+    expect(spy['cancel']).toHaveBeenCalledOnce();
+    closeWorkDb();
   });
 });

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { constants } from 'node:os';
 import { refKey, type SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
+import type { NativeFailure } from '../activity/activity-service.js';
 import type { FeedService } from '../feed/feed-service.js';
 import type { ExitInfo, PtyProcess } from '../pty/pty-process.js';
 import {
@@ -79,7 +80,7 @@ interface Options {
   feed: Feed;
   transport?: (opts: GrokTransportOptions) => Transport;
   observeAuth?: (signedIn: boolean) => void;
-  activity?: (ref: SessionRef, state: NativeActivity) => void;
+  activity?: (ref: SessionRef, state: NativeActivity, detail?: string, failure?: NativeFailure) => void;
   refuseScheduledPrompt?(ref: SessionRef, kind: 'approval' | 'question'): boolean;
   onState?: (ref: SessionRef, state: GrokRuntimeState | null) => void;
 }
@@ -344,6 +345,7 @@ export function createGrokSessions(options: Options) {
     options.feed.grokPrompt(ref, run.feedRun, text);
     options.activity?.(ref, 'working');
     changed(run);
+    let failure: NativeFailure | undefined;
     void client.prompt(prompt).then(
       ({ stopReason }) => {
         if (owns(run) && run.turn === turn) options.feed.grokTurnEnd(ref, run.feedRun, { stopReason });
@@ -352,12 +354,14 @@ export function createGrokSessions(options: Options) {
         if (!owns(run) || run.turn !== turn) return;
         authFailure(error);
         const message = safeHostError(error, 'turn').message;
+        // An RPC answer comes from the provider; a closed connection or a local refusal does not.
+        if (error instanceof GrokAcpError && error.rpcCode !== undefined) failure = { error: error.code, text: message };
         options.feed.grokTurnEnd(ref, run.feedRun, { stopReason: 'error', message });
       },
     ).finally(() => {
       if (!owns(run) || run.turn !== turn) return;
       run.busy = false;
-      if (!run.stopping) options.activity?.(ref, 'ended');
+      if (!run.stopping) options.activity?.(ref, 'ended', undefined, failure);
       changed(run);
     });
     return 'submitted';

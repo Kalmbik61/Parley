@@ -9,7 +9,7 @@ import {
   DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from '../ui/dropdown-menu.js';
 
-interface RuleControl { key: string; project: string; agent: string | null; open(): void }
+export interface RuleControl { key: string; project: string; agent: string | null; open(): void }
 type RuleDrop = Extract<DragItem, { kind: 'card' }>;
 interface BoardColumnProps {
   title: string;
@@ -28,6 +28,48 @@ function RuleDropMonitor({ id, onCard }: { id: string; onCard(card: RuleDrop): v
   return null;
 }
 
+/** Меню «Column rule…» в шапке колонки: без правил его нет. Общее с колонкой Flow. */
+export function ColumnRuleMenu({ title, rules }: { title: string; rules: readonly RuleControl[] }): JSX.Element | null {
+  if (rules.length === 0) return null;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button type="button" aria-label={S.board.columnActions(title)}
+          className="inline-flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/10">
+          <MoreHorizontal className="size-3.5" aria-hidden="true" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {rules.length === 1 ? (
+          <DropdownMenuItem onSelect={rules[0]!.open}>{S.board.columnRule}</DropdownMenuItem>
+        ) : (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>{S.board.columnRule}</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              {rules.map(rule => <DropdownMenuItem key={rule.key} onSelect={rule.open}>{rule.project}</DropdownMenuItem>)}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** Полоса «Агент запускается здесь» под шапкой колонки. */
+export function ColumnRuleStrips({ rules }: { rules: readonly RuleControl[] }): JSX.Element {
+  return (
+    <>
+      {rules.map(rule => rule.agent !== null && (
+        <button key={rule.key} type="button" title={rule.project} onClick={rule.open}
+          className="flex min-w-0 items-center gap-1.5 rounded-md bg-primary/10 px-2 py-1 text-left text-xs text-primary hover:bg-primary/20">
+          <Zap className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate">{S.board.ruleStartsHere(rule.agent)}</span>
+        </button>
+      ))}
+    </>
+  );
+}
+
 export function BoardColumn({ title, count, top, children, rules = [], drop }: BoardColumnProps): JSX.Element {
   const id = `board-rule-${useId()}`;
   const data: BoardRuleDropData = { kind: 'board-rule', projectPaths: drop?.projectPaths ?? [] };
@@ -42,36 +84,9 @@ export function BoardColumn({ title, count, top, children, rules = [], drop }: B
           <span className="truncate">{title}</span>
           <span className="text-xs text-muted-foreground" data-board-count>{count}</span>
         </h3>
-        {rules.length > 0 && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button type="button" aria-label={S.board.columnActions(title)}
-                className="inline-flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/10">
-                <MoreHorizontal className="size-3.5" aria-hidden="true" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {rules.length === 1 ? (
-                <DropdownMenuItem onSelect={rules[0]!.open}>{S.board.columnRule}</DropdownMenuItem>
-              ) : (
-                <DropdownMenuSub>
-                  <DropdownMenuSubTrigger>{S.board.columnRule}</DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent>
-                    {rules.map(rule => <DropdownMenuItem key={rule.key} onSelect={rule.open}>{rule.project}</DropdownMenuItem>)}
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
+        <ColumnRuleMenu title={title} rules={rules} />
       </div>
-      {rules.map(rule => rule.agent !== null && (
-        <button key={rule.key} type="button" title={rule.project} onClick={rule.open}
-          className="flex min-w-0 items-center gap-1.5 rounded-md bg-primary/10 px-2 py-1 text-left text-xs text-primary hover:bg-primary/20">
-          <Zap className="size-3.5 shrink-0" aria-hidden="true" />
-          <span className="truncate">{S.board.ruleStartsHere(rule.agent)}</span>
-        </button>
-      ))}
+      <ColumnRuleStrips rules={rules} />
       {top}
       <ul className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">{children}</ul>
     </section>

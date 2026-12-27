@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BacklogSnapshot } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
+import { resolveSidebarDrop } from '../layout/dnd-sidebar.js';
 import { useUiStore } from '../store/ui.js';
 import { makeRoom, makeSession, makeWork } from '../test-utils/work-fixtures.js';
 import { SEND_DELAY_MS, cardText, liveTargets, openCardInDialog, scheduleSend, sendCardNow } from './board-send.js';
@@ -86,7 +87,7 @@ describe('board-send', () => {
     expect(call).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(methods()).toEqual(['backlog.take', 'rooms.send']);
-    expect(call.mock.calls[0]![1]).toEqual({ projectPath: '/p', id: 'b-001', version: 'v1', target: { projectPath: '/p', workId: 'w-01', sessionId: 's-01' } });
+    expect(call.mock.calls[0]![1]).toEqual({ projectPath: '/p', id: 'b-001', version: 'v1', commandId: expect.any(String), target: { projectPath: '/p', workId: 'w-01', sessionId: 's-01' } });
     expect(call.mock.calls[1]![1]).toMatchObject({ projectPath: '/p', workId: 'w-01', roomId: null, to: ['s-01'], kind: 'note' });
     expect(toast).toHaveBeenCalledWith(S.board.sent('S01'));
     expect(useBoardStore.getState().sending.size).toBe(0);
@@ -184,6 +185,14 @@ describe('board-send', () => {
     expect(text).toContain('Board card b-001 (proj): Fix typo');
     expect(text).toContain('More');
     expect(text).toContain('backlog ["b-001"]');
+  });
+
+  it('комната снятого режима не получатель карточки и не цель броска сессии', () => {
+    const retired = { ...room, mode: 'autonomous' as const };
+    const other = makeSession('s-02', 'Free');
+    const work = makeWork('w-01', { projectPath: '/p', sessions: [session, other], rooms: [retired] });
+    expect(liveTargets(projectOf(snap('/p', 'v1')), [work]).map(t => t.kind)).toEqual(['session', 'session']);
+    expect(resolveSidebarDrop(work.map, 's-02', { kind: 'room-row', roomId: retired.id })).toBeNull();
   });
 
   it('liveTargets: закрытые сессии, архивные комнаты и неактивные работы не предлагаются', () => {

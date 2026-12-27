@@ -86,7 +86,7 @@ it('провайдеры: без agentRuns выключены, под ними �
 it('первый доступный провайдер выбран; модель — из его списка или «по умолчанию»', async () => {
   const { bridge } = setup();
   await screen.findByRole('combobox', { name: F.model });
-  await chooseOption(screen.getByRole('combobox', { name: F.model }), 'Sonnet');
+  fireEvent.change(screen.getByRole('combobox', { name: F.model }), { target: { value: 'sonnet' } });
   task('Look');
   fireEvent.click(start());
   await waitFor(() => expect(runNowCalls(bridge)).toHaveLength(1));
@@ -104,7 +104,7 @@ it.each([
   });
   const claude = PROVIDERS[0]!;
   const { bridge } = setup([selected, claude]);
-  await chooseOption(await screen.findByRole('combobox', { name: F.model }), 'Selected model');
+  fireEvent.change(await screen.findByRole('combobox', { name: F.model }), { target: { value: 'selected-model' } });
   bridge.setHandler('providers.list', () => ({ providers: [claude, selected] }));
   await act(async () => bridge.emit('providers.changed', { provider: 'claude' }));
   task('Look');
@@ -127,10 +127,8 @@ it('без выбора модели поле model не уходит; у про
 it('у провайдера со списком моделей «Default» выбран сначала, рядом ровно его модели; с «Default» поле model не уходит, и после смены модели и возврата тоже', async () => {
   const { bridge } = setup();
   const model = await screen.findByRole('combobox', { name: F.model });
-  expect(model.textContent).toContain(F.modelDefault);
-  fireEvent.keyDown(model, { key: 'ArrowDown' });
-  expect((await screen.findAllByRole('option')).map(option => option.textContent)).toEqual([F.modelDefault, 'Opus', 'Sonnet']);
-  fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' });
+  expect((model as HTMLInputElement).placeholder).toBe(F.modelDefault);
+  expect([...(model as HTMLInputElement).list!.options].map(option => option.value)).toEqual(['opus', 'sonnet']);
   task('First');
   fireEvent.click(start());
   await waitFor(() => expect(runNowCalls(bridge)).toHaveLength(1));
@@ -139,8 +137,8 @@ it('у провайдера со списком моделей «Default» вы�
   // После принятого запуска форма закрывается, поэтому вторая проверка идёт на свежей форме: модель и обратно «Default».
   cleanup();
   const again = setup();
-  await chooseOption(await screen.findByRole('combobox', { name: F.model }), 'Opus');
-  await chooseOption(screen.getByRole('combobox', { name: F.model }), F.modelDefault);
+  fireEvent.change(await screen.findByRole('combobox', { name: F.model }), { target: { value: 'opus' } });
+  fireEvent.change(screen.getByRole('combobox', { name: F.model }), { target: { value: '' } });
   task('Second');
   fireEvent.click(start());
   await waitFor(() => expect(runNowCalls(again.bridge)).toHaveLength(1));
@@ -151,7 +149,7 @@ it('выбранная модель не переезжает к другому 
   const codex = (ready: boolean) => row({ id: 'codex', label: 'Codex', agentRuns: ready, models: [{ id: 'gpt-x', label: 'GPT X' }] });
   const claude = row({ id: 'claude', label: 'Claude', agentRuns: true, models: [{ id: 'opus', label: 'Opus' }] });
   const { bridge } = setup([codex(true), claude]);
-  await chooseOption(await screen.findByRole('combobox', { name: F.model }), 'GPT X');
+  fireEvent.change(await screen.findByRole('combobox', { name: F.model }), { target: { value: 'gpt-x' } });
   bridge.setHandler('providers.list', () => ({ providers: [codex(false), claude] }));
   bridge.emit('providers.changed', {});
   // Выбор модели закрепил провайдера: запуск уходит с ним же (причину отказа назовёт хост), а не к Claude с моделью Codex.
@@ -299,7 +297,7 @@ it('Session: активная работа по умолчанию, провай
   const action = options?.action as { onClick: () => void };
   action.onClick();
   expect(useLayoutStore.getState().activeWorkKey).toBe(key);
-  expect(findTab(useLayoutStore.getState().layouts[key]!, tabId.board())).toBeTruthy();
+  expect(findTab(useLayoutStore.getState().layouts[key]!, tabId.flow())).toBeTruthy();
   expect(useBoardStore.getState().filter).toEqual({ kind: 'project', path: '/tmp/proj-a' });
 });
 
@@ -340,4 +338,21 @@ it('Session: смена работы и отказ already working on b-031 ос
   expect(toast).not.toHaveBeenCalled();
   expect(screen.getByLabelText(F.task)).toHaveProperty('value', 'Look');
   expect(start().disabled).toBe(false);
+});
+
+it('по умолчанию стоит модель агента с названием; свой id уходит на хост', async () => {
+  const { bridge } = setup();
+  useParleyAgentsStore.setState(state => ({ agents: state.agents.map(agent => ({ ...agent, provider: 'claude', model: 'sonnet' })) }));
+  const model = await screen.findByRole('combobox', { name: F.model }) as HTMLInputElement;
+  await waitFor(() => expect(model.placeholder).toBe(F.modelAsAgent('Sonnet')));
+  fireEvent.change(model, { target: { value: 'my-own-model' } });
+  task('Look');
+  fireEvent.click(start());
+  await waitFor(() => expect(runNowCalls(bridge)[0]?.params).toMatchObject({ model: 'my-own-model' }));
+});
+
+it('провайдер без выбора модели: поле об этом говорит и ввод не теряется', async () => {
+  setup([row({ id: 'claude', label: 'Claude', agentRuns: true, models: null, takesModel: false })]);
+  useParleyAgentsStore.setState(state => ({ agents: state.agents.map(agent => ({ ...agent, provider: 'claude', model: 'kept-model' })) }));
+  expect(await screen.findByText(F.modelUnsupported)).toBeTruthy();
 });

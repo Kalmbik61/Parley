@@ -45,14 +45,11 @@ export const decisionDraftKey = (roomDraftKey: string, proposalId: string): stri
 
 export interface DecisionCardProps {
   unavailableReason?: string;
+  /** `false` — отвечать здесь нечем никогда (комната снятого режима): кнопок нет вовсе, а не выключенные. */
+  answerable?: boolean;
   entry?: WindowWorkEntry;
   bridge?: ParleyBridge;
   children?: ReactNode;
-  /** Дополнительный выбор пункта при возврате автономного завершения. */
-  returnFields?: ReactNode;
-  canReturn?: boolean;
-  returnReady?: boolean;
-  requireReturnNote?: boolean;
   proposal: ProposalModel;
   /** Время решения в относительной записи («2m»). */
   time: string;
@@ -69,7 +66,7 @@ export interface DecisionCardProps {
   draftKey?: string;
 }
 
-export function DecisionCard({ proposal, time, labelOf, onOpenExternal, canResolve, onResolve, onLayout, children, returnFields, canReturn = true, returnReady = true, requireReturnNote = false, entry, bridge, unavailableReason, hostReady = true, draftKey }: DecisionCardProps): JSX.Element {
+export function DecisionCard({ proposal, time, labelOf, onOpenExternal, canResolve, onResolve, onLayout, children, entry, bridge, unavailableReason, hostReady = true, draftKey, answerable = true }: DecisionCardProps): JSX.Element {
   const [localReturning, setLocalReturning] = useState(false);
   const [localNote, setLocalNote] = useState('');
   const storeKey = draftKey === undefined ? null : decisionDraftKey(draftKey, proposal.id);
@@ -112,7 +109,7 @@ export function DecisionCard({ proposal, time, labelOf, onOpenExternal, canResol
 
   const answer = async (action: 'accept' | 'return'): Promise<void> => {
     // Второй клик в тот же тик, до перерисовки с занятыми кнопками, вызова не даёт.
-    if (inFlight.current || !canResolve || (action === 'return' && (!canReturn || !returnReady || (requireReturnNote && !note.trim())))) return;
+    if (inFlight.current || !canResolve) return;
     inFlight.current = true;
     setResolving(version);
     setPending(action);
@@ -153,9 +150,8 @@ export function DecisionCard({ proposal, time, labelOf, onOpenExternal, canResol
       ) : null}
       {children}
       {isPlan && !canResolve ? <p>{unavailableReason ?? S.plans.oldHost}</p> : null}
-      {!canResolve && !isPlan ? null : returning ? (
+      {!answerable || (!canResolve && !isPlan) ? null : returning ? (
         <div className="flex flex-col gap-2">
-          {returnFields}
           <div className="flex items-start gap-2">
             <Textarea
               ref={noteRef}
@@ -175,7 +171,7 @@ export function DecisionCard({ proposal, time, labelOf, onOpenExternal, canResol
             <MicButton targetId={dictationId} size="sm" />
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button type="button" disabled={busy || !canResolve || !canReturn || !returnReady || (requireReturnNote && !note.trim())} onClick={() => {
+            <Button type="button" disabled={busy || !canResolve} onClick={() => {
               // Запись ещё идёт — текст сперва должен лечь в заметку, ответ уйдёт следующим нажатием.
               if (useDictationStore.getState().finishBeforeSend(dictationId)) return;
               void answer('return');
@@ -196,7 +192,7 @@ export function DecisionCard({ proposal, time, labelOf, onOpenExternal, canResol
               {busy && pending === 'accept' ? spinner : null}
               {S.rooms.accept}
             </Button>
-            <Button type="button" variant="outline" disabled={busy || !canResolve || !canReturn} onClick={() => setDraft(true, note)}>
+            <Button type="button" variant="outline" disabled={busy || !canResolve} onClick={() => setDraft(true, note)}>
               {S.rooms.returnForRework}
             </Button>
           </div>

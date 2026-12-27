@@ -227,6 +227,7 @@ const en = {
     get newSessionOrRoom(): string { return pilotText('action.newSession'); },
     /** «Couldn't <действие>: …» тоста, когда бросок сессии на строку комнаты (`rooms.addMember`) не удался. */
     addToRoomAction: 'add the session to the room',
+    needsWork: 'Open or create a workspace first: this tab lives inside one.',
     sessionMenu: {
       open: 'Open',
       /** Первый пункт меню: поле на месте ярлыка, `sessions.rename` (спека архива комнат, часть 2, 15). */
@@ -796,6 +797,7 @@ const ru = {
       ['Комната', ...(lead === null ? [] : [`ведущий ${lead}`]), ...(members.length === 0 ? [] : [members.join(', ')])].join(' · '),
     get newSessionOrRoom() { return pilotText('action.newSession'); },
     addToRoomAction: 'добавить сессию в комнату',
+    needsWork: 'Сначала откройте или создайте рабочее пространство: эта вкладка открывается внутри него.',
     sessionMenu: {
       open: 'Открыть', rename: 'Переименовать', openBeside: 'Открыть сбоку',
       copyWorktreePath: 'Скопировать путь рабочего дерева', resume: 'Возобновить', stop: 'Остановить',

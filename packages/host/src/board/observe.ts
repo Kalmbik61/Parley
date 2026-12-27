@@ -6,6 +6,16 @@ import type { SessionLive } from '../activity/activity-service.js';
 
 const SUMMARY_LINE_MAX = 200;
 
+/** Отказ вендора у сессии запуска. Вернулась ли она к работе, видно только по новому ходу: ошибка пропадает и с перезапуском хоста. */
+function vendorOf(row: DispatchRow, live: SessionLive | undefined): Pick<NonNullable<RunObservation['session']>, 'failure' | 'recovered'> {
+  const activity = live?.activity;
+  const failure = activity?.failure;
+  return {
+    failure: failure === undefined ? null : { since: failure.since, text: failure.text || (failure.error ?? '') },
+    recovered: activity?.activity === 'working' || Date.parse(activity?.turnEndedAt ?? '') > Date.parse(row.updatedAt),
+  };
+}
+
 /** Хэш `summary` строки сессии: смена его с прошлого тика — признак жизни (отчёт приходит в карту, а не событием). */
 export function summaryHash(summary: string | null): string | null {
   return summary === null ? null : createHash('sha256').update(summary).digest('hex').slice(0, 16);
@@ -51,6 +61,7 @@ function observeRoom(
       summaryFirstLine: (summary ?? '').split('\n').find((line) => line.trim() !== '')?.trim().slice(0, SUMMARY_LINE_MAX) ?? '',
       wakeBlockedSince: found.wakeBlocked?.since ?? null,
       waitsForHuman: waits || (found.lifecycle === 'pending' && (found.queued ?? null) !== null),
+      ...vendorOf(row, input.activity),
     };
     reportChanged = (found.result ?? null) !== row.seenResult || summaryHash(summary) !== row.seenSummaryHash;
   }
@@ -101,6 +112,7 @@ export function observeRun(
         // (`pending` с записью очереди). Голая `pending` — подъём умер между `launch` и процессом: аренда тикает (R1).
         waitsForHuman: input.activity?.activity.activity === 'blocked' || input.held === true
           || (found.lifecycle === 'pending' && (found.queued ?? null) !== null),
+        ...vendorOf(row, input.activity),
       };
       reportChanged = (found.result ?? null) !== row.seenResult || summaryHash(summary) !== row.seenSummaryHash;
     }

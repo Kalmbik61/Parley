@@ -6,7 +6,8 @@
  * решение по снимку состояния.
  */
 
-import { HUMAN, type Message, type Room, type WorkSession } from './types.js';
+import { HUMAN, PARLEY, SYSTEM, type Message, type Room, type WorkSession } from './types.js';
+import { maxNumber } from './map.js';
 import type { SessionActivity } from './activity.js';
 import { cleanInline } from '../text-clean.js';
 import { sessionMention } from './thread.js';
@@ -206,6 +207,19 @@ export function settleDelayMs(
   if (newest - now > settleMs) return 0;
   // Вторая страховка: срок не выше потолка, как бы ни сложились метки.
   return Math.max(0, Math.min(Math.min(newest + settleMs, oldest + settleMaxMs) - now, settleMaxMs));
+}
+
+/**
+ * Письмо никого не будит и в указатель не входит: комната снятого режима только читается (`requireOpenRoom`), а после
+ * перевода из него то же остаётся за её старыми служебными письмами (`Room.retiredSeq`). Само письмо остаётся
+ * непрочитанным — будильник лишь не берёт его в расчёт.
+ */
+export function wakesNobody(message: Message, rooms: readonly Room[]): boolean {
+  if (message.roomId === null) return false;
+  const room = rooms.find((candidate) => candidate.id === message.roomId);
+  if (room === undefined) return false;
+  if (room.mode === 'autonomous') return true;
+  return (message.from === PARLEY || message.from === SYSTEM) && maxNumber([message.id], 'm-') <= (room.retiredSeq ?? 0);
 }
 
 /**

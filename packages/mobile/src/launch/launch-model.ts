@@ -27,7 +27,6 @@ export const ROOM_MODES: ReadonlyArray<{ mode: RoomMode; title: string; hint: st
 ];
 export const TRUST_ON_NOTE = "Agents start here without the terminal's trust screen and can change files in this folder.";
 export const TRUST_OFF_NOTE = "Not trusted yet: the agent may stop at the terminal's trust screen on your Mac.";
-export const AUTONOMOUS_NOTE = 'Autonomous rooms are created on your Mac';
 
 export const OFF_ON_MAC = 'Creating sessions and rooms from the phone is turned off on your Mac.';
 export const NOT_CONFIRMED = "We couldn't confirm it — check Works before trying again.";

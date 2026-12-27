@@ -9,25 +9,21 @@ import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { projectName } from '../lib/project-name.js';
 import { useUiStore } from '../store/ui.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select.js';
 import { Textarea } from '../ui/textarea.js';
+import { ModelField } from './ModelField.js';
 import { OneTurnNote } from './OneTurnNote.js';
 
 type ProviderRow = Result<'providers.list'>['providers'][number];
-type TargetKind = AgentMode | 'legacy-reads' | 'builder';
-
-/** Значение пункта «по умолчанию»: Radix требует непустое значение, а идентификатор модели не содержит пробелов. */
-const DEFAULT_MODEL = 'default model';
+type TargetKind = AgentMode | 'legacy-reads';
 
 function providerReady(row: ProviderRow, kind: TargetKind): boolean {
-  if (kind === 'builder') return row.available;
   if (kind === 'legacy-reads') return row.agentModes?.reads.ok ?? row.agentRuns === true;
   return row.agentModes?.[kind]?.ok === true;
 }
 
 function providerReason(row: ProviderRow, kind: TargetKind): string | undefined {
-  if (kind === 'builder') return S.parleyAgents.agentStart.providerUnavailable;
   if (kind === 'legacy-reads' && row.agentModes === undefined) return row.agentRunsReason;
   const mode = kind === 'legacy-reads' ? 'reads' : kind;
   const status = row.agentModes?.[mode];
@@ -53,8 +49,6 @@ export interface RunTarget {
   providers: ProviderRow[] | null;
   providersFailed: boolean;
   providerReady: boolean;
-  showModel: boolean;
-  modelUnavailable: boolean;
   kind: TargetKind;
   setProject(value: string): void;
   setProvider(value: string): void;
@@ -65,9 +59,9 @@ export interface RunTarget {
  * Состояние выбора цели. Первый выбор — подсказка, не решение: единственный проект и первый доступный провайдер подставляются,
  * пока человек не выбрал. Проект правимого расписания остаётся в списке, даже если окну он больше не известен.
  */
-export function useRunTarget(bridge: ParleyBridge, initial?: RunTargetInitial, options?: { preferredProvider?: string | undefined; kind?: AgentMode | 'builder'; scheduleTimer?: boolean }): RunTarget {
+export function useRunTarget(bridge: ParleyBridge, initial?: RunTargetInitial, options?: { preferredProvider?: string | undefined; kind?: AgentMode; scheduleTimer?: boolean }): RunTarget {
   const kind = options === undefined ? 'legacy-reads' : (options.kind ?? 'session');
-  const entries = useWorksStore(s => s.entries);
+  const entries = useWorksStore(s => listedWorks(s.entries));
   const hidden = useUiStore(s => s.ui.hiddenProjects);
   const initialProject = initial?.project;
   const projects = useMemo(() => {
@@ -101,15 +95,11 @@ export function useRunTarget(bridge: ParleyBridge, initial?: RunTargetInitial, o
   const usable = (providers ?? []).filter(row => providerReady(row, kind));
   const defaultProvider = usable.find(row => row.id === options?.preferredProvider) ?? usable[0];
   const effectiveProvider = provider ?? defaultProvider?.id ?? null;
-  const models = providers?.find(row => row.id === effectiveProvider)?.models;
-  const showModel = options?.scheduleTimer === true || kind === 'reads' || kind === 'legacy-reads' || model !== null;
   return {
     project: project ?? projects[0] ?? null,
     provider: effectiveProvider,
     model,
     providerReady: (options?.scheduleTimer !== true || !providersFailed) && usable.some(row => row.id === effectiveProvider),
-    showModel,
-    modelUnavailable: model !== null && models != null && !models.some(item => item.id === model),
     projects, providers, providersFailed, kind,
     setProject,
     setProvider: (value) => {
@@ -129,20 +119,20 @@ export interface RunTargetFieldsProps {
   /** Поля выключены, пока идёт запрос. */
   busy: boolean;
   workspace?: ReactNode;
+  /** Агент, чью модель берёт запуск без своей. */
+  agent?: { provider?: string | undefined; model?: string | undefined } | undefined;
 }
 
-export function RunTargetFields({ target, busy, workspace }: RunTargetFieldsProps): JSX.Element {
+export function RunTargetFields({ target, busy, workspace, agent }: RunTargetFieldsProps): JSX.Element {
   const F = S.parleyAgents.runs.form;
   const uid = useId();
   const { projects, providers, providersFailed, kind } = target;
   const hasProvider = (providers ?? []).some(row => providerReady(row, kind));
   const selectedProvider = providers?.find(row => row.id === target.provider);
-  const models = selectedProvider?.models ?? [];
   const unknownProvider = providers !== null && target.provider !== null && selectedProvider === undefined;
   const selectedReason = selectedProvider === undefined || providerReady(selectedProvider, kind)
     ? null : providerReason(selectedProvider, kind) ?? F.providerUnavailable;
-  const savedModel = target.model !== null && !models.some(item => item.id === target.model) ? target.model : null;
-  const noProvider = kind === 'builder' ? S.parleyAgents.agentStart.noProvider : F.noProviderCanRun;
+  const noProvider = F.noProviderCanRun;
   return (
     <>
       <div className="flex min-w-0 flex-col gap-1">
@@ -188,20 +178,7 @@ export function RunTargetFields({ target, busy, workspace }: RunTargetFieldsProp
         {providers !== null && !providersFailed && !hasProvider && selectedReason === null && !unknownProvider &&
           <p className="text-xs text-muted-foreground">{noProvider}</p>}
       </div>
-      {target.showModel && (models.length > 0 || savedModel !== null) && (
-        <div className="flex min-w-0 flex-col gap-1">
-          <span className="text-xs text-muted-foreground">{F.model}</span>
-          <Select value={target.model ?? DEFAULT_MODEL} disabled={busy} onValueChange={(value) => target.setModel(value === DEFAULT_MODEL ? null : value)}>
-            <SelectTrigger aria-label={F.model} className="min-w-0 max-w-full"><SelectValue /></SelectTrigger>
-            <SelectContent className={FIT_LIST} collisionPadding={8}>
-              <SelectItem value={DEFAULT_MODEL}>{F.modelDefault}</SelectItem>
-              {savedModel !== null && <SelectItem value={savedModel} disabled={target.modelUnavailable}>{savedModel}</SelectItem>}
-              {models.map(item => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}
-            </SelectContent>
-          </Select>
-          {target.modelUnavailable && <p role="alert" className="text-xs text-destructive">{S.parleyAgents.schedules.form.problems.modelUnavailable}</p>}
-        </div>
-      )}
+      <ModelField value={target.model} provider={selectedProvider} agent={agent} disabled={busy} onChange={target.setModel} />
     </>
   );
 }

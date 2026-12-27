@@ -15,7 +15,6 @@ import {
   GitStateError,
   InvalidRevisionError,
   isGitRepo,
-  isGitRoot,
   mergeCheck,
   mergeWorktree,
   NothingToCommitError,
@@ -37,13 +36,12 @@ import {
 import { HOST_ERROR_REASONS, refKey } from '@parley/protocol';
 import type { HostErrorReason, SessionRef } from '@parley/protocol';
 import { HostError } from '../errors.js';
+import { refuseFlowSession } from '../flow/launch.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
 
 export interface WorktreesService {
   /** Флажок «в своём worktree» в диалоге живёт, только пока проект — git-репозиторий. */
   available(projectPath: string): Promise<boolean>;
-  /** Папка проекта — сам корень репозитория: автономному режиму нужен корень, а не подкаталог чужого репозитория. */
-  gitRoot(projectPath: string): Promise<boolean>;
   /** `patch: false` — без текста патча: окну этапа 8 он не нужен, а строка протокола ограничена 8 МБ. */
   diff(ref: SessionRef, patch?: boolean): Promise<WorktreeDiff>;
   /** Дешёвая версия набора изменений worktree (см. `worktreeVersion` core): окно перечитывает дифф, только если она сменилась. */
@@ -176,7 +174,6 @@ export function createWorktreesService(
 
   return {
     available: (projectPath) => isGitRepo(projectPath),
-    gitRoot: (projectPath) => isGitRoot(projectPath),
 
     diff(ref, patch) {
       return shared('diff', ref, patch, async () => {
@@ -191,6 +188,7 @@ export function createWorktreesService(
     },
 
     async commit(ref, message) {
+      refuseFlowSession(await requireSession(ref));
       const { worktree } = await requirePresentWorktree(ref);
       if (worktree.removedAt != null && worktree.removedAt !== '') {
         throw new HostError('bad_request', `worktree of session ${ref.sessionId} was removed: ${worktree.path}`, {
@@ -209,6 +207,8 @@ export function createWorktreesService(
     },
 
     async merge(ref) {
+      // Работа этапа попадает в проект веткой после приёмки, а не слиянием копии посреди флоу.
+      refuseFlowSession(await requireSession(ref));
       const { label, worktree } = await requirePresentWorktree(ref);
       const message = `parley: merge ${sessionTag(ref.sessionId)} (${label}) from ${worktree.branch}`;
       try {
@@ -224,6 +224,7 @@ export function createWorktreesService(
     },
 
     async discard(ref, force) {
+      refuseFlowSession(await requireSession(ref));
       // Идущая уборка копии кончается раньше: сброс не должен убирать папку вместе с ней.
       await sessions.afterSweep(ref);
       // Запись читаем после ожидания: уборка успела проставить removedAt.

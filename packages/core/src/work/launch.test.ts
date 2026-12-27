@@ -3879,54 +3879,6 @@ describe('Codex: политика одобрений, доверие к папк
     expect(plan.env).not.toHaveProperty('CODEX_HOME');
   });
 
-  it.each(planners)('clone cwd (%s) selects native context and trust roots', async (_name, planner) => {
-    const { workId, session } = await codexWith('executor');
-    const clone = path.join(project, 'engine-clone');
-    await mkdir(clone);
-    session.workspace = { kind: 'clone', path: clone, branch: 'attempts/at-0001', sha: 'abc123' };
-    const plan = await planner(project, workId, session, { trust: { project: await realpath(project), cwd: await realpath(clone) } });
-    expect(plan.cwd).toBe(clone);
-    expect(trustOf(plan.args)[0]).toContain(JSON.stringify(await realpath(clone)));
-  });
-
-  it.each(planners)('autonomous clone (%s) enforces audited Codex policy independently of role/settings', async (_name, planner) => {
-    const { workId, session } = await codexWith('verifier');
-    const clone = path.join(project, 'attempt', 'clone'); await mkdir(clone, { recursive: true });
-    session.workspace = { kind: 'clone', path: clone, branch: 'attempts/at-0001', sha: 'abc' };
-    const plan = await planner(project, workId, session, { ...hookOptions, codexWriteApprovals: 'auto' });
-    expect(codexConfigValues(plan.args)).toEqual(expect.arrayContaining([
-      'approval_policy="never"', 'sandbox_mode="workspace-write"',
-      'sandbox_workspace_write.exclude_slash_tmp=true', 'sandbox_workspace_write.exclude_tmpdir_env_var=true',
-    ]));
-    expect(codexConfigValues(plan.args).filter(arg => arg.startsWith('sandbox_mode='))).toEqual(['sandbox_mode="workspace-write"']);
-    expect(codexConfigValues(plan.args).filter(arg => arg.startsWith('approval_policy='))).toEqual(['approval_policy="never"']);
-    expect(codexConfigValues(plan.args).some(arg => arg.startsWith('approvals_reviewer='))).toBe(false);
-    expect(hooksOf(plan.args)).toEqual([]);
-    expect(plan.cwd).toBe(clone); expect(plan.env.TMPDIR).toBe(path.join(clone, '.parley-tmp'));
-    expect(plan.env).not.toHaveProperty('HOME');
-  });
-
-  it('autonomous artifact workspace forces read-only/never even for the executor role', async () => {
-    const { workId, session } = await codexWith('executor');
-    const review = path.join(project, 'attempt', 'review', 'op-0010'); await mkdir(review, { recursive: true });
-    Object.assign(session, { workspace: { kind: 'artifacts', path: review } });
-    const plan = await planLaunch(project, workId, session);
-    expect(plan.cwd).toBe(review);
-    expect(codexConfigValues(plan.args)).toEqual(expect.arrayContaining(['approval_policy="never"', 'sandbox_mode="read-only"']));
-    expect(codexConfigValues(plan.args)).not.toContain('sandbox_mode="workspace-write"');
-  });
-
-  it.each([
-    ['codex', 'args'], ['codex', 'resumeArgs'], ['claude', 'args'], ['claude', 'resumeArgs'],
-  ] as const)('rejects custom autonomous %s %s', async (provider, field) => {
-    const { workId, session } = await codexWith('executor');
-    session.provider = provider;
-    session.workspace = { kind: 'clone', path: project, branch: 'attempt', sha: 'abc' };
-    session.role = null;
-    await writeFile(path.join(home, 'providers.json'), JSON.stringify({ [provider]: { [field]: [...PROVIDERS[provider].runner[field]!, '--unexpected-autonomous-argument'] } }));
-    await expect(planLaunch(project, workId, session)).rejects.toThrow('confinement-unavailable');
-  });
-
   it('доверие при worktree: вторая пара в той же таблице; путь с кавычкой и обратным слэшем экранируется', async () => {
     const { workId, session } = await codexWith('executor');
     const project1 = '/tmp/proj "q" \\b';
@@ -4083,41 +4035,21 @@ describe('Codex: политика одобрений, доверие к папк
 });
 
 
-it.each([['launch', planLaunch], ['resume', planResume]] as const)('Claude artifact workspace %s uses auto permissions, sandbox settings and explicit read-only tools', async (mode, planner) => {
-  const { workId, sessionId } = await pending('claude');
-  const session = await sessionOf(workId, sessionId);
-  const review = path.join(project, 'review', 'op-01'); await mkdir(review, { recursive: true });
-  session.workspace = { kind: 'artifacts', path: review };
-  session.role = { source: 'builtin', name: 'executor' };
-  session.providerSessionId = session.id;
-  await claudeTranscript(session.id);
-  const plan = await planner(project, workId, session);
-  expect(plan.args.includes('--resume')).toBe(mode === 'resume');
-  expect(plan.cwd).toBe(review);
-  expect(plan.env.TMPDIR).toBe(path.join(review, '.parley-tmp'));
-  expect(plan.args.slice(0, 2)).toEqual(['--permission-mode', 'auto']);
-  expect(plan.args).not.toContain('acceptEdits');
-  expect(plan.args[plan.args.indexOf('--disallowedTools') + 1]).toBe('Edit,Write,NotebookEdit,Bash');
-  const settings = JSON.parse(await readFile(plan.args[plan.args.indexOf('--settings') + 1]!, 'utf8'));
-  expect(settings.sandbox).toEqual({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true });
-});
-
-it.each([['launch', planLaunch], ['resume', planResume]] as const)('Claude clone workspace %s uses auto permissions while preserving role text and engine model choices', async (mode, planner) => {
-  const { workId, sessionId } = await pending('claude');
-  const session = await sessionOf(workId, sessionId);
-  session.workspace = { kind: 'clone', path: project, branch: 'attempt', sha: 'abc' };
-  session.role = { source: 'builtin', name: 'planner' };
-  session.model = 'sonnet'; session.effort = 'high';
-  session.providerSessionId = session.id;
-  await claudeTranscript(session.id);
-  const plan = await planner(project, workId, session);
-  expect(plan.args.includes('--resume')).toBe(mode === 'resume');
-  expect(plan.args.slice(0, 2)).toEqual(['--permission-mode', 'auto']);
-  expect(plan.args).not.toContain('acceptEdits');
-  expect(plan.args).not.toContain('--disallowedTools');
-  expect(plan.args[plan.args.indexOf('--append-system-prompt') + 1]).toContain('Your role in this workspace: Planner');
-  expect(plan.args[plan.args.indexOf('--model') + 1]).toBe('sonnet');
-  expect(plan.args[plan.args.indexOf('--effort') + 1]).toBe('high');
+it.each([['launch', planLaunch], ['resume', planResume]] as const)('назначенная папка без общей песочницы (%s) — отказ у любого провайдера, вида папки и происхождения сессии', async (_mode, planner) => {
+  for (const provider of ['claude', 'codex', 'glm', 'kimi', 'qwen'] as const) {
+    const { workId, sessionId } = await pending(provider);
+    const base = await sessionOf(workId, sessionId);
+    delete base.role;
+    for (const workspace of [{ kind: 'clone', path: project, branch: 'attempt', sha: 'abc' }, { kind: 'artifacts', path: project }] as const) {
+      for (const origin of [undefined, 'engine'] as const) {
+        const session = { ...base, workspace, ...(origin === undefined ? {} : { origin }) };
+        // Признак общей песочницы сессии движка не помогает: под ней идут только сессии доски.
+        for (const options of [{}, { ownSandbox: true as const, hookUrl: 'http://127.0.0.1:9/hooks' }]) {
+          await expect(planner(project, workId, session, options), `${provider} ${workspace.kind} ${origin}`).rejects.toThrow('confinement-unavailable: a session with an assigned folder');
+        }
+      }
+    }
+  }
 });
 
 it.each([['launch', planLaunch], ['resume', planResume]] as const)('ordinary Claude session %s does not override the permission mode', async (mode, planner) => {
@@ -4129,31 +4061,6 @@ it.each([['launch', planLaunch], ['resume', planResume]] as const)('ordinary Cla
   expect(plan.args.includes('--resume')).toBe(mode === 'resume');
   expect(plan.args).not.toContain('--permission-mode');
   expect(plan.args).not.toContain('acceptEdits');
-});
-
-it('ignores native Codex role permissions but retains role text and engine model/effort', async () => {
-  const { workId, sessionId } = await pending('codex');
-  const session = await sessionOf(workId, sessionId);
-  session.workspace = { kind: 'clone', path: project, branch: 'attempt', sha: 'abc' };
-  session.role = { source: 'codex', name: 'review' };
-  session.model = 'gpt-6.1-sol'; session.effort = 'high';
-  const roleCatalog = { roles: [{ id: 'codex:review', source: 'codex' as const, provider: 'codex' as const, name: 'Review', description: '', path: '/fixture.toml', prompt: 'Role text remains', model: 'role-model', effort: 'xhigh', sandboxMode: 'read-only' as const, readOnly: true }], diagnostics: [], partial: false };
-  const plan = await planLaunch(project, workId, session, { roleCatalog });
-  expect(plan.args).toContain('sandbox_mode="workspace-write"');
-  expect(plan.args).not.toContain('sandbox_mode="read-only"');
-  expect(plan.args).toContain('approval_policy="never"');
-  expect(plan.args[plan.args.indexOf('--model') + 1]).toBe('gpt-6.1-sol');
-  expect(plan.args).toContain('model_reasoning_effort="high"');
-  expect(plan.args.join(' ')).toContain('Role text remains');
-});
-
-it('refuses autonomous Claude roles that require native permission delivery', async () => {
-  const { workId, sessionId } = await pending('claude');
-  const session = await sessionOf(workId, sessionId);
-  session.workspace = { kind: 'clone', path: project, branch: 'attempt', sha: 'abc' };
-  session.role = { source: 'claude', name: 'native-reviewer' };
-  const roleCatalog = { roles: [{ id: 'claude:native-reviewer', source: 'claude' as const, provider: 'claude' as const, name: 'native-reviewer', description: '', path: '/fixture/native-reviewer.md', nativeAgent: 'native-reviewer', readOnly: false }], diagnostics: [], partial: false };
-  await expect(planLaunch(project, workId, session, { roleCatalog })).rejects.toThrow('confinement-unavailable');
 });
 
 describe('ревизия агента в окружении запуска (спека передачи сессии 6.1)', () => {
@@ -4372,9 +4279,10 @@ describe('сессия own (задача 11.2 плана agents v2)', () => {
     return { workId, session, clone };
   }
 
-  it('Claude: только настройки Parley, один сервер MCP, точный список инструментов, auto', async () => {
+  it('Claude: только настройки Parley, один сервер MCP, точный список инструментов', async () => {
     const { workId, session, clone } = await ownSession();
     const plan = await planLaunch(project, workId, session, {
+      ownSandbox: true, hookUrl: 'http://127.0.0.1:9/hooks',
       providerMcp: { kind: 'claude', servers: { other: { command: 'other-server' } } },
       projectMcp: { enabled: ['project-server'], disabled: [] },
     });
@@ -4385,16 +4293,17 @@ describe('сессия own (задача 11.2 плана agents v2)', () => {
     expect(at('--setting-sources')).toBe('');
     expect(at('--tools')).toBe('Read,Write,Edit,NotebookEdit,Bash,ToolSearch');
     expect(plan.args.filter(arg => arg === '--strict-mcp-config')).toHaveLength(1);
-    expect(at('--permission-mode')).toBe('auto');
+    // Режим одобрений даёт адаптер общей песочницы.
+    expect(plan.args).not.toContain('--permission-mode');
     const mcp = JSON.parse(await readFile(at('--mcp-config')!, 'utf8'));
     expect(Object.keys(mcp.mcpServers)).toEqual(['parley']);
     // Профиль `own` (задача 11.3): сервер объявляет только report, check_inbox и wait_for.
     expect(mcp.mcpServers.parley.env.PARLEY_TOOL_PROFILE).toBe('own');
     const settings = JSON.parse(await readFile(at('--settings')!, 'utf8'));
-    expect(settings.sandbox).toEqual({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true });
+    expect(settings.sandbox).toEqual({ enabled: false });
     expect(settings.permissions.blockWritesOutsideWorkingDirectories).toBe(true);
     // Инструмента `progress` у сервера нет: ход работы — `report` со статусом `progress` (задача 11.4).
-    expect(settings.permissions.allow).toEqual(['mcp__parley__report', 'mcp__parley__check_inbox', 'mcp__parley__wait_for']);
+    expect(settings.permissions.allow).toEqual(['Read', 'Write', 'Edit', 'NotebookEdit', 'Bash', 'ToolSearch', 'mcp__parley__report', 'mcp__parley__check_inbox', 'mcp__parley__wait_for']);
     const real = await realpath(project);
     expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Edit(//tmp/**)', 'Edit(//private/tmp/**)', `Edit(/${real}/README.md)`]));
     const copy = await realpath(clone);
@@ -4416,7 +4325,7 @@ describe('сессия own (задача 11.2 плана agents v2)', () => {
 
   it('системная вставка и бриф own не велят звать get_map и другие запрещённые инструменты (задача 11.4)', async () => {
     const { workId, session } = await ownSession();
-    const plan = await planLaunch(project, workId, session, { agent: { url: 'http://127.0.0.1:9/agent/browser', token: 'a'.repeat(64) } });
+    const plan = await planLaunch(project, workId, session, { ownSandbox: true, hookUrl: 'http://127.0.0.1:9/hooks', agent: { url: 'http://127.0.0.1:9/agent/browser', token: 'a'.repeat(64) } });
     const layer = systemLayer(plan.args);
     expect(layer).toContain('Your Parley tools are report, check_inbox and wait_for');
     for (const tool of ['get_map', 'send_message', 'create_session', 'read_guide', 'browser_open', 'publish_agent_plan', 'backlog_suggest']) {
@@ -4431,7 +4340,7 @@ describe('сессия own (задача 11.2 плана agents v2)', () => {
     for (const tool of ['get_map', 'send_message', 'read_guide', 'attempt_submit']) expect(brief).not.toContain(tool);
   });
 
-  it('доверие к копии: копия лежит в папке проекта, а отметка проекта пишется в профиль под HOME, а не в CLAUDE_CONFIG_DIR хоста', async () => {
+  it('профили Claude человека не трогаются: ни под HOME, ни в CLAUDE_CONFIG_DIR хоста', async () => {
     const CLI_STATE = { projects: {} };
     const fakeHome = path.join(home, 'own-home');
     const foreignDir = path.join(home, 'host-profile');
@@ -4442,19 +4351,41 @@ describe('сессия own (задача 11.2 плана agents v2)', () => {
     setEnv('HOME', fakeHome);
     setEnv('CLAUDE_CONFIG_DIR', foreignDir);
     await grantTrust(project, 'window');
-    const { workId, session, clone } = await ownSession();
-    await planLaunch(project, workId, session);
-    const real = await realpath(project);
-    // Claude Code ищет доверие и в папках выше cwd: отметка проекта покрывает копию внутри него (claude-trust.ts).
-    expect((await realpath(clone)).startsWith(`${real}${path.sep}`)).toBe(true);
-    expect(JSON.parse(await readFile(path.join(fakeHome, '.claude.json'), 'utf8')).projects).toEqual({ [real]: { hasTrustDialogAccepted: true } });
-    expect(JSON.parse(await readFile(path.join(foreignDir, '.claude.json'), 'utf8'))).toEqual(CLI_STATE);
+    const { workId, session } = await ownSession();
+    await planLaunch(project, workId, session, { ownSandbox: true, hookUrl: 'http://127.0.0.1:9/hooks' });
+    for (const dir of [fakeHome, foreignDir]) expect(JSON.parse(await readFile(path.join(dir, '.claude.json'), 'utf8'))).toEqual(CLI_STATE);
+  });
+
+  it.each([
+    ['codex', 'args'], ['codex', 'resumeArgs'], ['claude', 'args'], ['claude', 'resumeArgs'],
+  ] as const)('своя команда %s (%s) в own не запускается', async (provider, field) => {
+    const { workId, session } = await ownSession(provider);
+    await writeFile(path.join(home, 'providers.json'), JSON.stringify({ [provider]: { [field]: [...PROVIDERS[provider].runner[field]!, '--unexpected-argument'] } }));
+    await expect(planLaunch(project, workId, session, { ownSandbox: true, hookUrl: 'http://127.0.0.1:9/hooks' })).rejects.toThrow('confinement-unavailable: runner arguments');
+  });
+
+  it('роль Codex отдаёт текст, а её права, модель и усилие не действуют', async () => {
+    const { workId, session } = await ownSession('codex');
+    Object.assign(session, { role: { source: 'codex', name: 'review' }, model: 'gpt-6.1-sol', effort: 'high' });
+    const roleCatalog = { roles: [{ id: 'codex:review', source: 'codex' as const, provider: 'codex' as const, name: 'Review', description: '', path: '/fixture.toml', prompt: 'Role text remains', model: 'role-model', effort: 'xhigh', sandboxMode: 'read-only' as const, readOnly: true }], diagnostics: [], partial: false };
+    const plan = await planLaunch(project, workId, session, { roleCatalog, ownSandbox: true, hookUrl: 'http://127.0.0.1:9/hooks' });
+    expect(plan.args.join(' ')).not.toContain('sandbox_mode');
+    expect(plan.args[plan.args.indexOf('--model') + 1]).toBe('gpt-6.1-sol');
+    expect(plan.args).toContain('model_reasoning_effort="high"');
+    expect(plan.args.join(' ')).toContain('Role text remains');
+  });
+
+  it('роль Claude, которую CLI читает сам, — отказ: в own роль идёт только текстом', async () => {
+    const { workId, session } = await ownSession();
+    session.role = { source: 'claude', name: 'native-reviewer' };
+    const roleCatalog = { roles: [{ id: 'claude:native-reviewer', source: 'claude' as const, provider: 'claude' as const, name: 'native-reviewer', description: '', path: '/fixture/native-reviewer.md', nativeAgent: 'native-reviewer', readOnly: false }], diagnostics: [], partial: false };
+    await expect(planLaunch(project, workId, session, { roleCatalog, ownSandbox: true, hookUrl: 'http://127.0.0.1:9/hooks' })).rejects.toThrow('confinement-unavailable: own-copy roles');
   });
 
   it('GLM под общей песочницей: те же ограничения own, доверие и профиль человека не трогаются; без неё — отказ (12.5)', async () => {
     const { workId, session, clone } = await ownSession('glm');
     const options = { ownSandbox: true, hookUrl: 'http://127.0.0.1:9/hooks' };
-    await expect(planLaunch(project, workId, session, { hookUrl: options.hookUrl })).rejects.toThrow('confinement-unavailable: unsupported autonomous provider');
+    await expect(planLaunch(project, workId, session, { hookUrl: options.hookUrl })).rejects.toThrow('confinement-unavailable: a session with an assigned folder');
     const plan = await planLaunch(project, workId, session, options);
     expect(plan.cwd).toBe(clone);
     const at = (flag: string) => plan.args[plan.args.indexOf(flag) + 1];
@@ -4469,11 +4400,10 @@ describe('сессия own (задача 11.2 плана agents v2)', () => {
     expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Edit(//tmp/**)', 'Edit(//private/tmp/**)']));
   });
 
-  it('Claude по подписке под общей песочницей (12.11): режим одобрений даёт адаптер, настройки без командных хуков; без неё — план этапа 11', async () => {
+  it('Claude по подписке под общей песочницей (12.11): режим одобрений даёт адаптер, настройки без командных хуков; без неё — отказ', async () => {
     const { workId, session } = await ownSession();
     const hookUrl = 'http://127.0.0.1:9/hooks';
-    const old = await planLaunch(project, workId, session, { hookUrl });
-    expect(old.args.slice(old.args.indexOf('--permission-mode')).slice(0, 2)).toEqual(['--permission-mode', 'auto']);
+    await expect(planLaunch(project, workId, session, { hookUrl })).rejects.toThrow('confinement-unavailable: a session with an assigned folder');
     const plan = await planLaunch(project, workId, session, { ownSandbox: true, hookUrl });
     expect(plan.args).not.toContain('--permission-mode');
     const at = (flag: string) => plan.args[plan.args.indexOf(flag) + 1];
@@ -4488,7 +4418,7 @@ describe('сессия own (задача 11.2 плана agents v2)', () => {
 
   it('Codex в own — только под общей песочницей (12.7): без своей песочницы, доверия и настроек человека; сервер Parley обязателен', async () => {
     const { workId, session, clone } = await ownSession('codex');
-    await expect(planLaunch(project, workId, session)).rejects.toThrow('unsupported own-copy provider');
+    await expect(planLaunch(project, workId, session)).rejects.toThrow('confinement-unavailable: a session with an assigned folder');
     // Дом Codex человека с чужим сервером MCP: lean-сессия `own` его не читает.
     const codexHome = path.join(home, 'codex-home');
     await mkdir(codexHome, { recursive: true });
@@ -4551,7 +4481,7 @@ describe('сессия own (задача 11.2 плана agents v2)', () => {
     setEnv('QWEN_CODE_SYSTEM_SETTINGS_PATH', admin);
     const agent = { url: 'http://127.0.0.1:9/agent/browser', token: 'a'.repeat(64) };
     const options = { ownSandbox: true as const, agent, trust: { project, cwd: clone }, hookUrl: 'http://127.0.0.1:9/hooks' };
-    await expect(planLaunch(project, workId, session, { hookUrl: options.hookUrl })).rejects.toThrow('confinement-unavailable: unsupported autonomous provider');
+    await expect(planLaunch(project, workId, session, { hookUrl: options.hookUrl })).rejects.toThrow('confinement-unavailable: a session with an assigned folder');
     await expect(planLaunch(project, workId, session, { ownSandbox: true, agent })).rejects.toThrow('confinement-unavailable');
     const plan = await planLaunch(project, workId, session, options);
     expect(plan.cwd).toBe(clone);
@@ -4577,13 +4507,5 @@ describe('сессия own (задача 11.2 плана agents v2)', () => {
     expect(plan.deferredPrompt).toBeDefined();
     expect(plan).not.toHaveProperty('ownMcp');
     expect(plan.args).not.toContain('--prompt');
-  });
-
-  it('копия движка (origin engine) остаётся прежней: без --tools и --setting-sources', async () => {
-    const { workId, session } = await ownSession();
-    session.origin = 'engine';
-    const plan = await planLaunch(project, workId, session);
-    expect(plan.args).not.toContain('--tools');
-    expect(plan.args).not.toContain('--setting-sources');
   });
 });

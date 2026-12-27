@@ -13,7 +13,6 @@ import { useLayoutStore } from '../layout/store.js';
 import { groups, openTab, updateTab } from '../layout/tree.js';
 import { roomKey } from '../lib/room-view.js';
 import { workKey as workKeyOf } from '../lib/tree-order.js';
-import { builderHiddenKey, useParleyAgentsStore } from '../parley-agents/agents-store.js';
 import { useAgentGroups } from '../sidebar/agent-groups.js';
 import { isLiveOwnSession, workRows, type CardRow } from '../sidebar/sort.js';
 import { showSwarm } from '../sidebar/SwarmRow.js';
@@ -93,7 +92,7 @@ export function applyFocusTarget(target: FocusTarget, deps: FocusTargetDeps): bo
 
 /** Раскрывает путь до строки Parley-агента, в том числе когда его строка находится в комнате или рое. */
 function revealAgentSession(entry: WindowWorkEntry, key: string, sessionId: string): void {
-  const listed = sidebarEntry(entry, builderHiddenKey(useParleyAgentsStore.getState()));
+  const listed = sidebarEntry(entry);
   if (!listed.map.sessions.some((session) => session.id === sessionId && session.role?.source === 'parley')) return;
   const { main, agents, closedAgents, closed, archived } = workRows(listed.map);
   const contains = (row: CardRow): boolean => {

@@ -8,6 +8,7 @@
  * ленты комнаты, письма Parley и подсказки MCP о застрявшей сессии (спека застрявших 5.2–5.3, подписок 5.8).
  */
 
+import { wallClock, zoneClock } from './zone.js';
 import type { LimitWindow, ProviderLimits } from '../limits.js';
 import type { ProviderEntry } from '../providers.js';
 
@@ -27,6 +28,22 @@ export interface SessionNeed {
   /** Только `sign-in`: `account` — аккаунт или оплата (on hold, billing), `auth` — вход. */
   account: 'auth' | 'account' | null;
 }
+
+/**
+ * Ход оборвала ошибка вендора, и это не лимит и не вход: они в `SessionNeed`. Повтор, который CLI делает сам, и прерывание
+ * человеком сюда не попадают.
+ */
+export interface SessionFailure {
+  /** Время события у вендора (ISO); где он его не сообщает — время записи в журнал. */
+  since: string;
+  /** Код ошибки у вендора, как есть; null — не назван. */
+  error: string | null;
+  /** Текст вендора до `FAILURE_TEXT_MAX` знаков; пусто — его нет. */
+  text: string;
+  /** Ход у вендора; null — он его не называет. */
+  turnId: string | null;
+}
+export const FAILURE_TEXT_MAX = 1000;
 
 /** Длина `detail`, знаков вместе с `…` (3.1). */
 export const NEED_DETAIL_MAX = 200;
@@ -96,6 +113,10 @@ export function codexFailureError(info: unknown): 'rate_limit' | 'authentication
   }
 }
 
+/** Имя ошибки Codex: слово Claude у лимита и входа, у прочих — своё. */
+export const codexErrorName = (info: unknown): string | null =>
+  codexFailureError(info) ?? (typeof info === 'string' && info !== '' ? info : onlyKey(info));
+
 /** Единственный ключ объекта; `null` — не объект, массив или ключей не один. */
 function onlyKey(value: unknown): string | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
@@ -109,43 +130,6 @@ function onlyKey(value: unknown): string | null {
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
-
-/** Формат стенных часов пояса; `null` — `Intl` такого пояса не знает. */
-function zoneClock(timeZone: string): Intl.DateTimeFormat | null {
-  try {
-    return new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: 'numeric',
-      second: 'numeric',
-    });
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Стенные часы пояса в момент `ms`, записанные как UTC-метка («метка стенных часов»). Календарь по таким
- * меткам считается без летнего времени: следующие сутки — это `+ DAY_MS`. Разница метки и самого момента —
- * смещение пояса.
- */
-function wallClock(clock: Intl.DateTimeFormat, ms: number): number {
-  const parts = clock.formatToParts(ms);
-  const field = (type: Intl.DateTimeFormatPartTypes): number =>
-    Number(parts.find((part) => part.type === type)?.value);
-  return Date.UTC(
-    field('year'),
-    field('month') - 1,
-    field('day'),
-    field('hour'),
-    field('minute'),
-    field('second'),
-  );
-}
 
 /** Смещение пояса в момент `ms`, мс к востоку от UTC. */
 const offsetAt = (clock: Intl.DateTimeFormat, ms: number): number =>

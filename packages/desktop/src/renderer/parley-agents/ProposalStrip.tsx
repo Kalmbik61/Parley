@@ -1,72 +1,166 @@
-/** Блок «Proposed by agents» вкладки «Agents»: одна строка на каждое предложение с Review и Dismiss. */
-import { useState } from 'react';
-import type { AgentProposalView } from '@parley/protocol';
+/**
+ * Блок «Waiting for your decision» вкладки «Agents»: карточка на каждое предложение агента. Accept создаёт агента (и расписание, если
+ * оно предложено) в один щелчок; Edit открывает заполненную форму; Return… отправляет замечание автору, и новая версия приходит в
+ * эту же карточку.
+ */
+import { useRef, useState } from 'react';
+import type { AgentChangeView, AgentProposalView } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
-import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
+import { useWorksStore } from '../store/works.js';
 import { Button } from '../ui/button.js';
-import { BLOCK, BLOCK_BODY, BLOCK_HEADING } from './block-style.js';
+import { Textarea } from '../ui/textarea.js';
+import { BLOCK, BLOCK_HEADING } from './block-style.js';
+import { ProposedChanges } from './ChangeList.js';
+import { FullAccessConsent } from './FullAccessConsent.js';
+import { AgentProviderWords } from './AgentProvider.js';
+import { AgentAvatar } from './AgentAvatar.js';
 import { useParleyAgentsStore } from './agents-store.js';
+import { hostSentence } from './run-text.js';
+import { everyText, localScheduleDate, SCHEDULE_DAYS } from './schedule-text.js';
 
-export interface ProposalStripProps {
-  bridge: ParleyBridge;
-  proposals: AgentProposalView[];
-  /** Review открывает форму агента с полями предложения. */
-  onEdit: (proposal: AgentProposalView) => void;
+/** Расписание сессионного агента идёт без вопросов: его полный доступ включает только человек этой галочкой. */
+export const needsFullAccess = (proposal: AgentProposalView, mode: string | undefined): boolean =>
+  proposal.schedule !== undefined && (mode ?? 'reads') === 'session';
+
+export function ProposalSchedule({ proposal }: { proposal: AgentProposalView }): JSX.Element | null {
+  const P = S.parleyAgents.proposals;
+  const planned = proposal.schedule;
+  const work = useWorksStore(s => s.entries.find(row => row.projectPath === planned?.projectPath && row.map.work.id === planned?.workId)?.map.work.title);
+  if (planned === undefined) return null;
+  const { when } = planned;
+  const { weekdays } = S.parleyAgents.schedules.form;
+  const first = new Date(planned.firstRunAt);
+  const rhythm = 'every' in when ? everyText(when.every)
+    : S.parleyAgents.schedules.atTime(SCHEDULE_DAYS.filter(day => when.days.includes(day)).map(day => weekdays[day - 1]).join(', '), when.at);
+  return (
+    <span className="min-w-0 break-words" data-proposal-schedule title={planned.task}>
+      {[work ?? planned.workId, rhythm, P.firstRun(localScheduleDate(first))].join(' · ')}
+    </span>
+  );
 }
 
-function failureText(err: unknown, fallback: string): string {
-  const info = decodeIpcError(err);
-  const message = info.code === 'failed' ? '' : info.message.trim();
-  return message === '' ? fallback : message;
-}
-
-function ProposalRow({ bridge, proposal, onEdit }: { bridge: ParleyBridge; proposal: AgentProposalView; onEdit: (proposal: AgentProposalView) => void }): JSX.Element {
+function ProposalCard({ bridge, proposal, onEdit }: { bridge: ParleyBridge; proposal: AgentProposalView; onEdit: (proposal: AgentProposalView) => void }): JSX.Element {
   const P = S.parleyAgents.proposals;
   const [busy, setBusy] = useState(false);
   const [alert, setAlert] = useState<string | null>(null);
+  const [returning, setReturning] = useState(false);
+  const [note, setNote] = useState('');
+  const [fullAccess, setFullAccess] = useState(false);
+  const { by } = proposal;
+  // Работа автора: по ней пишется письмо и видно, открыта ли его сессия.
+  const authorWork = useWorksStore(s => s.entries.find(row => row.map.work.id === by?.workId && row.map.sessions.some(session => session.id === by.sessionId)));
+  const author = authorWork?.map.sessions.find(session => session.id === by?.sessionId);
+  const authorOpen = author !== undefined && author.lifecycle !== 'closed';
+  const who = by === null ? null : author === undefined ? by.sessionId : `${by.sessionId} ${author.label}`.trim();
+  const waitsForAuthor = proposal.returned !== undefined && authorOpen;
+  const consent = needsFullAccess(proposal, proposal.mode);
+  const returnButton = useRef<HTMLButtonElement>(null);
+  /** Поле замечания закрыто без отправки — фокус возвращается на «Return…», а не на body. */
+  const closeReturn = (): void => { setReturning(false); setTimeout(() => returnButton.current?.focus()); };
 
-  const dismiss = async (): Promise<void> => {
+  const act = async (run: () => Promise<void>, failed: string): Promise<void> => {
     if (busy) return;
     setBusy(true); setAlert(null);
-    try {
-      await bridge.call('agents.dismissProposal', { id: proposal.id });
-      useParleyAgentsStore.getState().removeProposal(proposal.id);
-    } catch (err: unknown) {
-      console.warn('[parley] agents.dismissProposal', err);
-      setAlert(failureText(err, P.dismissFailed));
-    } finally {
-      setBusy(false);
-    }
+    try { await run(); }
+    catch (err: unknown) {
+      console.warn('[parley] agent proposal', err);
+      setAlert(hostSentence(err, failed));
+    } finally { setBusy(false); }
   };
+  const gone = (): void => useParleyAgentsStore.getState().removeProposal(proposal.id);
+  const accept = (): Promise<void> => act(async () => {
+    const answer = await bridge.call('agents.acceptProposal', {
+      id: proposal.id,
+      ...(proposal.schedule === undefined ? {} : { schedule: true }),
+      ...(consent && fullAccess ? { fullAccess: true } : {}),
+    });
+    if (answer.status === 'exists') { setAlert(P.addFailed); return; }
+    gone();
+    void useParleyAgentsStore.getState().load(bridge);
+    if (proposal.schedule !== undefined) void useParleyAgentsStore.getState().loadSchedules(bridge);
+  }, P.addFailed);
+  const dismiss = (): Promise<void> => act(async () => {
+    await bridge.call('agents.dismissProposal', { id: proposal.id });
+    gone();
+  }, P.dismissFailed);
+  const sendBack = (): Promise<void> => act(async () => {
+    await bridge.call('agents.returnProposal', { id: proposal.id, projectPath: authorWork!.projectPath, note: note.trim() });
+    setReturning(false); setNote('');
+    void useParleyAgentsStore.getState().loadProposals(bridge);
+  }, P.returnFailed);
 
   return (
-    <li className="flex min-w-0 items-center gap-2 rounded-lg bg-card p-2.5 text-sm" data-proposal={proposal.id}>
-      <span className="flex min-w-0 flex-1 items-center gap-2">
-        {proposal.by !== null && (
-          <span className="shrink-0 text-xs text-muted-foreground">{P.proposedBy(proposal.by.sessionId)}</span>
-        )}
-        <span className="min-w-0 flex-1 truncate font-medium" title={proposal.name}>{proposal.name}</span>
-        <span className="hidden min-w-0 flex-[2] truncate text-xs text-muted-foreground sm:block" title={proposal.description}>{proposal.description}</span>
-      </span>
-      {alert !== null && <p role="alert" className="shrink-0 break-words text-xs text-destructive">{alert}</p>}
-      <span className="flex shrink-0 items-center gap-2">
-        <Button size="xs" variant="outline" disabled={busy} aria-label={`${P.review}: ${proposal.name}`} onClick={() => onEdit(proposal)}>{P.review}</Button>
-        <Button size="xs" variant="ghost" disabled={busy} aria-label={`${P.dismiss}: ${proposal.name}`} onClick={() => void dismiss()}>{P.dismiss}</Button>
-      </span>
+    <li className="flex min-w-0 flex-col gap-2 rounded-xl border border-border bg-card p-3 text-sm" data-proposal={proposal.id}>
+      <div className="flex min-w-0 items-center gap-2">
+        <AgentAvatar agent={{ name: proposal.name, color: 'clay' }} size="sm" />
+        <span className="flex min-w-0 flex-col">
+          <span className="min-w-0 truncate font-medium" title={proposal.name}>
+            {proposal.name}{(proposal.version ?? 1) > 1 && <span className="ms-2 text-xs font-normal text-muted-foreground">{P.version(proposal.version!)}</span>}
+          </span>
+          <span className="min-w-0 truncate text-xs text-muted-foreground">{who === null ? P.notCreated : `${P.notCreated} · ${P.preparedBy(who)}`}</span>
+        </span>
+      </div>
+      <p className="min-w-0 break-words">{proposal.description} <span className="text-muted-foreground">{P.why(proposal.why)}</span></p>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        {(proposal.provider !== undefined || proposal.model !== undefined) && <AgentProviderWords provider={proposal.provider} model={proposal.model} />}
+        <span>{S.parleyAgents.modes[proposal.mode ?? 'reads']}</span>
+        <ProposalSchedule proposal={proposal} />
+      </div>
+      {alert !== null && <p role="alert" className="break-words text-xs text-destructive">{alert}</p>}
+      {proposal.returned !== undefined && !authorOpen && <p className="text-xs text-muted-foreground">{P.authorClosed}</p>}
+      {waitsForAuthor ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+          <span className="min-w-0 flex-1 break-words" title={proposal.returned!.note}>{P.returnedTo(who ?? '')}</span>
+          <Button size="xs" variant="ghost" disabled={busy} onClick={() => void dismiss()}>{P.dismiss}</Button>
+        </div>
+      ) : returning ? (
+        <div className="flex min-w-0 flex-col gap-2">
+          <Textarea autoFocus onKeyDown={event => { if (event.key === 'Escape') closeReturn(); }} aria-label={P.returnLabel} placeholder={P.returnLabel} value={note} maxLength={2000} disabled={busy} onChange={event => setNote(event.target.value)} />
+          {!authorOpen && <p className="text-xs text-muted-foreground">{P.authorClosed}</p>}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="xs" disabled={busy || !authorOpen || note.trim() === ''} onClick={() => void sendBack()}>{P.sendBack}</Button>
+            <Button size="xs" variant="ghost" disabled={busy} onClick={closeReturn}>{S.parleyAgents.form.cancel}</Button>
+            <Button size="xs" variant="ghost" className="ms-auto" disabled={busy} onClick={() => void dismiss()}>{P.decline}</Button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {consent && <FullAccessConsent checked={fullAccess} disabled={busy} onChange={setFullAccess} />}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="xs" disabled={busy || (consent && !fullAccess)} onClick={() => void accept()}>{proposal.schedule === undefined ? P.accept : P.acceptSchedule}</Button>
+            <Button size="xs" variant="outline" disabled={busy} onClick={() => onEdit(proposal)}>{P.edit}</Button>
+            {by === null
+              ? <Button size="xs" variant="ghost" disabled={busy} onClick={() => void dismiss()}>{P.dismiss}</Button>
+              : <Button ref={returnButton} size="xs" variant="ghost" disabled={busy} onClick={() => setReturning(true)}>{P.return}</Button>}
+          </div>
+        </>
+      )}
     </li>
   );
 }
 
-export function ProposalStrip({ bridge, proposals, onEdit }: ProposalStripProps): JSX.Element | null {
-  if (proposals.length === 0) return null;
+export function ProposalStrip({ bridge, proposals, changes = [], onEdit }: ProposalStripProps): JSX.Element | null {
+  const waiting = changes.filter(change => change.state === 'proposed');
+  const count = proposals.length + waiting.length;
+  if (count === 0) return null;
   const title = S.parleyAgents.proposals.title;
   return (
     <section aria-label={title} className={BLOCK}>
-      <h3 className={BLOCK_HEADING}>{title}</h3>
-      <ul className={BLOCK_BODY}>
-        {proposals.map(proposal => <ProposalRow key={proposal.id} bridge={bridge} proposal={proposal} onEdit={onEdit} />)}
+      <h3 className={BLOCK_HEADING}>{title} <span className="text-muted-foreground">{count}</span></h3>
+      <ul className="flex min-w-0 max-w-3xl flex-col gap-2">
+        {proposals.map(proposal => <ProposalCard key={proposal.id} bridge={bridge} proposal={proposal} onEdit={onEdit} />)}
+        <ProposedChanges bridge={bridge} changes={waiting} />
       </ul>
     </section>
   );
+}
+
+export interface ProposalStripProps {
+  bridge: ParleyBridge;
+  proposals: AgentProposalView[];
+  /** Изменения агентов; карточками здесь стоят только ждущие решения. */
+  changes?: AgentChangeView[] | undefined;
+  /** Edit открывает форму агента с полями предложения. */
+  onEdit: (proposal: AgentProposalView) => void;
 }

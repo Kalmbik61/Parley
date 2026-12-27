@@ -17,11 +17,10 @@ import {
   buildRoleCatalog,
   codexModelsFile,
   createPendingSession,
-  createWork,
+  createWork, addBacklogItem, boardTake, workDb, createTask, openTaskProject, readOpenRun, readTask, takeTask,
   createGuestStore,
   registerPreparedGuestSession,
   createWorktree,
-  ownDenyRules,
   grantTrust,
   defaultSessionName,
   NEW_LABEL,
@@ -35,21 +34,21 @@ import {
   setWorkStatus,
   SKILL_MD,
   SYSTEM,
-  ENGINE,
-  startAttempt,
   transitionSession,
   unresolvedIntents,
   updateMap,
+  taskFilesDir,
   workPaths,
 } from '@parley/core';
-import type { OwnCliAdapter, RoleCatalog, RoomPlan, WorktreeInfo } from '@parley/core';
-import { claudeTokenAdapter, clearSecret, codexOwnAdapter, OWN_ENV_ALLOW, PROVIDERS, writeClaudeToken, writeSecret } from '@parley/core';
+import type { OwnCliAdapter, RoleCatalog, WorktreeInfo } from '@parley/core';
+import { claudeTokenAdapter, clearSecret, codexOwnAdapter, PROVIDERS, writeClaudeToken, writeSecret } from '@parley/core';
 import { METHODS, type EventData, type EventName, type SessionRef } from '@parley/protocol';
 import { createActivityService } from '../activity/activity-service.js';
 import type { ActivityService, SessionLive } from '../activity/activity-service.js';
 import { createFeedService } from '../feed/feed-service.js';
 import type { HostContext } from '../context.js';
 import type { ProviderVersions } from '../providers/versions.js';
+import { claimCopy, inspectCopy } from '../flow/git.js';
 import { createGrokSessions } from '../grok/sessions.js';
 import { createPtyManager } from '../pty/pty-manager.js';
 import type { PtyManager } from '../pty/pty-manager.js';
@@ -61,7 +60,6 @@ import { createWorktreesService } from '../worktrees/worktrees-service.js';
 import type { SessionsFeedOptions, SessionsService } from './sessions-service.js';
 import type { OwnSandboxRun, OwnSandboxRunInput } from '../own-sandbox/run.js';
 import { OWN_FIRST_TURN_MS } from '../own-sandbox/run-fault.js';
-import { makeCopy } from '../agents-copy/own-copy.js';
 import * as guestReaper from '../pty/own-reaper.js';
 
 const STUB = fileURLToPath(new URL('../../test/stub-agent.mjs', import.meta.url));
@@ -246,6 +244,24 @@ it('closes a finished guest card with its preserved result and history', async (
   expect(session.guest).toEqual({ state: 'closed' });
   expect(findGuestSession(ref)).not.toBeNull();
   expect(createGuestStore(ref).state().result).toMatchObject({ state: 'published', branch: 'guest/synthetic-result' });
+});
+
+it('закрытие и удаление сессии освобождают её задачи; колонка прежняя', async () => {
+  const { id: projectId } = await openTaskProject(workDb(), project);
+  workDb().prepare("UPDATE task_projects SET mode = 'db', generation = 1 WHERE id = ?").run(projectId);
+  const map = await createWork(project, { title: 'Tasks' });
+  const sessions = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
+  for (const end of ['close', 'delete'] as const) {
+    let sessionId = '';
+    await updateMap(project, map.work.id, current => { sessionId = addSession(current, { provider: 'claude', label: 'Author', task: '' }).id; });
+    const ref = { projectPath: project, workId: map.work.id, sessionId };
+    const command = (name: string) => ({ projectId, commandId: `${end}-${name}`, actor: 'human', generation: 1 });
+    const { task } = await createTask(workDb(), command('create'), { title: 'Card' });
+    await takeTask(workDb(), command('take'), task.id, ref);
+    await sessions[end](ref);
+    expect(readOpenRun(workDb(), task.id)).toBeNull();
+    expect(readTask(workDb(), projectId, task.id)?.column).toBe('in-progress');
+  }
 });
 
 async function tempArgsFile(): Promise<string> {
@@ -579,6 +595,23 @@ describe('Git connectivity after worktree sessions', () => {
 });
 
 describe('create() + launch(): argv и окружение процесса', () => {
+  it('журнал задач: взятая карточка получает отрезок на запуске, остановка его закрывает', async () => {
+    setEnv('PARLEY_HOME', path.join(project, 'home'));
+    const work = await createWork(project, { title: 'Работа', goal: '' });
+    const service = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
+    let sessionId = '';
+    await updateMap(project, work.work.id, map => { sessionId = addSession(map, { provider: 'claude', label: 'one', task: 'x', parent: null }).id; });
+    await addBacklogItem(project, { title: 'One' });
+    await boardTake(project, 'b-001', `${work.work.id}/${sessionId}`);
+    const ref = { projectPath: project, workId: work.work.id, sessionId };
+
+    await service.launch(ref, 'launch');
+    await service.stop(ref);
+
+    expect(workDb().prepare("SELECT kind FROM task_events WHERE kind LIKE 'attempt-%' ORDER BY seq").all())
+      .toEqual([{ kind: 'attempt-started' }, { kind: 'attempt-ended' }]);
+  });
+
   it('сессия с задачей: settings/mcp-config/append-system-prompt есть, бриф — последним аргументом, канала нет', async () => {
     const work = await createWork(project, { title: 'Работа', goal: '' });
     const argsFile = await tempArgsFile();
@@ -1990,6 +2023,33 @@ describe('worktree (план, кусок 4.2)', () => {
     await service.stop(ref);
   });
 
+  it('1в: точный коммит базы попадает в план копии и в копию; человеку и агенту он недоступен', async () => {
+    await initGitProject(project);
+    const head = async () => (await runGit('git', ['-C', project, 'rev-parse', 'HEAD'])).stdout.trim();
+    const base = await head();
+    await runGit('git', ['-C', project, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'later']);
+    expect(await head()).not.toBe(base);
+    const { work } = await createWork(project, { title: 'Работа', goal: '' });
+    setEnv('STUB_ARGS_FILE', await tempArgsFile());
+    setEnv('PARLEY_WORKTREE_ROOT', await tempWorktreeRoot());
+    const service = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
+    const input = { projectPath: project, workId: work.id, provider: 'claude', label: 'этап', task: 'сделай штуку', parent: null, worktree: true, worktreeBase: base };
+    const board = { ...input, launchBy: 'board', deferLaunch: true } as const;
+    for (const refused of [input, { ...board, worktree: false }, { ...board, worktreeBase: 'main' }]) {
+      await expect(service.create(refused)).rejects.toMatchObject({ code: 'bad_request' });
+    }
+    expect((await readMap(project, work.id)).sessions).toEqual([]);
+
+    const ref = await service.create(board);
+    const copy = (await readMap(project, work.id)).sessions[0]!.worktree!;
+    expect(copy).toMatchObject({ base, branch: `parley/${work.id}/${ref.sessionId}`, createdAt: null });
+    expect(await service.launch(ref, 'launch', { by: 'board' })).toBe('started');
+    // Метку ставит движок; без неё копия для него чужая.
+    await claimCopy(project, copy);
+    expect(await inspectCopy(project, copy)).toEqual({ state: 'present', head: base, ownBranch: true, fromBase: true });
+    await service.stop(ref);
+  });
+
   it('2: историческая дочерняя сессия со своим worktree, запущенная явно, — каталог заведён до запуска стаба', async () => {
     await initGitProject(project);
     const work = await createWork(project, { title: 'Работа', goal: '' });
@@ -3259,110 +3319,37 @@ describe('setModel(): смена модели (спека нормалайзер
 
 
 describe('agent-created workspace peers', () => {
-  it.each(['codex', 'claude'] as const)('enforces autonomous %s policy and TMPDIR at the actual spawn', async provider => {
-    // The top-level beforeEach already stubs claude; codex needs the same override so the test passes where no Codex CLI is installed (CI).
-    setEnv('PARLEY_CODEX_BIN', STUB);
-    const work = await createWork(project, { title: 'Autonomous launch', goal: '' });
+  it('сессия снятого режима Autonomous не запускается ничем, а закрывается как обычная', async () => {
+    const work = await createWork(project, { title: 'Engine clone', goal: '' });
     const pty = createPtyManager(fakeHost()), spawn = vi.spyOn(pty, 'start');
     const service = createSessionsService(fakeHost(), fakeWorks(), pty, fakeActivity());
-    const attempt = path.join(project, 'attempt');
-    const clone = path.join(attempt, 'clone'); await mkdir(clone, { recursive: true }); await mkdir(path.join(clone, '.parley-tmp'));
-    try {
-      const worker = await service.create({ projectPath: project, workId: work.work.id, provider, label: 'Worker', task: 'Implement', parent: null, requestedBy: ENGINE,
-        deferLaunch: true, workspace: { kind: 'clone', path: clone, branch: 'attempt', sha: 'a'.repeat(40) } });
-      await service.launch(worker, 'launch', { by: ENGINE });
-      const options = spawn.mock.calls.at(-1)![1];
-      expect(options.cwd).toBe(clone);
-      expect(options.env?.TMPDIR).toBe(path.join(clone, '.parley-tmp'));
-      expect(options.env?.HOME).toBe(process.env.HOME);
-      if (provider === 'claude') {
-        expect(options.args).toEqual(expect.arrayContaining(['--permission-mode', 'auto']));
-        expect(options.args).not.toContain('acceptEdits');
-        const file = options.args[options.args.indexOf('--settings') + 1]!;
-        expect(JSON.parse(await readFile(file, 'utf8')).sandbox).toEqual({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true });
-        expect(file).toContain(`/settings/${worker.sessionId}.json`);
-      } else expect(options.args).toEqual(expect.arrayContaining(['approval_policy="never"', 'sandbox_workspace_write.exclude_slash_tmp=true', 'sandbox_workspace_write.exclude_tmpdir_env_var=true']));
-    } finally { await service.stopAll(); }
-  });
-
-  it('persists engine clone cwd and rejects ordinary clone assignment', async () => {
-    const work = await createWork(project, { title: 'Engine clone', goal: '' });
-    const service = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
-    const workspace = { kind: 'clone' as const, path: path.join(project, 'clone'), branch: 'attempts/at-0001', sha: 'a'.repeat(40) };
-    await mkdir(workspace.path);
-    const input = { projectPath: project, workId: work.work.id, provider: 'claude', label: 'Worker', task: 'Implement', parent: null, workspace };
-    await expect(service.create(input)).rejects.toMatchObject({ code: 'bad_request' });
-    const ref = await service.create({ ...input, requestedBy: ENGINE, deferLaunch: true });
-    const session = (await readMap(project, work.work.id)).sessions.find(row => row.id === ref.sessionId)!;
-    expect(session.workspace).toEqual(workspace);
-    expect(session.worktree).toBeNull();
-    const argsFile = await tempArgsFile();
-    setEnv('STUB_ARGS_FILE', argsFile);
-    try {
-      await service.launch(ref, 'launch', { by: ENGINE });
-      expect(await realpath((await readArgs(argsFile)).cwd)).toBe(await realpath(workspace.path));
-    } finally { await service.stopAll(); }
-  });
-
-  it('charges plan-namespaced engine identities to their own room creation budgets', async () => {
-    setEnv('PARLEY_ROOM_NEW_SESSIONS', '1');
-    const work = await createWork(project, { title: 'Two engine plans', goal: '' });
-    const leads = await Promise.all([1, 2].map(i => createPendingSession(project, work.work.id, { provider: 'claude', label: `Lead ${i}`, task: 'Lead', parent: null, contextFrom: [] })));
-    const roomIds: string[] = [];
-    await updateMap(project, work.work.id, map => {
-      map.plans = leads.map((lead, index) => {
-        const room = addRoom(map, { title: `Plan ${index}`, creator: lead, members: [lead], lead, mode: 'autonomous' }); roomIds.push(room.id);
-        const at = new Date().toISOString(), sha = 'a'.repeat(40);
-        const plan: RoomPlan = {
-          id: `pl-0${index + 1}`, roomId: room.id, rev: 1, mode: 'autonomous', status: 'active', goal: 'Implement', backlog: [], acceptedAt: at, completedAt: null, cancelledAt: null, completionSummary: null,
-          items: [{ id: 1, title: 'Implement', owner: ENGINE, verifier: ENGINE, scope: 'src', after: [], criteria: ['Works'], status: 'ready', evidence: null, note: null, log: [] }],
-          autonomous: { criteriaVersion: { 1: 1 }, checks: [], coverage: { 1: { 0: ['verifier'] } },
-            budget: { limits: { attemptsPerItem: 3, repairWaves: 3, minutesPerAttempt: 30, sessions: 10, concurrent: 4 }, spent: { attempts: 0, repairWaves: 0, sessions: 0, verifiers: 0, minutes: 0, launches: 0 }, reservations: [] },
-            integration: { branch: `integration/pl-0${index + 1}`, baseSha: sha, verifiedHead: sha, candidateHead: null, queue: [], suspended: null }, attempts: [], ops: [], halted: null, seq: { attempt: 0, receipt: 0, check: 0, op: 0 } },
-        };
-        return startAttempt(plan, { actor: ENGINE, rev: 1, now: at, item: 1, branch: 'attempt', baseSha: sha });
-      });
+    const clone = path.join(project, 'clone');
+    await mkdir(clone);
+    const workspaces = [{ kind: 'clone' as const, path: clone, branch: 'attempts/at-0001', sha: 'a'.repeat(40) }, { kind: 'artifacts' as const, path: clone }];
+    await expect(service.create({ projectPath: project, workId: work.work.id, provider: 'claude', label: 'Worker', task: 'Implement', parent: null, workspace: workspaces[0]! }))
+      .rejects.toMatchObject({ code: 'bad_request' });
+    const ids: string[] = [];
+    await updateMap(project, work.work.id, (map) => {
+      for (const workspace of workspaces) ids.push(addSession(map, { provider: 'claude', label: 'pl-01/at-0001/worker/op-0001', task: 'Implement', workspace }).id);
     });
-    const service = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
-    const input = { projectPath: project, workId: work.work.id, provider: 'claude', task: 'Implement', parent: null, requestedBy: ENGINE, deferLaunch: true };
-    for (const planId of ['pl-01', 'pl-02']) {
-      await service.create({ ...input, label: `${planId}/at-0001/worker/op-0001` });
-      await expect(service.create({ ...input, label: `${planId}/at-0001/worker/op-0001` })).rejects.toThrow();
+    for (const sessionId of ids) {
+      const ref = { projectPath: project, workId: work.work.id, sessionId };
+      for (const [mode, choice] of [['launch', { by: 'human' }], ['resume', { by: 'wake', prompt: 'New messages' }]] as const) {
+        await expect(service.launch(ref, mode, choice)).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('removed Autonomous mode') });
+      }
+      await service.close(ref);
     }
-    await service.create({ ...input, label: 'pl-unknown/at-0001/worker/op-0001' });
-    const map = await readMap(project, work.work.id);
-    expect(map.resources?.spawnedByRoom).toEqual(Object.fromEntries(roomIds.map(id => [id, 1])));
-    expect(map.resources?.spawned).toBe(3);
-  });
-  it('defers engine creation until its separately journaled launch', async () => {
-    const work = await createWork(project, { title: 'Engine', goal: '' });
-    const pty = createPtyManager(fakeHost());
-    const start = vi.spyOn(pty, 'start');
-    const service = createSessionsService(fakeHost(), fakeWorks(), pty, fakeActivity());
-    const input = { projectPath: project, workId: work.work.id, provider: 'claude', label: 'at-0001 worker op-0001', task: 'Implement', parent: null, requestedBy: ENGINE, deferLaunch: true };
-    try {
-      const ref = await service.create(input);
-      const pending = await readMap(project, work.work.id);
-      expect(pending.sessions.find(row => row.id === ref.sessionId)?.lifecycle).toBe('pending');
-      expect(start).not.toHaveBeenCalled();
-      expect(pending.resources?.attempts ?? []).toEqual([]);
-      expect(pending.resources?.spawned).toBe(1);
-      await service.launch(ref, 'launch', { by: ENGINE });
-      expect(start).toHaveBeenCalledTimes(1);
-      expect((await readMap(project, work.work.id)).resources?.attempts.find(row => row.session === ref.sessionId)).toMatchObject({ actor: ENGINE, state: 'spent' });
-    } finally { await service.stopAll(); }
+    expect(spawn).not.toHaveBeenCalled();
+    expect((await readMap(project, work.work.id)).sessions.map((row) => row.lifecycle)).toEqual(['closed', 'closed']);
   });
 
-  it('refuses deferLaunch for ordinary callers and preserves engine creation limits', async () => {
-    setEnv('PARLEY_WORK_NEW_SESSIONS', '1');
-    const work = await createWork(project, { title: 'Engine', goal: '' });
+  it('refuses deferLaunch for ordinary callers', async () => {
+    const work = await createWork(project, { title: 'Deferred', goal: '' });
     const caller = await createPendingSession(project, work.work.id, { provider: 'claude', label: 'Caller', task: 'Coordinate', parent: null, contextFrom: [] });
     const service = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
-    const input = { projectPath: project, workId: work.work.id, provider: 'claude', label: 'Engine', task: 'Implement', parent: null, deferLaunch: true };
-    await expect(service.create({ ...input, requestedBy: caller })).rejects.toThrow('engine');
-    await service.create({ ...input, requestedBy: ENGINE });
-    await expect(service.create({ ...input, requestedBy: ENGINE })).rejects.toThrow();
-    expect((await readMap(project, work.work.id)).sessions).toHaveLength(2);
+    const input = { projectPath: project, workId: work.work.id, provider: 'claude', label: 'Deferred', task: 'Implement', parent: null, deferLaunch: true };
+    await expect(service.create({ ...input, requestedBy: caller })).rejects.toThrow('board');
+    expect((await readMap(project, work.work.id)).sessions).toHaveLength(1);
   });
   it('identifies the recorded peer after launch failure and releases its reserved slot', async () => {
     const work = await createWork(project, { title: 'Peers', goal: '' });
@@ -3450,12 +3437,10 @@ describe('agent-created workspace peers', () => {
     try {
       const peer = await service.create({ ...input, requestedBy: caller });
       const manual = await service.create(input);
-      const engine = await service.create({ ...input, requestedBy: ENGINE, deferLaunch: true });
       const sessions = (await readMap(project, work.work.id)).sessions;
       expect(sessions.find(s => s.id === peer.sessionId)).toMatchObject({ parent: null, createdBy: caller });
       expect(sessions.find(s => s.id === manual.sessionId)).toMatchObject({ parent: null });
       expect(sessions.find(s => s.id === manual.sessionId)?.createdBy ?? null).toBeNull();
-      expect(sessions.find(s => s.id === engine.sessionId)?.createdBy ?? null).toBeNull();
     } finally { await service.stopAll(); }
   });
 
@@ -3526,9 +3511,9 @@ describe("launchBy: 'board' (спека диспетчера доски, Р11; �
     const service = createSessionsService(fakeHost(), fakeWorks(), createPtyManager(fakeHost()), fakeActivity());
     const input = { projectPath: project, workId: work.work.id, provider: 'claude', label: 'Board', task: 'Implement', parent: null };
     await expect(service.create({ ...input, launchBy: 'board', requestedBy: caller })).rejects.toMatchObject({ name: 'HostError', code: 'bad_request' });
-    await expect(service.create({ ...input, launchBy: 'board', requestedBy: ENGINE, deferLaunch: true })).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(service.create({ ...input, launchBy: 'board', requestedBy: caller, deferLaunch: true })).rejects.toMatchObject({ code: 'bad_request' });
     await expect(service.create({ ...input, launchBy: 'board', task: '  ' })).rejects.toMatchObject({ code: 'bad_request', message: 'Agent-created sessions require a workspace and task.' });
-    await expect(service.create({ ...input, requestedBy: 's-12', deferLaunch: true })).rejects.toMatchObject({ code: 'bad_request', message: 'Only the engine may defer a session launch.' });
+    await expect(service.create({ ...input, requestedBy: 's-12', deferLaunch: true })).rejects.toMatchObject({ code: 'bad_request', message: 'Only the board may defer a session launch.' });
     expect((await readMap(project, work.work.id)).sessions).toHaveLength(1);
   });
 });
@@ -3536,7 +3521,7 @@ describe("launchBy: 'board' (спека диспетчера доски, Р11; �
 describe('происхождение сессии при создании (спека запуска рецепта, 5.1)', () => {
   const START = { key: 'rk-1', row: 2, at: '2026-12-07T10:00:00.000Z' };
 
-  it('агент → agent, рой (агента и человека) → swarm, движок → engine, человек — без поля', async () => {
+  it('агент → agent, рой (агента и человека) → swarm, человек — без поля', async () => {
     const work = await createWork(project, { title: 'Origins', goal: '' });
     const workId = work.work.id;
     const caller = await createPendingSession(project, workId, { provider: 'claude', label: 'Caller', task: 'Coordinate', parent: null, contextFrom: [] });
@@ -3547,14 +3532,12 @@ describe('происхождение сессии при создании (сп�
       const agent = await service.create({ ...input, requestedBy: caller });
       const agentSwarm = await service.create({ ...input, label: '', requestedBy: caller, swarm });
       const humanSwarm = await service.create({ ...input, label: '', swarm: { ...swarm, tag: 'Audit2' } });
-      const engine = await service.create({ ...input, requestedBy: ENGINE, deferLaunch: true });
       const human = await service.create(input);
       const sessions = (await readMap(project, workId)).sessions;
       const of = (ref: SessionRef) => sessions.find(s => s.id === ref.sessionId)!;
       expect(of(agent).origin).toBe('agent');
       expect(of(agentSwarm).origin).toBe('swarm');
       expect(of(humanSwarm).origin).toBe('swarm');
-      expect(of(engine).origin).toBe('engine');
       expect(of(human)).not.toHaveProperty('origin');
       expect(of(human)).not.toHaveProperty('recipeStart');
       // Создающая сессия заведена мимо `create` — её запись не меняется.
@@ -4312,26 +4295,18 @@ process.exit(2);
 describe('сессия доски для агента own (задача 11.2 плана agents v2)', () => {
   const versions = (claude: string | null): ProviderVersions => ({ ready: Promise.resolve(), get: () => claude, fresh: async () => claude });
 
-  async function setup(version: string | null = '2.1.345', extra: Partial<SessionsFeedOptions> = {}, copy: 'fixture' | 'makeCopy' = 'fixture', activity: Partial<ActivityService> = {}) {
+  const TOKEN = `sk-ant-oat01-${'FAKEfake0123_-'.repeat(7)}`;
+
+  async function setup(version: string | null = '2.1.345', extra: Partial<SessionsFeedOptions> = {}, activity: Partial<ActivityService> = {}) {
     vi.stubEnv('PARLEY_HOME', await mkdtemp(path.join(tmpdir(), 'parley-own-home-')));
+    await writeClaudeToken(TOKEN);
     const dir = agentsDir();
     await mkdir(dir, { recursive: true });
     await writeFile(path.join(dir, 'fixer.md'), agentFileText({ name: 'Fixer', description: 'Fixes', tools: [], instructions: 'Fix the bug.', mode: 'own' }));
     await writeFile(path.join(dir, 'helper.md'), agentFileText({ name: 'Helper', description: 'Helps', tools: [], instructions: 'Help.', mode: 'session' }));
     const work = await createWork(project, { title: 'Own', goal: '' });
     const clone = path.join(workPaths(project, work.work.id).dir, 'agent-copies', 'bd-001', '1', 'clone');
-    if (copy === 'fixture') await mkdir(path.join(clone, '.parley-tmp'), { recursive: true });
-    else {
-      // Копия, как её делает доска (`makeCopy`): соседи клона в папке попытки — ровно те, что попадут в запреты.
-      const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
-      const git = (...args: string[]) => promisify(execFile)('git', ['-C', project, '-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...args], { env });
-      await git('init', '-q', '-b', 'main');
-      await writeFile(path.join(project, 'README.md'), 'readme\n');
-      await git('add', 'README.md');
-      await git('commit', '-q', '-m', 'initial');
-      const made = await makeCopy({ projectPath: project, root: workPaths(project, work.work.id).dir, recordId: 'bd-001', attempt: 1 });
-      expect(made.clonePath).toBe(clone);
-    }
+    await mkdir(path.join(clone, '.parley-tmp'), { recursive: true });
     const pty = createPtyManager(fakeHost());
     const spawn = vi.spyOn(pty, 'start');
     const service = createSessionsService(fakeHost(), fakeWorks(), pty, { ...fakeActivity(), ...activity }, { providerVersions: versions(version), ...extra });
@@ -4349,21 +4324,34 @@ describe('сессия доски для агента own (задача 11.2 п�
   it('копию доска даёт только агенту own; агент own без копии и с worktree — отказ; карта пуста', async () => {
     const { work, service, input } = await setup();
     const withoutCopy = { ...input, workspace: undefined };
-    await expect(service.create({ ...input, role: { source: 'parley', name: 'helper' } })).rejects.toMatchObject({ code: 'bad_request', message: 'Only the engine may assign an autonomous workspace.' });
-    await expect(service.create({ ...input, role: { source: 'builtin', name: 'executor' } })).rejects.toMatchObject({ code: 'bad_request', message: 'Only the engine may assign an autonomous workspace.' });
+    await expect(service.create({ ...input, role: { source: 'parley', name: 'helper' } })).rejects.toMatchObject({ code: 'bad_request', message: 'Only the board may assign a session workspace.' });
+    await expect(service.create({ ...input, role: { source: 'builtin', name: 'executor' } })).rejects.toMatchObject({ code: 'bad_request', message: 'Only the board may assign a session workspace.' });
     await expect(service.create(withoutCopy)).rejects.toMatchObject({ code: 'bad_request', message: 'An agent that works on its own starts only in a separate copy of the project.' });
     await expect(service.create({ ...input, worktree: true })).rejects.toMatchObject({ code: 'bad_request' });
     await expect(service.create({ ...input, workspace: { kind: 'artifacts', path: input.workspace.path } })).rejects.toMatchObject({ code: 'bad_request' });
     expect(await sessionsOf(work.work.id)).toHaveLength(0);
   });
 
-  it.each([
-    ['2.1.344', 'Update the Claude CLI to 2.1.345 or newer to work in a separate copy.'],
-    [null, 'Parley could not read the Claude CLI version.'],
-  ])('версия CLI %s — отказ до карты', async (version, text) => {
-    const { work, service, input } = await setup(version);
-    await expect(service.create(input)).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining(text) });
+  it('без токена агентов — отказ своей копии до карты; обычная сессия Claude создаётся', async () => {
+    const { work, service, input } = await setup();
+    await clearSecret('claude-token');
+    await expect(service.create(input)).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('Run "claude setup-token" once') });
     expect(await sessionsOf(work.work.id)).toHaveLength(0);
+    await service.create({ projectPath: project, workId: work.work.id, provider: 'claude', label: '', task: 'Read', parent: null, worktree: false });
+    expect(await sessionsOf(work.work.id)).toHaveLength(1);
+  });
+
+  it.each(['0.0.1', null])('с токеном агентов версия CLI %s своей копии не мешает', async version => {
+    const { work, service, input } = await setup(version);
+    await service.create(input);
+    expect(await sessionsOf(work.work.id)).toHaveLength(1);
+  });
+
+  it('обычная сессия Claude на той же версии стартует', async () => {
+    const { work, service } = await setup('0.0.1');
+    const ordinary = { projectPath: project, workId: work.work.id, provider: 'claude', label: '', task: 'Read', parent: null, worktree: false };
+    await service.create(ordinary);
+    expect(await sessionsOf(work.work.id)).toHaveLength(1);
   });
 
   it('GLM и claude со своими аргументами в providers.json — отказ до карты', async () => {
@@ -4374,8 +4362,17 @@ describe('сессия доски для агента own (задача 11.2 п�
     expect(await sessionsOf(work.work.id)).toHaveLength(0);
   });
 
-  it('запуск: копия как cwd, аргументы own, окружение по списку; продолжение и повторный запуск — отказ', async () => {
-    const { work, clone, spawn, service, input } = await setup();
+  it('запуск: копия, окружение по списку, остановка группой; продолжение и повторный запуск — отказ', async () => {
+    const prepare = vi.fn(async (run: OwnSandboxRunInput): Promise<OwnSandboxRun> => ({
+      command: '/bin/sh', args: ['-c', 'exec sleep 60'], env: { ...run.planEnv }, cwd: run.clonePath,
+      runService: 'dev.parley.own.bd-001-1', attempt: path.dirname(run.clonePath), state: path.join(path.dirname(run.clonePath), 'state'),
+      proxy: { port: 1, refusals: () => [], close: async () => {} }, finish: async () => null,
+    }));
+    const { work, clone, spawn, service, input } = await setup(undefined, {
+      hooks: { url: () => 'http://127.0.0.1:4321/hooks', register: () => 'h'.repeat(64), unregister: () => {} },
+      agent: { url: () => 'http://127.0.0.1:4321/agent/browser', register: () => 'a'.repeat(64), unregister: () => {} },
+      ownSandbox: { gate: { reaperReady: async () => true, probesBlock: async () => null }, prepare },
+    });
     for (const [name, value] of Object.entries({ SSH_AUTH_SOCK: '/tmp/agent.sock', GIT_ASKPASS: '/bin/askpass', GH_TOKEN: 'gh', GITHUB_TOKEN: 'gh2', CLAUDE_CONFIG_DIR: '/x/.claude', PARLEY_AGENT_TOKEN: 'agent', NPM_TOKEN: 'npm' })) vi.stubEnv(name, value);
     try {
       const ref = await service.create(input);
@@ -4386,66 +4383,16 @@ describe('сессия доски для агента own (задача 11.2 п�
       expect(options.cwd).toBe(clone);
       // Остановка — всей группой процессов: дочерний процесс агента не переживёт её (pty-process.test, killGroup).
       expect(options.killGroup).toBe(true);
-      const at = (flag: string) => options.args[options.args.indexOf(flag) + 1];
-      expect(at('--setting-sources')).toBe('');
+      const call = prepare.mock.calls[0]![0];
+      const at = (flag: string) => call.args[call.args.indexOf(flag) + 1];
       expect(at('--tools')).toBe('Read,Write,Edit,NotebookEdit,Bash,ToolSearch');
-      expect(options.args).toContain('--strict-mcp-config');
-      expect(at('--permission-mode')).toBe('auto');
-      const settings = JSON.parse(await readFile(at('--settings')!, 'utf8'));
-      expect(settings.permissions.blockWritesOutsideWorkingDirectories).toBe(true);
-      expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Edit(//tmp/**)', 'Edit(//private/tmp/**)']));
-      expect(settings).not.toHaveProperty('enabledMcpjsonServers');
-      const env = options.env!;
-      for (const name of ['SSH_AUTH_SOCK', 'GIT_ASKPASS', 'GH_TOKEN', 'GITHUB_TOKEN', 'CLAUDE_CONFIG_DIR', 'PARLEY_AGENT_TOKEN', 'NPM_TOKEN']) expect(env, name).not.toHaveProperty(name);
-      expect(env).toMatchObject({ GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', TMPDIR: path.join(clone, '.parley-tmp'), PATH: process.env.PATH, PARLEY_SESSION_ID: ref.sessionId });
+      expect(call.args).toContain('--strict-mcp-config');
+      // Окружение хоста подготовка фильтрует сама (`ownSandboxEnv`); в переменных запуска его быть не должно.
+      for (const name of ['SSH_AUTH_SOCK', 'GIT_ASKPASS', 'GH_TOKEN', 'GITHUB_TOKEN', 'CLAUDE_CONFIG_DIR', 'PARLEY_AGENT_TOKEN', 'NPM_TOKEN']) expect(call.planEnv, name).not.toHaveProperty(name);
       await service.stop(ref);
       await expect(service.launch(ref, 'resume', { by: 'human' })).rejects.toMatchObject({ code: 'conflict', message: 'A session that worked in a separate copy cannot be continued or woken.' });
       await expect(service.launch(ref, 'launch', { by: 'board' })).rejects.toMatchObject({ code: 'conflict' });
       expect(spawn).toHaveBeenCalledTimes(1);
-    } finally { await service.stopAll(); }
-  });
-
-  // Задача 12.4 этапа 12: общая песочница не касается Claude по подписке (Р5) — его запуск этапа 11 закреплён снимком
-  // команды, окружения и файла настроек, снятым до правок 12.4. Случайные части (пути теста, токены, ревизии) заменены.
-  it('снимок запуска Claude по подписке этапа 11: команда, окружение, файл настроек (12.4)', async () => {
-    // Снимок не зависит от окружения процесса тестов: переменные, которые пропускает `ownCopyEnv`, — заданы, а те, что
-    // запуск читает сам (`launch.ts`: фон MCP, папки Claude и Codex), — сняты, как в CI.
-    for (const name of OWN_ENV_ALLOW) if (name !== 'PATH' && name !== 'HOME') vi.stubEnv(name, `env-${name}`);
-    for (const name of ['CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS', 'CLAUDE_CONFIG_DIR', 'CLAUDE_PROJECTS_DIR', 'CODEX_HOME']) vi.stubEnv(name, undefined);
-    const { clone, spawn, service, input } = await setup('2.1.345', {
-      hooks: { url: () => 'http://127.0.0.1:4321/hooks', register: () => 'h'.repeat(64), unregister: () => {} },
-      agent: { url: () => 'http://127.0.0.1:4321/agent/browser', register: () => 'a'.repeat(64), unregister: () => {} },
-    }, 'makeCopy');
-    try {
-      const ref = await service.create(input);
-      await service.launch(ref, 'launch', { by: 'board' });
-      const options = spawn.mock.calls.at(-1)![1];
-      const at = (flag: string) => options.args[options.args.indexOf(flag) + 1]!;
-      const real = await realpath(project);
-      const scrub = (text: string): string => [
-        [real, '<PROJECT>'], [project, '<PROJECT>'], [process.env.PARLEY_HOME!, '<PARLEY_HOME>'], [process.env.PATH ?? '<none>', '<PATH>'],
-        [process.env.HOME ?? '<none>', '<HOME>'], [process.execPath, '<NODE>'], [path.resolve(path.dirname(STUB), '../..'), '<REPO>'],
-      ].reduce((acc, [from, to]) => acc.split(from!).join(to!), text)
-        .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<UUID>')
-        .replace(new RegExp(ref.workId, 'g'), '<WORK>');
-      // Унаследованные от машины значения (USER, LANG, …) — по имени: снимок не зависит от того, где идёт тест.
-      const env = Object.fromEntries(Object.entries(options.env!).sort(([a], [b]) => (a < b ? -1 : 1))
-        .map(([name, value]) => [name, name !== 'PATH' && name !== 'HOME' && value === process.env[name] ? `<inherited ${name}>` : value]));
-      const settings = JSON.parse(await readFile(at('--settings'), 'utf8'));
-      // Запреты зависят от соседних папок временного каталога: сверяются с `ownDenyRules` копии, в снимке — метка.
-      // Соседи во временном каталоге появляются и исчезают параллельными тестами: они из сверки выпадают.
-      const temp = await realpath(tmpdir());
-      const stable = (rules: string[]) => rules.filter(rule => !rule.includes(temp));
-      expect(stable(settings.permissions.deny)).toEqual(stable(await ownDenyRules(clone)));
-      // Запреты внутри проекта (папка работы, запись, попытка с соседями клона) — в снимке: лишняя папка у копии этапа 11
-      // (например, `state`) его меняет.
-      const insideProject = (settings.permissions.deny as string[]).filter(rule => rule.includes(`${real}/`)).sort();
-      settings.permissions.deny = '<ownDenyRules(clone)>';
-      const snapshot = {
-        command: options.command === STUB ? '<STUB>' : options.command, cwd: options.cwd === clone, killGroup: options.killGroup,
-        args: options.args, env, settings, mcp: JSON.parse(await readFile(at('--mcp-config'), 'utf8')), denyInsideProject: insideProject,
-      };
-      expect(scrub(JSON.stringify(snapshot, null, 2)).replace(/Brief revision: [0-9a-f]+/, 'Brief revision: <REV>')).toMatchSnapshot();
     } finally { await service.stopAll(); }
   });
 
@@ -4483,7 +4430,8 @@ describe('сессия доски для агента own (задача 11.2 п�
       const ready = { reaperReady: async () => true, probesBlock: async () => null };
       const { clone, spawn, service, input } = await setup('2.1.345', { ...channel(register), ownSandbox: { adapters: { claude: STUB_ADAPTER }, gate: ready, prepare } });
       try {
-        const ref = await service.create(input);
+        const attached = path.join(taskFilesDir('t-1'), 'shot.png');
+        const ref = await service.create({ ...input, task: `${input.task}\n\n@"${attached}" @"/etc/hosts"` });
         await service.launch(ref, 'launch', { by: 'board' });
         const options = spawn.mock.calls.at(-1)![1];
         expect(options).toMatchObject({ command: '/bin/sh', args: ['-c', 'exit 0'], killGroup: true, ownSandboxRunService: 'dev.parley.own.bd-001-1' });
@@ -4493,6 +4441,8 @@ describe('сессия доски для агента own (задача 11.2 п�
         expect(call.args[0]).toBe('--no-own-sandbox');
         const workDir = workPaths(project, ref.workId).dir;
         expect(call.extraRead).toEqual(expect.arrayContaining([path.join(workDir, 'settings', `${ref.sessionId}.json`), path.join(workDir, 'mcp', `${ref.sessionId}.json`)]));
+        expect(call.extraRead).toContain(attached);
+        expect(call.extraRead).not.toContain('/etc/hosts');
         const at = (flag: string) => call.args[call.args.indexOf(flag) + 1]!;
         const settings = JSON.parse(await readFile(at('--settings'), 'utf8'));
         expect(JSON.stringify(settings)).not.toContain('"command"');
@@ -4515,7 +4465,7 @@ describe('сессия доски для агента own (задача 11.2 п�
       const ready = { reaperReady: async () => true, probesBlock: async () => null };
       const release = vi.fn();
       const watch = vi.fn(() => release);
-      const { clone, service, input } = await setup('2.1.345', { ...channel(() => 'h'.repeat(64)), ownSandbox: { gate: ready, prepare } }, 'fixture', { watchOwnRoot: watch });
+      const { clone, service, input } = await setup('2.1.345', { ...channel(() => 'h'.repeat(64)), ownSandbox: { gate: ready, prepare } }, { watchOwnRoot: watch });
       vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'host-token');
       vi.stubEnv('ANTHROPIC_BASE_URL', 'https://host.example');
       await writeSecret('zai', KEY);
@@ -4539,7 +4489,6 @@ describe('сессия доски для агента own (задача 11.2 п�
     });
 
     describe('Claude по подписке с токеном (12.11)', () => {
-      const TOKEN = `sk-ant-oat01-${'FAKEfake0123_-'.repeat(7)}`;
       const ready = { reaperReady: async () => true, probesBlock: async () => null };
       const prepareOk = (onPrepare?: () => Promise<void>) => vi.fn(async (run: OwnSandboxRunInput): Promise<OwnSandboxRun> => {
         await onPrepare?.();
@@ -4553,7 +4502,6 @@ describe('сессия доски для агента own (задача 11.2 п�
       it('токен подключён — общий путь: токен только в подготовке, не в аргументах, окружении и файлах; обычная сессия его не получает', async () => {
         const prepare = prepareOk();
         const { work, spawn, service, input } = await setup('2.1.345', { ...channel(() => 'h'.repeat(64)), ownSandbox: { gate: ready, prepare } });
-        await writeClaudeToken(TOKEN);
         try {
           const ref = await service.create(input);
           await service.launch(ref, 'launch', { by: 'board' });
@@ -4582,19 +4530,17 @@ describe('сессия доски для агента own (задача 11.2 п�
         } finally { await service.stopAll(); }
       });
 
-      it('токена нет — путь этапа 11; общая песочница не готова — отказ, а не молчаливый прежний путь', async () => {
+      it('токена нет к запуску или общая песочница не готова — отказ, процесс не запускается', async () => {
         const prepare = prepareOk();
         const bare = await setup('2.1.345', { ...channel(() => 'h'.repeat(64)), ownSandbox: { gate: ready, prepare } });
         try {
           const ref = await bare.service.create(bare.input);
-          await bare.service.launch(ref, 'launch', { by: 'board' });
+          await clearSecret('claude-token');
+          await expect(bare.service.launch(ref, 'launch', { by: 'board' })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('Run "claude setup-token" once') });
           expect(prepare).not.toHaveBeenCalled();
-          const { args } = bare.spawn.mock.calls.at(-1)![1];
-          expect(args[args.indexOf('--permission-mode') + 1]).toBe('auto');
-          expect(bare.service.ownTokenRun(ref)).toBe(false);
+          expect(bare.spawn).not.toHaveBeenCalled();
         } finally { await bare.service.stopAll(); }
         const closed = await setup('2.1.345', { ...channel(() => 'h'.repeat(64)), ownSandbox: { gate: { ...ready, probesBlock: async () => 'probe write-home failed' }, prepare } });
-        await writeClaudeToken(TOKEN);
         try {
           const ref = await closed.service.create(closed.input);
           await expect(closed.service.launch(ref, 'launch', { by: 'board' })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('did not pass its check on this version of macOS') });
@@ -4605,7 +4551,6 @@ describe('сессия доски для агента own (задача 11.2 п�
       it('токен удалили, пока запуск готовился, — отказ с причиной', async () => {
         const prepare = prepareOk();
         const { spawn, service, input } = await setup('2.1.345', { ...channel(() => 'h'.repeat(64)), ownSandbox: { gate: { ...ready, probesBlock: async () => { await clearSecret('claude-token'); return null; } }, prepare } });
-        await writeClaudeToken(TOKEN);
         try {
           const ref = await service.create(input);
           await expect(service.launch(ref, 'launch', { by: 'board' })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('token of the agents was removed') });
@@ -4713,7 +4658,7 @@ describe('сессия доски для агента own (задача 11.2 п�
           };
         };
         const ready = { reaperReady: async () => true, probesBlock: async () => null };
-        const env = await setup('2.1.345', { ...channel(() => 'h'.repeat(64)), ownSandbox: { gate: ready, prepare } }, 'fixture', {
+        const env = await setup('2.1.345', { ...channel(() => 'h'.repeat(64)), ownSandbox: { gate: ready, prepare } }, {
           watchOwnRoot: activity.watchOwnRoot, addOwnFeed: activity.addOwnFeed, logFile: activity.logFile, ownLogIndex: activity.ownLogIndex,
         });
         await writeSecret('zai', 'fake-zai-key-0123456789-abcdefghij');
@@ -4803,7 +4748,7 @@ describe('сессия доски для агента own (задача 11.2 п�
         const t = await setup('0.177.1', {
           ...channel(register), codexHookCommand: async () => '/x/hook', consents: consents as never,
           ownSandbox: { ...(options.gate === undefined ? { gate: ready } : { gate: options.gate }), prepare, codexTools: { direct: async () => options.direct ?? true } },
-        }, 'fixture', { watchOwnRoot: watch, ownTurn: options.turn ?? (() => 'ok') });
+        }, { watchOwnRoot: watch, ownTurn: options.turn ?? (() => 'ok') });
         const ref = await t.service.create({ ...t.input, provider: 'codex' });
         return { ...t, ref, register, prepare, watch, consents };
       }

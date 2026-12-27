@@ -41,6 +41,7 @@ export const S = {
   get kimiPermission() { return preferencesStrings[appI18n.locale].kimiPermission; },
   get cliStatus() { return conversationStrings[appI18n.locale].cliStatus; },
   get board() { return collaborationStrings[appI18n.locale].board; },
+  get flow() { return collaborationStrings[appI18n.locale].flow; },
 
   /** Вкладка Agents: свои агенты Parley (`parley-agents/*`). */
   get parleyAgents() { return collaborationStrings[appI18n.locale].parleyAgents; },

@@ -45,6 +45,7 @@ export interface NewLetter {
   kind: MessageKind;
   replyTo?: string;
   via?: MessageVia;
+  typed?: true;
   readBy?: Record<string, string>;
   at?: string;
 }
@@ -236,6 +237,7 @@ export function mapLetterTx(map: WindowWorkMap): { letters: LetterTx; wrote: () 
         },
         letter.at,
       );
+      if (letter.typed === true) message.typed = true;
       if (letter.readBy !== undefined) message.readBy = { ...letter.readBy };
       wrote = true;
       record(() => {
@@ -512,6 +514,7 @@ export function previewLetterTx(projectPath: string, workId: string, map: WorkMa
         readBy: { ...(letter.readBy ?? {}) },
         ...(letter.replyTo === undefined ? {} : { replyTo: letter.replyTo }),
         ...(letter.via === undefined ? {} : { via: letter.via }),
+        ...(letter.typed === true ? { typed: true as const } : {}),
       };
     },
     markRead: () => [],

@@ -32,7 +32,7 @@ import { useNow } from '../lib/use-now.js';
 import { useActivityStore, type ActivityEntry } from '../store/activity.js';
 import { usePaletteStore } from '../palette/store.js';
 import { useUiStore } from '../store/ui.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import { BatchActions } from './BatchActions.js';
 import { GroupRail, ProjectArchivedLink, ProjectGroup } from './ProjectGroup.js';
 import type { SidebarSection } from './sort.js';
@@ -139,7 +139,7 @@ interface CardHandlers {
 export function WorkSidebar({ bridge, onActivateWork, onOpenSession, onOpenMail, onOpenRoom, onOpenBoard, onOpenAgents }: WorkSidebarProps): JSX.Element {
   const sections = useSidebarSections();
   const attention = useSidebarAttention();
-  const entries = useWorksStore((state) => state.entries);
+  const entries = useWorksStore((state) => listedWorks(state.entries));
   const branches = useWorksStore((state) => state.branches);
   const activity = useActivityStore((state) => state.byRef);
   const activeWorkKey = useLayoutStore((state) => state.activeWorkKey);
@@ -288,7 +288,7 @@ export function WorkSidebar({ bridge, onActivateWork, onOpenSession, onOpenMail,
           <span className="flex-1 text-left">{S.sidebar.addWorkspace}</span>
           <kbd className={SHORTCUT}>⌘N</kbd>
         </button>
-        <BoardNavItem onOpen={() => onOpenBoard?.()} className={NAV_ROW} />
+        <BoardNavItem bridge={bridge} onOpen={() => onOpenBoard?.()} className={NAV_ROW} />
         <AgentsNavItem onOpen={() => onOpenAgents?.()} className={NAV_ROW} />
       </div>
       {/* Один обработчик действий выделения на сайдбар (план 2026-11-30, §2.2): их зовут меню строк. */}

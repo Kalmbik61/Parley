@@ -29,6 +29,8 @@ const provider = (id: string, label: string, patch: Partial<ProviderInfo> = {}):
 
 const type = (label: string, value: string): void => { fireEvent.change(screen.getByLabelText(label), { target: { value } }); };
 const click = (label: string): void => { fireEvent.click(screen.getByRole('button', { name: label })); };
+/** Пустой агент открывается обычной сессией; поля чтения — у «Reads and reports». */
+const pickReads = (): void => { fireEvent.click(document.querySelector('[data-agent-mode="reads"]')!); };
 const creates = (bridge: ReturnType<typeof createFakeBridge>) => bridge.calls.filter((call) => call.method === 'agents.create');
 const saves = (bridge: ReturnType<typeof createFakeBridge>) => bridge.calls.filter((call) => call.method === 'agents.save');
 const accepts = (bridge: ReturnType<typeof createFakeBridge>) => bridge.calls.filter((call) => call.method === 'agents.acceptProposal');
@@ -58,6 +60,7 @@ it('создание: agents.create с mode/color/provider/tools/instructions; s
   setupProviders([provider('claude', 'Claude')]);
   const onClose = vi.fn();
   render(<AgentForm bridge={bridge} stem={null} onClose={onClose} />);
+  pickReads();
   type(F.name, 'Night Watch');
   type(F.instructions, 'Read the log.\n');
   fireEvent.click(screen.getByLabelText(F.files));
@@ -89,6 +92,7 @@ it('переключение режима скрывает What it may read и �
     provider('claude', 'Claude', { agentModes: { reads: { ok: true }, session: { ok: true }, own: { ok: false, reason: 'not supported' } } }),
   ]);
   render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  pickReads();
   expect(screen.getByText(F.whatItMayRead)).toBeTruthy();
   expect((screen.getByLabelText(F.runsOn) as HTMLButtonElement).textContent).toContain('Claude');
   fireEvent.click(screen.getByText(S.parleyAgents.modes.session));
@@ -111,6 +115,7 @@ it('own (11.5): без допущенного провайдера не выби
     provider(id, label, { agentModes: { reads: { ok: true }, session: { ok: true }, own: { ok: false, reason } } });
   setupProviders([noOwn('claude', 'Claude', 'Update Claude Code to 2.1.345 or newer.'), noOwn('qwen', 'Qwen', 'Qwen cannot work on its own.')]);
   render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  pickReads();
   const own = document.querySelector<HTMLButtonElement>('[data-agent-mode="own"]')!;
   expect(own.disabled).toBe(true);
   expect(own.textContent).toContain(F.ownUnavailable);
@@ -184,6 +189,7 @@ it('own (12.10): строка об одном ходе — только у Kimi 
 it('RTL: поля следуют порядку макета v2: Name, Instructions, What it may read, Runs on, Description', () => {
   setupProviders([provider('claude', 'Claude')]);
   render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  pickReads();
   const name = screen.getByLabelText(F.name);
   const instructions = screen.getByLabelText(F.instructions);
   const whatItMayRead = screen.getByText(F.whatItMayRead);
@@ -211,6 +217,7 @@ it('RTL: причина unready-провайдера видна под Select, �
     provider('kimi', 'Kimi', { agentModes: { reads: { ok: false, reason: 'no agents' }, session: { ok: false, reason: 'no agents' }, own: { ok: false, reason: 'no agents' } } }),
   ]);
   render(<AgentForm bridge={createFakeBridge()} stem={null} onClose={() => {}} />);
+  pickReads();
   expect(screen.getByLabelText(F.runsOn)).toBeTruthy();
   expect(screen.queryByText(F.noProvider)).toBeNull();
   expect(screen.getByText(F.providerReason('Kimi', 'no agents'))).toBeTruthy();
@@ -433,6 +440,7 @@ it('RTL: Try it только у Reads, имя и инструкции из од�
   const bridge = createFakeBridge();
   try {
     render(<AgentForm bridge={bridge} stem={null} onClose={() => {}} onOpenTryRun={() => {}} />);
+    pickReads();
     const button = () => screen.getByRole('button', { name: T.start }) as HTMLButtonElement;
     const panel = () => screen.queryByRole('complementary', { name: T.title });
     expect(panel()).not.toBeNull();
@@ -470,6 +478,7 @@ it('RTL: отказ пробного запуска остаётся в пане
   bridge.setHandler('agents.runNow', () => { throw new Error('Transport failed'); });
   try {
     render(<AgentForm bridge={bridge} stem={null} onClose={() => {}} onOpenTryRun={() => {}} />);
+    pickReads();
     type(F.name, 'Draft');
     type(F.instructions, 'Instructions');
     type(R.form.task, 'Look');
@@ -481,5 +490,68 @@ it('RTL: отказ пробного запуска остаётся в пане
   } finally {
     cleanup();
     useWorksStore.setState({ entries });
+  }
+});
+
+it('модель: пишется вместе с провайдером, вводится свой id; провайдер без модели об этом говорит', async () => {
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.create', () => ({ stem: 'watch' }));
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  setupProviders([provider('claude', 'Claude', { takesModel: true, models: [{ id: 'opus', label: 'Opus' }] })]);
+  const onClose = vi.fn();
+  render(<AgentForm bridge={bridge} stem={null} onClose={onClose} />);
+  type(F.name, 'Night Watch');
+  type(F.instructions, 'Read the log.\n');
+  type(S.parleyAgents.runs.form.model, 'my-own-model');
+  fireEvent.click(screen.getByRole('button', { name: F.save }));
+  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  expect(creates(bridge)[0]!.params).toMatchObject({ provider: 'claude', model: 'my-own-model' });
+});
+
+it('новый агент: «Start from» заполняет форму примером, «Blank» очищает; сессия не запускается', () => {
+  const bridge = createFakeBridge();
+  render(<AgentForm bridge={bridge} stem={null} onClose={() => {}} />);
+  const name = (): string => (screen.getByLabelText(S.parleyAgents.form.name) as HTMLInputElement).value;
+  fireEvent.click(screen.getByRole('button', { name: 'Commit watcher' }));
+  expect(name()).toBe('Commit watcher');
+  const pressed = (): string | null => document.querySelector('[data-agent-role][aria-pressed="true"]')!.getAttribute('data-agent-role');
+  expect(pressed()).toBe('');
+  fireEvent.click(screen.getByRole('button', { name: 'Code reviewer' }));
+  expect(pressed()).toBe('reviewer');
+  fireEvent.click(screen.getByRole('button', { name: S.parleyAgents.form.blank }));
+  expect(name()).toBe('');
+  expect(pressed()).toBe('');
+  expect(bridge.calls.map(call => call.method)).not.toContain('sessions.create');
+});
+
+it('роль во Flow: выбранная уходит в agents.create, None её не шлёт (2.2б)', async () => {
+  const bridge = createFakeBridge();
+  bridge.setHandler('agents.create', () => ({ stem: 'night' }));
+  bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+  setupProviders([provider('claude', 'Claude')]);
+  render(<AgentForm bridge={bridge} stem={null} onClose={() => {}} />);
+  expect(screen.getByRole('button', { name: F.noRole }).getAttribute('aria-pressed')).toBe('true');
+  type(F.name, 'Night');
+  type(F.instructions, 'Read.\n');
+  click(S.parleyAgents.roles.tester);
+  click(F.save);
+  await waitFor(() => expect(creates(bridge)).toHaveLength(1));
+  expect(creates(bridge)[0]!.params).toMatchObject({ role: 'tester' });
+});
+
+it('роль во Flow: правка держит роль агента, None её снимает (2.2б)', async () => {
+  for (const [pick, role] of [[undefined, 'analyst'], [F.noRole, undefined]] as const) {
+    const bridge = createFakeBridge();
+    bridge.setHandler('agents.get', () => agentGet('old', { role: 'analyst' }));
+    bridge.setHandler('agents.save', ({ stem }) => ({ status: 'saved', id: `parley:${stem}` }));
+    bridge.setHandler('agents.list', () => ({ dir: '/home/agents', agents: [], invalid: [] }));
+    setupProviders([provider('claude', 'Claude')]);
+    render(<AgentForm bridge={bridge} stem="old" onClose={() => {}} />);
+    await screen.findByDisplayValue('Old');
+    if (pick !== undefined) click(pick);
+    click(F.save);
+    await waitFor(() => expect(saves(bridge)).toHaveLength(1));
+    expect((saves(bridge)[0]!.params as { role?: string }).role).toBe(role);
+    cleanup();
   }
 });

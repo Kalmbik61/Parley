@@ -58,13 +58,13 @@ Proposals made by your other sessions still wait under **Proposed by agents** fo
 | Codex, Qwen Code, Kimi Code | Yes | Yes | Yes |
 | OpenCode, Grok Build | Not yet | Yes | Not yet |
 
-- **Works on its own** needs macOS. The one exception is a Claude subscription without a connected token.
+- **Works on its own** needs macOS.
+- A Claude subscription can **Work on its own** only with a connected agent token: run `claude setup-token` once and paste the
+  token in **Settings → Providers → Claude**. Ordinary sessions do not need it.
 - **Reads and reports** on Codex, Qwen Code and Kimi Code needs macOS too: the run goes in Parley's sandbox and uses your
   subscription sign-in in that CLI. Codex and Kimi Code have no turn limit; the 10-minute limit stops them.
 - An extra subscription account cannot **Work on its own**, and an extra Codex account cannot run **Reads and reports**.
 - Minimum versions for **Reads and reports**: Claude Code 2.1.337, Codex 0.177.1, Kimi Code 2.8.1, Qwen Code 0.29.6.
-- Minimum versions for **Works on its own**: Claude Code 2.1.345 (also for GLM and your own providers), Codex 0.177.1,
-  Kimi Code 2.8.1, Qwen Code 0.29.6.
 
 If a provider cannot run a mode, the form says why.
 
@@ -402,8 +402,6 @@ What an agent can see and do:
   the card returns to Backlog with the reason.
   - In Parley's sandbox (macOS) it writes only to its copy and a temporary folder, cannot read your home folder apart from
     developer tools and the run's own files, and reaches only the provider's addresses.
-  - A Claude subscription without a connected token runs in Claude Code's own sandbox instead, and Parley does not limit its
-    network further. To use Parley's sandbox, paste a `claude setup-token` token in **Settings → Providers → Claude**.
 
 ## If it did not start
 

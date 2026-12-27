@@ -100,7 +100,7 @@ import { workTitleText } from '../../lib/participant.js';
 import { workKey } from '../../lib/tree-order.js';
 import type { BacklogTakeContext } from '../../store/ui.js';
 import { useUiStore } from '../../store/ui.js';
-import { useWorksStore } from '../../store/works.js';
+import { useWorksStore, listedWorks } from '../../store/works.js';
 import { Button } from '../../ui/button.js';
 import { Checkbox } from '../../ui/checkbox.js';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '../../ui/dialog.js';
@@ -169,8 +169,6 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
   const [inRoom, setInRoom] = useState(true);
   const [worktree, setWorktree] = useState(false);
   const [worktreeAvailable, setWorktreeAvailable] = useState(false);
-  // Корень git для Autonomous: null — ответа нет (ждём, сбой, старый хост без gitRoot) и подсказки тоже нет.
-  const [gitRoot, setGitRoot] = useState<boolean | null>(null);
   /** «Lean session» одиночной сессии: начальное значение — настройка `leanAgents`, пока человек не тронул галочку. У комнаты вместо него сама настройка. */
   const [lean, setLean] = useState(false);
   /** Человек менял галочку в этом открытии: пришедшие позже настройки её не перезаписывают. */
@@ -262,7 +260,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
 
   // Работа диалога: выбор человека или та, для которой открыли, иначе активная, иначе первая из активных (не активной,
   // `done` и архивной работе новая сессия не нужна — в списке их нет).
-  const activeWorks = entries.filter((entry) => entry.map.work.status === 'active' && (!backlog || entry.projectPath === backlog.projectPath));
+  const activeWorks = listedWorks(entries).filter((entry) => entry.map.work.status === 'active' && (!backlog || entry.projectPath === backlog.projectPath));
   const has = (key: string | null): key is string => key !== null && activeWorks.some((entry) => keyOf(entry) === key);
   const firstKey = activeWorks[0] === undefined ? null : keyOf(activeWorks[0]);
   const selectedKey = has(workChoice) ? workChoice : has(activeWorkKey) ? activeWorkKey : firstKey;
@@ -283,7 +281,6 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
 
   useEffect(() => {
     setWorktreeAvailable(false);
-    setGitRoot(null);
     setWorktree(false);
     if (!open || projectPath === null) return;
     let stale = false;
@@ -292,7 +289,6 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
       .then((result) => {
         if (stale) return;
         setWorktreeAvailable(result.available);
-        if (typeof result.gitRoot === 'boolean') setGitRoot(result.gitRoot);
       })
       .catch(() => {
         // Без ответа флажок просто остаётся неактивным.
@@ -673,8 +669,6 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
           </div>
           {/* Рецепт и режим живут только у комнаты (спека рецептов, 5.3: не меньше двух агентов): без комнаты они молча терялись. */}
           {!roomMode && (recipeId !== null || mode !== 'free') ? <p role="status" data-recipe-dropped className="m-0 text-xs text-neutral-700">{multi ? text.separateDropsRecipe : S.recipes.singleDropsRecipe}</p> : null}
-          {/* Подсказка — только у выбранного Autonomous и только по явному ответу «не корень git» (gitRoot === false): пока ответа нет или он не пришёл, её нет. */}
-          {roomMode && mode === 'autonomous' && gitRoot === false ? <p role="status" data-autonomous-needs-git className="m-0 text-xs text-neutral-700">{S.plans.autonomousNeedsGit}</p> : null}
           {multi && !worktreeAvailable && agents.some((row) => row.worktree === true) ? <p className="m-0 text-xs text-neutral-700">{S.recipes.noWorktree}</p> : null}
         </div>
         </TooltipProvider>

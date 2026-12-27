@@ -11,6 +11,7 @@ import {
   FEED_CODEX_FEATURE,
   FEED_OPENCODE_FEATURE,
   BOARD_DISPATCH_FEATURE,
+  FLOW_TASKS_FEATURE,
   GROK_CHAT_FEATURE,
   GROK_SHARED_TERMINAL_FEATURE,
   FEED_QWEN_FEATURE,
@@ -405,6 +406,8 @@ function handleHello(
         ...(options.methodHandlers['grok.getState'] === undefined ? [] : [GROK_CHAT_FEATURE]),
         // Только локальное окно: удалённый `hello` флага не получает, `board.dispatch.*` для него закрыты.
         ...(options.methodHandlers['board.dispatch.list'] === undefined ? [] : [BOARD_DISPATCH_FEATURE]),
+        // Тоже только окну: телефону `tasks.*` закрыты вместе с подписками.
+        ...(options.methodHandlers['tasks.list'] === undefined ? [] : [FLOW_TASKS_FEATURE]),
       ],
     },
   });

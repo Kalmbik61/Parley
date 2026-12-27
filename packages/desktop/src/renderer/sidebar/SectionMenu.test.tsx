@@ -99,14 +99,14 @@ it('the pinned menu has no Remove from list', async () => {
  expect(screen.queryByRole('menuitem', { name: S.sidebar.removeFromList })).toBeNull();
 });
 
-it('пункт Board в меню секции передаёт путь проекта', async () => {
+it('пункт Flow в меню секции передаёт путь проекта', async () => {
  const onOpenBoard = vi.fn();
  render(<SectionMenu sectionKey={PROJECT} onOpenBoard={onOpenBoard} />); openMenu();
- fireEvent.click(await screen.findByRole('menuitem', { name: S.board.title }));
+ fireEvent.click(await screen.findByRole('menuitem', { name: S.flow.title }));
  expect(onOpenBoard).toHaveBeenCalledWith(PROJECT);
 });
 
 it('у Pinned пункта Board нет', () => {
  render(<SectionMenu sectionKey="pinned" onOpenBoard={() => {}} />); openMenu();
- expect(screen.queryByRole('menuitem', { name: S.board.title })).toBeNull();
+ expect(screen.queryByRole('menuitem', { name: S.flow.title })).toBeNull();
 });

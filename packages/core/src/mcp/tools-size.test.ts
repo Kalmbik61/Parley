@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { TOOLS } from './tools.js';
 import { CREATE_SESSION_TOOL } from './session-tools.js';
 import { CREATE_SWARM_TOOL, SWARM_ADD_TOOL } from './swarm-tools.js';
+import { FLOW_TOOLS } from './flow-tools.js';
 import { START_RECIPE_TOOL } from './recipe-tools.js';
 
 /**
@@ -24,9 +25,15 @@ import { START_RECIPE_TOOL } from './recipe-tools.js';
  * (40 в фразе инструмента и 27 в свойстве), JSON схем — 158 (118 схема свойства и запрет лишних ключей, 40 фраза); запас прежний.
  * Ещё подняты ровно на `propose_agent` (агенты Parley, этап 5, задача 5.1; решение П8): строка description — 131 байт, JSON
  * инструмента с запятой — 756; запас прежний. Нужен он, чтобы сессия, которой Codex не даёт писать вне рабочей папки, предлагала агента человеку.
+ * Ещё подняты ровно на `give_to_team` (движок Flow, 7.10б.1): строка description — 138 байт, JSON инструмента с запятой — 488; запас
+ * прежний. Нужен он, чтобы агент по просьбе человека отдал задачу команде.
+ * Ещё подняты ровно на фразу того же `give_to_team` про ход команды (7.10б.2): 58 байт; запас прежний. Нужна она, чтобы
+ * агент знал, что id занятой задачи отвечает её состоянием.
+ * Ещё подняты ровно на `agents_list` и `agents_change` (план агентов, этап 4, задача 4.2г): строки description — 485 байт,
+ * JSON обоих инструментов с запятыми — 1238; запас прежний. Нужны они, чтобы человек менял Agents словами.
  */
-const DESCRIPTIONS_MAX_BYTES = 5600 + 232 + 357 + 147 + 96 + 211 + 67 + 131;
-const SCHEMAS_MAX_BYTES = 21000 + 386 + 1421 + 539 + 171 + 1309 + 158 + 756;
+const DESCRIPTIONS_MAX_BYTES = 5600 + 232 + 357 + 147 + 96 + 211 + 67 + 131 + 138 + 58 + 485;
+const SCHEMAS_MAX_BYTES = 21000 + 386 + 1421 + 539 + 171 + 1309 + 158 + 756 + 488 + 58 + 1238;
 
 /** Сумма байт всех строк `description` на любой глубине схемы (описания свойств включены). */
 function descriptionBytes(node: unknown): number {
@@ -94,5 +101,14 @@ describe('размер описаний инструмента start_recipe', ()
 
   it(`JSON start_recipe целиком — не больше ${RECIPE_SCHEMAS_MAX_BYTES} байт`, () => {
     expect(Buffer.byteLength(JSON.stringify(START_RECIPE_TOOL))).toBeLessThanOrEqual(RECIPE_SCHEMAS_MAX_BYTES);
+  });
+});
+
+/** Инструменты этапа флоу видит только его сессия, поэтому общие потолки ради них не подняты. */
+describe('размер описаний инструментов этапа флоу', () => {
+  it('описания — не больше 480 байт, JSON схем — не больше 2050', () => {
+    expect(descriptionBytes(FLOW_TOOLS)).toBeLessThanOrEqual(480);
+    expect(Buffer.byteLength(JSON.stringify(FLOW_TOOLS))).toBeLessThanOrEqual(2050);
+    expect(TOOLS.filter(({ name }) => name.startsWith('task_'))).toEqual([]);
   });
 });

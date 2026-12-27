@@ -35,14 +35,14 @@ export interface AutoSleep {
 export type MemoryPressure = 'normal' | 'warn' | 'critical' | 'unknown';
 
 /** Класс запуска для допуска под потолок машины (спека 4.2, «Классы запусков»); очередь движка не касается. */
-export type LaunchClass = 'human' | 'mail' | 'agent' | 'engine';
+export type LaunchClass = 'human' | 'mail' | 'agent';
 
 /** Почему запуск встал в очередь: потолок живых CLI полон или давление памяти `critical`. */
 export type QueueReason = 'machine-limit' | 'memory-critical';
 
 /** Запись очереди машины в карте сессии (спека 4.2, «Очередь»): запуск отложен, процесса и worktree ещё нет. */
 export interface QueuedLaunch {
-  class: Exclude<LaunchClass, 'engine'>;
+  class: LaunchClass;
   /** Вид отложенного запуска — с ним запуск и продолжится. */
   mode: 'launch' | 'resume' | 'new';
   /** `LaunchChoice.by` отложенного запуска: `human`, `wake` или id сессии. */
@@ -53,6 +53,8 @@ export interface QueuedLaunch {
   /** Сколько CLI было живо и зарезервировано в момент постановки, и потолок: для слова «limit 18/18». */
   live: number;
   limit: number | null;
+  /** Шаг движка флоу, который ждёт слота (`LaunchChoice.flowStep`): после очереди допуск сверяет его заново. */
+  flowStep?: string;
 }
 
 /**
@@ -290,6 +292,8 @@ export interface WorkSession {
   origin?: string;
   /** Trusted launch profile for a board session created by a schedule. */
   scheduledAgent?: true;
+  /** ID попытки флоу, которую ведёт сессия: только с `origin: 'flow'`. Запускает и продолжает её один движок. */
+  flowAttempt?: string;
   /** Сессия создана запуском рецепта комнаты: `key` — ключ этого запуска, `row` — строка рецепта, для которой её создали, `at` — когда. По нему считается часовой лимит, и по нему продолжается незавершённый запуск. */
   recipeStart?: { key: string; row: number; at: string };
   /** Сессии, чьи резюме и артефакты попали в бриф. */
@@ -459,25 +463,6 @@ export interface PlanDraft {
   /** Required together for an amendment: the currently accepted identity/revision. */
   id?: string; rev?: number; mode: PlanMode; goal: string; items: PlanItemInput[]; backlog?: string[];
 }
-/** Вход предложения: git-факты и начальное состояние добавляет только хост. */
-export interface AutonomousDraft {
-  budget: AutonomousBudget['limits'];
-  checks: { id: string; item: number; argv: string[]; cwd: string; env: Record<string, string>; inputs: string[]; timeoutMs: number }[];
-  coverage: AutonomousPlan['coverage'];
-}
-
-/**
- * POST /agent/attempts: токен в Authorization: Bearer, актор и работа определяются хостом.
- * Хост повторно проверяет права, режим и rev; возвращает {ok:true,result} либо
- * {ok:false,error:{code,message}}. requestKey — sha256 канонического JSON
- * {roomId, planId: planId ?? null, rev: rev ?? null, text, draft: plan}, вычисленный ядром;
- * он идемпотентен для предложения этой сессии;
- * amendment сохраняет состояние исполнения до принятия человеком, без повторной инициализации.
- */
-export type AttemptChannelRequest =
-  | { action: 'propose-plan'; roomId: string; planId?: string; rev?: number; requestKey: string; text: string; plan: PlanDraft & { autonomous: AutonomousDraft } }
-  | { action: 'submit'; attemptId: string; submissionKey?: string; manifest: Omit<HandoffManifestInput, 'sha'> }
-  | { action: 'verify'; attemptId: string; sha: string; criterion: number; verdict: CheckResult['verdict']; note: string };
 /** Одна сдача пункта плана: что принесли и что ответил проверяющий (или человек при возврате). */
 export interface PlanSubmission {
   n: number; by: string; at: string; evidence: PlanEvidence;
@@ -536,8 +521,6 @@ export interface PlanAttempt {
   log: { at: string; by: string; status: PlanAttempt['status']; note: string | null; op: string | null }[];
 }
 
-/** Модель данных (план автономной комнаты, §2). */
-export type HandoffManifestInput = Omit<HandoffManifest, 'hash'> & { hash?: string };
 export interface HandoffManifest {
   version: 1;
   sha: string | null;                            // null при сдаче; дописывает движок после захвата
@@ -632,7 +615,8 @@ export interface PlanEffect {
 /** Captured completion, then separately prepared file version; never a map/Markdown atomic claim. */
 export interface PlanBacklogIntent {
   key: string; planId: string; rev: number; backlogId: string; completedAt: string;
-  status: 'pending' | 'written' | 'conflict';
+  /** `withdrawn` — карточку в базе человек отозвал у плана: намерение исполнено не будет, карточка не закрывается. */
+  status: 'pending' | 'written' | 'conflict' | 'withdrawn';
   expectedVersion?: string; itemFingerprint?: string;
   code?: 'backlog-conflict' | 'backlog-unavailable';
 }
@@ -716,6 +700,8 @@ export interface Room {
   memberLog?: RoomMembership[];
   /** Номер новейшего письма комнаты при входе участника; рассылки с номером не больше него ему не адресованы (`recipientsOf`). */
   joinedSeq?: Record<string, number>;
+  /** Номер новейшего письма комнаты при переводе из снятого режима: служебные не новее него никого не будят (`wakesNobody`). */
+  retiredSeq?: number;
   /** Кто запустил комнату рецептом: id сессии и ключ рецепта. Удаление сессии `by` поле не трогает. */
   start?: { by: string; key: string };
 }
@@ -743,6 +729,11 @@ export interface Message {
   replyTo?: string;
   /** Письмо человека, переданное помощником (спека 2026-10-14, 7.4). У старых карт поля нет. */
   via?: MessageVia;
+  /**
+   * Написал человек в местном окне (`rooms.send`; этап 4, задача 4.2д): такое письмо одной сессии — его просьба. Ставит
+   * только хост; `from: human` для этого мало — так подписаны и уведомления о составе комнаты, и возврат предложения.
+   */
+  typed?: true;
   /**
    * Отметки прочтения по адресатам: у рассылки комнаты каждый читает сам, и
    * одна отметка на письмо спрятала бы его от тех, кто ещё не прочёл.
@@ -867,6 +858,8 @@ export interface WorkResources {
 
 export interface Work {
   id: string;
+  /** ID задачи, чьи этапы идут в этом Workspace. Такой Workspace скрыт: в списках окна, телефона и агентов его нет. */
+  flowTask?: string;
   title: string;
   goal: string;
   status: WorkStatus;
@@ -992,6 +985,8 @@ export interface WorkIndexEntry {
   title: string;
   status: WorkStatus;
   updatedAt: string;
+  /** Скрытый Workspace задачи (`Work.flowTask`). */
+  flowTask?: string;
 }
 
 export interface WorksIndex {

@@ -18,9 +18,11 @@ export interface ProjectMenuProps {
   bridge: BoardBridge;
   project: BoardProject;
   onOpenFile(projectPath: string): void;
+  /** Перевод задач проекта в базу Parley; без него пункта нет. */
+  onMoveToParley?: ((projectPath: string) => void) | undefined;
 }
 
-export function ProjectMenu({ bridge, project, onOpenFile }: ProjectMenuProps): JSX.Element {
+export function ProjectMenu({ bridge, project, onOpenFile, onMoveToParley }: ProjectMenuProps): JSX.Element {
   const [failed, setFailed] = useState(false);
   const { snapshot, projectPath } = project;
   const choice = snapshot.file.choice;
@@ -68,6 +70,9 @@ export function ProjectMenu({ bridge, project, onOpenFile }: ProjectMenuProps): 
           )}
           <DropdownMenuSeparator />
           <DropdownMenuItem disabled={!snapshot.file.exists} onSelect={() => onOpenFile(projectPath)}>{S.backlog.openFile}</DropdownMenuItem>
+          {onMoveToParley !== undefined && (
+            <DropdownMenuItem data-transition-action="to-db" onSelect={() => onMoveToParley(projectPath)}>{S.board.transition.title.db}</DropdownMenuItem>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

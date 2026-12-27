@@ -88,10 +88,10 @@ function setup() {
       if (fail.submit) throw new Error('queue is broken');
       return real.submit(input);
     },
-    skip: (input: RunInput, reason: string) => {
+    skip: (input: RunInput, reason: string, summary?: string) => {
       dueAtSubmit.push(store.get(input.scheduleId ?? '')?.nextDueAt);
       if (fail.skip) throw new Error('queue is broken');
-      return real.skip(input, reason);
+      return real.skip(input, reason, summary);
     },
     spentMinutes: vi.fn((since: number) => real.spentMinutes(since)),
   };
@@ -119,6 +119,7 @@ function setup() {
     if (fail.family) throw new Error('no provider registry');
     return families.get(provider) ?? null;
   });
+  const runModel = vi.fn<SchedulerDeps['runModel']>(async (_agent, _provider, choice) => choice);
   const limitsNow: { value: ProviderLimits | null } = { value: null };
   const limits = { get: vi.fn<(provider: string) => ProviderLimits | null>(() => limitsNow.value) };
   const pressure: { level: MemoryPressure } = { level: 'normal' };
@@ -140,6 +141,7 @@ function setup() {
     store: guardedStore,
     runs,
     readAgent,
+    runModel,
     family,
     limits,
     pressure: { current: () => ({ level: pressure.level }) },
@@ -151,7 +153,7 @@ function setup() {
   });
 
   return {
-    db, clock, rnd, store, runs, real, scheduler, cards, ready, fakes, execute, log, fail, hold, submitted, dueAtSubmit, agents, readAgent, families, family, limitsNow, limits, pressure, notify, changed,
+    runModel, db, clock, rnd, store, runs, real, scheduler, cards, ready, fakes, execute, log, fail, hold, submitted, dueAtSubmit, agents, readAgent, families, family, limitsNow, limits, pressure, notify, changed,
     add: (patch: Partial<AgentSchedule> = {}): AgentSchedule => {
       const schedule = baseSchedule(patch);
       store.insert(schedule);
@@ -276,6 +278,18 @@ describe('тик полной сессии', () => {
     expect(t.ready).toHaveBeenCalledWith(expect.objectContaining({ provider: 'claude' }), 'own');
     expect(t.cards.start).toHaveBeenCalledWith(expect.objectContaining({ workId: 'w-1', id: 'sch-1', mode: 'own' }), 'parley:watcher', expect.any(Function), 'countdown');
     expect(t.submitted).toEqual([]);
+  });
+
+  it('провайдер не может запустить агента own: плановый запуск записан с причиной, расписание на паузе, не удалено; ручной — отказ без записи', async () => {
+    const t = session('own');
+    t.ready.mockResolvedValue({ reason: 'dispatch-failed', text: 'needs an agent token' });
+    await expect(t.scheduler.runNow('sch-1')).rejects.toThrow('needs an agent token');
+    expect(runsOf(t)).toEqual([]);
+    t.store.update('sch-1', { state: 'active', pauseReason: null });
+    await t.scheduler.tick();
+    expect(runsOf(t)).toMatchObject([{ state: 'skipped', reason: 'provider-not-ready', summary: 'needs an agent token' }]);
+    expect(t.store.get('sch-1')).toMatchObject({ state: 'paused', pauseReason: 'dispatch-failed' });
+    expect(t.cards.start).not.toHaveBeenCalled();
   });
 
   it.each([15, 30, 60])('тикает с интервалом %i минут при полном согласии независимо от старой галочки', async everyMinutes => {
@@ -1464,5 +1478,19 @@ describe('планировщик агентов: таймер', () => {
     t.scheduler.start();
     expect(unref).toHaveBeenCalled();
     t.scheduler.stop();
+  });
+});
+
+describe('модель агента у расписания', () => {
+  it('расписание без своей модели ставит в очередь модель агента, своя модель сильнее', async () => {
+    const t = setup();
+    t.runModel.mockImplementation(async (_agent, _provider, choice) => choice ?? 'agent-model');
+    t.add();
+    t.add({ id: 'sch-2', agent: 'second', model: 'own-model' });
+    t.agents.set('second', agentFile('second', 'hash-1'));
+    await t.scheduler.runNow('sch-1');
+    await t.scheduler.runNow('sch-2');
+    expect(t.runs.list({ scheduleId: 'sch-1' })[0]?.model).toBe('agent-model');
+    expect(t.runs.list({ scheduleId: 'sch-2' })[0]?.model).toBe('own-model');
   });
 });

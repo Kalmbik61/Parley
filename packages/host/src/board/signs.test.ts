@@ -13,7 +13,8 @@ describe('wireSigns', () => {
     const activity = { onChange: (fn: (ref: SessionRef, value: SessionLive) => void) => { listener = fn; return () => { listener = null; }; } };
     const watched: SessionRef = { projectPath: '/p', workId: 'w-1', sessionId: 's-9' };
     const sign = vi.fn();
-    const stop = wireSigns({ activity, dispatcher: { sign }, watched: () => [watched], now: () => 42 });
+    const recheck = vi.fn();
+    const stop = wireSigns({ activity, dispatcher: { sign, need: vi.fn(), recheck }, watched: () => [watched], now: () => 42 });
     const live = { activity: { activity: 'working' } } as unknown as SessionLive;
     listener!({ ...watched, sessionId: 's-8' }, live);
     expect(sign).not.toHaveBeenCalled();
@@ -27,7 +28,8 @@ describe('wireSigns', () => {
     const activity = { onChange: (fn: (ref: SessionRef, value: SessionLive) => void) => { listener = fn; return () => undefined; } };
     const watched: SessionRef = { projectPath: '/p', workId: 'w-1', sessionId: 's-9' };
     const sign = vi.fn();
-    wireSigns({ activity, dispatcher: { sign }, watched: () => [watched], now: () => 1 });
+    const recheck = vi.fn();
+    wireSigns({ activity, dispatcher: { sign, need: vi.fn(), recheck }, watched: () => [watched], now: () => 1 });
     const live = (state: string) => ({ activity: { activity: state }, metrics: null }) as unknown as SessionLive;
     listener!(watched, live('working'));
     listener!(watched, live('working')); // метрики, субагенты
@@ -38,6 +40,28 @@ describe('wireSigns', () => {
     expect(sign).toHaveBeenCalledTimes(2);
     listener!(watched, live('blocked'));
     expect(sign).toHaveBeenCalledTimes(3);
+  });
+
+  it('тик сразу — в конце хода и при смене отказа вендора; начало хода, повтор и чужая сессия его не зовут', () => {
+    let listener: ((ref: SessionRef, value: SessionLive) => void) | null = null;
+    const activity = { onChange: (fn: (ref: SessionRef, value: SessionLive) => void) => { listener = fn; return () => undefined; } };
+    const watched: SessionRef = { projectPath: '/p', workId: 'w-1', sessionId: 's-9' };
+    const recheck = vi.fn();
+    wireSigns({ activity, dispatcher: { sign: vi.fn(), need: vi.fn(), recheck }, watched: () => [watched], now: () => 1 });
+    const live = (state: string, since?: string) => ({ activity: { activity: state, ...(since === undefined ? {} : { failure: { since } }) } }) as unknown as SessionLive;
+    const calls = (state: string, since?: string, ref = watched): number => {
+      recheck.mockClear();
+      listener!(ref, live(state, since));
+      return recheck.mock.calls.length;
+    };
+    expect(calls('working')).toBe(0);
+    expect(calls('unseen')).toBe(1);
+    expect(calls('idle')).toBe(0);
+    expect(calls('idle', 't-1')).toBe(1);
+    expect(calls('idle', 't-1')).toBe(0);
+    expect(calls('idle', 't-2')).toBe(1);
+    expect(calls('working')).toBe(1); // отказ прошёл
+    expect(calls('unseen', 't-3', { ...watched, sessionId: 's-8' })).toBe(0);
   });
 });
 

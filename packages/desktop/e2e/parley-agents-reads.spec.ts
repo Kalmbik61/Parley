@@ -91,14 +91,15 @@ test.describe('Читающий агент на Codex (сквозная приё
     );
     const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
     await expect(workCard).toHaveCount(1, { timeout: 20_000 });
-    await workCard.click();
+    await workCard.locator('[data-work-title]').first().click();
     await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Agents', exact: true }).click();
 
     await window.locator('[data-new-agent]').click();
-    await window.locator('[data-blank-agent]').click();
     const form = window.locator('[data-agent-form="new"]');
     await form.getByLabel('Name', { exact: true }).fill('README reader');
     await form.getByLabel('Instructions', { exact: true }).fill('Read the README and report what the project is.');
+    // Пустой агент открывается обычной сессией; читающий режим выбирают явно.
+    await form.locator('[data-agent-mode="reads"]').click();
     await form.getByRole('checkbox', { name: 'Files' }).check();
     await form.getByRole('button', { name: 'Save', exact: true }).click();
 

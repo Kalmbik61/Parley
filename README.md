@@ -76,9 +76,9 @@ keeps its own folder (`~/.parley/providers/custom-claude-N/`: sign-in, history, 
 link your `CLAUDE.md`, skills and agents. It is a full provider: sessions, rooms, Chat, roles, the
 assistant and `create_session` for agents all work with it, and the status bar shows its own
 limits. When a room participant hits a usage limit, the lead's letter lists the other signed-in
-accounts of the same CLI and the lead asks you before starting a replacement. It needs Claude Code
-2.1.304 or newer; Parley asks `claude auth status` for the sign-in state and does not read the keychain
-or any credential file for it.
+accounts of the same CLI and the lead asks you before starting a replacement. Parley asks
+`claude auth status` for the sign-in state and does not read the keychain or any credential file
+for it.
 
 ## Agents that start on their own
 
@@ -167,7 +167,7 @@ that the sign-in works. Qwen asks for approvals in the terminal; Chat shows "Wai
 terminal". Built-in roles run on it except the read-only ones (Planner and the other read-only roles are
 disabled in the new-session dialog).
 
-Not in this version: several Qwen accounts, keys held by Parley, usage limits, autonomous rooms, the
+Not in this version: several Qwen accounts, keys held by Parley, usage limits, the
 one-shot assistant, starting from the phone, and read-only roles. The custom provider preset that
 routes Alibaba keys through Claude Code is now called "Qwen models in Claude Code (Alibaba key)"; its id and
 your existing providers are unchanged.
@@ -501,11 +501,11 @@ real accounts, Safari/Firefox and physical phones remain unverified.
 - macOS 13 (Ventura) or later, on Apple Silicon or Intel. The Intel build has not been tested
   on an Intel Mac yet.
 - At least one agent CLI, installed and signed in:
-  - Claude Code (`claude`), Codex (`codex`), Qwen Code (`qwen`, 0.27.2 or newer) and/or OpenCode (`opencode`, 2.0.0 or newer). Parley finds
-    them on the `PATH` of your login shell;
-  - GLM needs Claude Code 2.1.287 or newer, an active GLM Coding Plan and a Z.ai API key that
-    you paste into its provider card. The key stays on this Mac.
-  - Grok Build needs the official CLI (`grok` 1.0.97 or newer) and a signed-in account with Grok Build access.
+  - Claude Code (`claude`), Codex (`codex`), Qwen Code (`qwen`) and/or OpenCode (`opencode`). Parley finds
+    them on the `PATH` of your login shell and does not require a minimum version to start a session;
+  - GLM needs Claude Code, an active GLM Coding Plan and a Z.ai API key that you paste into its
+    provider card. The key stays on this Mac.
+  - Grok Build needs the official CLI (`grok`) and a signed-in account with Grok Build access.
 - git in `PATH`; 2.38 or newer to see merge conflicts before you merge.
 - Chat view (optional) needs Claude Code 2.1.286 or newer, Codex 0.160.0 or newer, Qwen Code 0.27.2 or newer, OpenCode 2.2.7 or newer, or Grok Build 1.0.97 or newer. Older versions of Claude Code, Codex, Qwen Code and OpenCode
   can still work in the terminal. Messages delivered to an agent show there as mail cards (Claude Code, Codex and

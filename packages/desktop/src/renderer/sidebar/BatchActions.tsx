@@ -15,6 +15,7 @@
  * автоматического retry нет.
  */
 
+import { openRetiredPlan } from '../lib/retired-mode.js';
 import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import type { ParleyBridge } from '../../shared/bridge.js';
@@ -24,7 +25,7 @@ import { Checkbox } from '../ui/checkbox.js';
 import { ContextMenuItem, ContextMenuLabel, ContextMenuSeparator } from '../ui/context-menu.js';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '../ui/dialog.js';
 import { useHostSupports } from '../lib/capabilities.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import {
   archivePreview,
   batchRoomTargets,
@@ -240,19 +241,25 @@ export function SelectionMenu({ item, children }: { item: SelectionItem; childre
 function SelectionItems({ item, api }: { item: SelectionItem; api: BatchMenuApi }): JSX.Element {
   const ids = useMultiSelectionStore((state) => state.ids);
   const order = useMultiSelectionStore((state) => state.order);
-  const entries = useWorksStore((state) => state.entries);
+  const entries = useWorksStore((state) => listedWorks(state.entries));
   const canSleep = useHostSupports('sessions.stop');
   const canClose = useHostSupports('sessions.close');
   const canArchive = useHostSupports('rooms.archive');
   const targets = batchTargets(ids, order, entries);
   const sleep = canSleep ? eligibleTargets('sleep', targets).length : 0;
   const close = canClose ? eligibleTargets('close', targets).length : 0;
-  const archive = canArchive ? batchRoomTargets(ids, order, entries).length : 0;
+  const rooms = canArchive ? batchRoomTargets(ids, order, entries) : [];
+  const archive = rooms.length;
+  // Комната с незакрытым планом снятого режима не архивируется.
+  const planToClose = rooms.some(({ ref }) => {
+    const map = entries.find((entry) => entry.projectPath === ref.projectPath && entry.map.work.id === ref.workId)?.map;
+    return map !== undefined && openRetiredPlan(map, ref.roomId) !== null;
+  });
   const counts = selectionCounts(ids);
   const origin: SidebarCursor =
     item.kind === 'room' ? { workKey: item.workKey, sessionId: null, roomId: item.id } : { workKey: item.workKey, sessionId: item.id };
-  const action = (name: BatchSessionAction | 'archive', label: string): JSX.Element => (
-    <ContextMenuItem data-batch-action={name} disabled={api.running} onSelect={() => api.open(name, origin)}>
+  const action = (name: BatchSessionAction | 'archive', label: string, blocked = false): JSX.Element => (
+    <ContextMenuItem data-batch-action={name} disabled={api.running || blocked} onSelect={() => api.open(name, origin)}>
       {label}
     </ContextMenuItem>
   );
@@ -262,7 +269,8 @@ function SelectionItems({ item, api }: { item: SelectionItem; api: BatchMenuApi 
       <ContextMenuLabel>{S.sidebar.selectionSummary(counts.sessions, counts.rooms)}</ContextMenuLabel>
       {sleep > 0 ? action('sleep', S.sidebar.batch.sleep(sleep)) : null}
       {close > 0 ? action('close', S.sidebar.batch.close(close)) : null}
-      {archive > 0 ? action('archive', S.sidebar.batch.archive(archive)) : null}
+      {archive > 0 ? action('archive', S.sidebar.batch.archive(archive), planToClose) : null}
+      {planToClose ? <p className="m-0 px-2 py-1 text-xs text-muted-foreground">{S.plans.closeFirst}</p> : null}
       <ContextMenuSeparator />
       <ContextMenuItem data-batch-action="clear" onSelect={() => selectionClear()}>
         {S.sidebar.clearSelection}

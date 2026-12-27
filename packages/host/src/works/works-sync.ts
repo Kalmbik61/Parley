@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { cloneWindowValue, CooperativeWork } from '@parley/core';
 import type { MapCompactMail, WindowWorkEntry } from '@parley/core';
 import {
-  WORKS_SYNC_FEATURE, WORKS_SYNC_PAGE_BYTES, WORKS_SYNC_ENCODED_CACHE_BYTES,
+  FLOW_TASKS_FEATURE, WORKS_SYNC_FEATURE, WORKS_SYNC_PAGE_BYTES, WORKS_SYNC_ENCODED_CACHE_BYTES,
   WORKS_SYNC_PIN_IDLE_MS, WORKS_SYNC_JOURNAL_BYTES, WORKS_SYNC_JOURNAL_COMMITS, encodeLine,
 } from '@parley/protocol';
 import type { Params, WorksMailStateField, WorksMailStateIdentity, WorksMailStatePage, WorksMailStateRecord, WorksMailStateResult, WorksMailStateFailureReason, WorksSyncPage, WorksSyncRecord, WorksSyncResult, WorksSyncResetReason, WorksSyncTransaction, WorksSyncWorkKey } from '@parley/protocol';
@@ -318,10 +318,13 @@ export class WorksSyncHost {
       while (this.cursors.size >= Math.max(1, this.options.maxPins ?? 64)) this.forget(this.cursors.values().next().value!, true);
       const reset = base === 0 || !reader.completed || base < this.floor || base > this.revision;
       const transaction: WorksSyncTransaction = { mode: reset ? 'reset' : 'delta', epoch: this.epoch, base: reset ? 0 : base, target: this.revision };
-      const id = JSON.stringify(transaction);
+      // Скрытые Workspace команд получает только окно, которое умеет не показывать их среди обычных работ.
+      const flow = client.features.has(FLOW_TASKS_FEATURE);
+      const id = JSON.stringify([transaction, flow]);
       let transfer = this.transfers.get(id);
       if (transfer === undefined) {
-        const streams = this.keys.map(key => this.rows.records(key, reset ? -1 : base));
+        const shown = flow ? this.keys : this.keys.filter(key => this.rows.snapshot(key)?.map.work.flowTask === undefined);
+        const streams = shown.map(key => this.rows.records(key, reset ? -1 : base));
         // Удаления работ включаются из снимка tombstone, до следующей публикации/продвижения пола.
         const present = new Set(this.keys.map(keyId));
         const tombstones = this.deletedKeys.filter(row => row.revision > base && !present.has(keyId(row.key))).map(row => ({ kind: 'work-remove', key: row.key }) as WorksSyncRecord);

@@ -3,7 +3,7 @@
  * (подпуть core под файл агентов не выведен, а полный `@parley/core` в окно не тянут): совпадение с core
  * закреплено тестом `agent-draft.test.ts`, который кормит ядро граничными значениями.
  */
-import type { AgentColor, AgentMode } from '@parley/protocol';
+import type { AgentColor, AgentMode, AgentRole } from '@parley/protocol';
 import { recipeFileStem } from '../../shared/recipe-save.js';
 
 export interface AgentDraft { stem: string; name: string; description: string; tools: string[]; instructions: string }
@@ -14,6 +14,8 @@ export interface AgentInitialDraft extends Omit<AgentDraft, 'stem'> {
   mode?: AgentMode | undefined;
   color?: AgentColor | undefined;
   provider?: string | undefined;
+  model?: string | undefined;
+  role?: AgentRole | undefined;
 }
 
 export const AGENT_NAME_MAX = 80;

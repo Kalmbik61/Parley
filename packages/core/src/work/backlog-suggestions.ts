@@ -1,5 +1,5 @@
 import { appendBacklogInTransaction, ensureBacklogIdsInTransaction, parseBacklog, readBacklogLocal, saveBacklogLocal, validateBacklogInput, withBacklogTransaction } from './backlog.js';
-import type { BacklogSuggestion, BacklogTransaction, SuggestionKind } from './backlog.js';
+import type { BacklogSuggestion, BacklogTransaction, SuggestionKind, BacklogWriteOptions } from './backlog.js';
 import { readPreferencesAt } from './project-preferences.js';
 import { SharedStateError, readSharedFile, sharedProjectPaths } from './store.js';
 import type { SharedDiagnostic, SharedWriteOptions } from './store.js';
@@ -7,7 +7,7 @@ import type { SharedDiagnostic, SharedWriteOptions } from './store.js';
 export interface BacklogSuggestionInput {
   kind: SuggestionKind; title: string; details?: string; why: string; workId: string; sessionId: string;
 }
-export interface SuggestionOptions extends SharedWriteOptions { now?: () => Date }
+export interface SuggestionOptions extends BacklogWriteOptions { now?: () => Date }
 export interface BacklogSuggestionResult { status: 'added' | 'pending' | 'duplicate'; id: string; diagnostics: SharedDiagnostic[] }
 const normalizedTitle = (title: string): string => title.trim().toLowerCase();
 const operationId = (id: string): string => `suggestion:${id}`;
@@ -39,11 +39,14 @@ export async function listBacklogSuggestions(projectPath: string, options: Share
   const { state } = await readBacklogLocal(await sharedProjectPaths(projectPath, options));
   return state.suggestions.filter(row => row.status === 'pending');
 }
-export async function suggestBacklog(projectPath: string, input: BacklogSuggestionInput, options: SuggestionOptions = {}): Promise<BacklogSuggestionResult> {
+export function checkSuggestion(input: BacklogSuggestionInput): void {
   validateBacklogInput({ title: input.title, ...(input.details === undefined ? {} : { details: input.details }) });
   if (!['bug', 'debt', 'idea'].includes(input.kind) || typeof input.why !== 'string' || !input.why.trim() ||
       input.why.length > 16_384 || input.why.includes('\0') || !/^w-\d+$/.test(input.workId) || !/^s-\d+$/.test(input.sessionId))
     throw new SharedStateError('suggestions-invalid');
+}
+export async function suggestBacklog(projectPath: string, input: BacklogSuggestionInput, options: SuggestionOptions = {}): Promise<BacklogSuggestionResult> {
+  checkSuggestion(input);
   return withBacklogTransaction(projectPath, options, async tx => {
     await settleAccepted(tx);
     const duplicate = await openDuplicate(tx, input.title, options);
@@ -61,7 +64,7 @@ export async function suggestBacklog(projectPath: string, input: BacklogSuggesti
   });
 }
 export async function acceptBacklogSuggestion(projectPath: string, id: string,
-  edit: { title?: string; details?: string } = {}, options: SharedWriteOptions = {}): Promise<BacklogSuggestionResult> {
+  edit: { title?: string; details?: string } = {}, options: BacklogWriteOptions = {}): Promise<BacklogSuggestionResult> {
   return withBacklogTransaction(projectPath, options, async tx => {
     await settleAccepted(tx);
     const row = tx.state.suggestions.find(item => item.id === id);

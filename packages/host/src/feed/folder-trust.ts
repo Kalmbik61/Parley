@@ -32,17 +32,20 @@ export function recogniseQwenFolderTrust(screen: readonly string[]): FolderTrust
   return menu(title, detail, rows, choices.map(choice => choice.slice(3)), '›');
 }
 
-export function recogniseKimiFolderTrust(screen: readonly string[], cwd: string): FolderTrustMenu | undefined {
+/** Kimi used to ask about the launch folder. 2.10.1 asks about the project: the main checkout (`root`) of the repository. */
+export function recogniseKimiFolderTrust(screen: readonly string[], cwd: string, root = cwd): FolderTrustMenu | undefined {
   const lines = screen.map(line => line.trim()).filter(Boolean);
-  const title = 'Trust this folder?';
-  if (!/^─+$/.test(lines[0] ?? '') || !/^─+$/.test(lines.at(-1) ?? '') || lines[1] !== title ||
-      lines[2] !== '↑↓ navigate · Enter select · Esc exit' || lines[3] !== cwd) return;
+  const title = lines[1] ?? '';
+  const scope = title.match(/^Trust this (folder|project)\?$/)?.[1];
+  const target = scope === 'project' ? root : cwd;
+  if (!/^─+$/.test(lines[0] ?? '') || !/^─+$/.test(lines.at(-1) ?? '') || scope === undefined ||
+      lines[2] !== '↑↓ navigate · Enter select · Esc exit' || lines[3] !== target) return;
   const context = lines.slice(4, -3);
-  if (!context.join(' ').endsWith('Trust is remembered for this folder, including future project config changes. Tool approvals follow your permission settings.')) return;
+  if (!context.join(' ').endsWith(`Trust is remembered for this ${scope}, including future project config changes. Tool approvals follow your permission settings.`)) return;
   const rows = lines.slice(-3, -1);
   const choices = rows.map(line => line.replace(/^❯\s*/, ''));
   if (choices[0] !== 'Trust and continue' || choices[1] !== 'Exit') return;
-  return menu(title, [cwd, ...context].join('\n'), rows, choices, '❯');
+  return menu(title, [target, ...context].join('\n'), rows, choices, '❯');
 }
 
 /** Check ownership, screen identity and highlight between every key. All three native menus bind Esc to their last choice. */

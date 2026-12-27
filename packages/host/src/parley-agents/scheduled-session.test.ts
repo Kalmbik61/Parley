@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { grantTrust, PROVIDERS } from '@parley/core';
@@ -67,10 +68,30 @@ describe('scheduled provider trust', () => {
     const hash = createHash('sha256').update(project).digest('hex').slice(0, 12);
     await writeFile(path.join(dir, `wd_project_${hash}`), JSON.stringify({ root: project, trustedAt: 1 }));
     expect(await scheduledSessionProblem(provider, project)).toBeNull();
-    expect((await scheduledLaunchTrust(provider, project, worktree)).problem?.english).toContain('Trust the project folder');
+    expect(await readdir(dir)).toEqual([`wd_project_${hash}`]);
     await expect(rm(path.join(profile, 'config.toml'))).rejects.toMatchObject({ code: 'ENOENT' });
     await writeFile(path.join(profile, 'config.toml'), '[workspace]\nrequire_trust = false\n');
     expect(await scheduledSessionProblem(provider, worktree)).toBeNull();
+  });
+
+  it('reads Kimi trust from the main checkout, as Kimi does, for a worktree and a subfolder', async () => {
+    const provider = PROVIDERS.kimi;
+    const dir = path.join(process.env.KIMI_CODE_HOME!, 'workspace-trust');
+    const receipt = (folder: string) => path.join(dir,
+      `wd_${path.basename(folder)}_${createHash('sha256').update(folder).digest('hex').slice(0, 12)}`);
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-C', project, ...args]);
+    const copy = path.join(home, 'copy');
+    const nested = path.join(project, 'nested');
+    git('init', '-q');
+    git('commit', '-q', '--allow-empty', '-m', 'base');
+    git('worktree', 'add', '-q', '-b', 'copy', copy);
+    await Promise.all([mkdir(nested), mkdir(dir, { recursive: true })]);
+    await writeFile(receipt(copy), JSON.stringify({ root: copy, trustedAt: 1 }));
+    expect((await scheduledLaunchTrust(provider, project, copy)).problem?.english).toContain('Trust the project folder');
+    await writeFile(receipt(project), JSON.stringify({ root: project, trustedAt: 1 }));
+    expect(await scheduledLaunchTrust(provider, project, copy)).toEqual({ problem: null });
+    expect(await scheduledSessionProblem(provider, nested)).toBeNull();
+    expect(await scheduledLaunchTrust(provider, nested, copy)).toEqual({ problem: null });
   });
 
   it('checks Claude trust in the selected custom profile', async () => {
@@ -103,16 +124,30 @@ describe('scheduled provider trust', () => {
     expect(await readFile(file, 'utf8')).toBe(native);
   });
 
-  it('requires a trusted Grok folder in its existing profile', async () => {
+  it('takes only the trust Grok itself reads: the main checkout in Git, the very folder outside it', async () => {
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-C', cwd, ...args], { stdio: 'ignore' });
+    const [nested, sub, plain, linked] = [path.join(project, 'nested'), path.join(project, 'sub'), path.join(home, 'plain'), path.join(home, 'linked')];
+    await Promise.all([nested, sub, path.join(plain, 'sub')].map(dir => mkdir(dir, { recursive: true })));
+    for (const repository of [project, nested]) {
+      git(repository, 'init', '-q');
+      git(repository, 'commit', '-q', '--allow-empty', '-m', 'base');
+    }
+    git(project, 'worktree', 'add', '-q', '--detach', linked);
     const profile = process.env.GROK_HOME!;
     await mkdir(profile);
-    const file = path.join(profile, 'trusted_folders.toml');
-    const grant = `[folders.${JSON.stringify(project)}]\ntrusted = true\ndecided_at = 1\n`;
-    await writeFile(file, grant);
-    expect(await scheduledSessionProblem(PROVIDERS.grok, project)).toBeNull();
-    expect(await scheduledLaunchTrust(PROVIDERS.grok, project, worktree)).toEqual({ problem: null });
-    expect((await scheduledSessionProblem(PROVIDERS.grok, worktree))?.english).toContain('Trust the project folder');
-    await writeFile(file, `${grant}\n[folders.${JSON.stringify(worktree)}]\ntrusted = false\ndecided_at = 2\n`);
+    // Each row is what `grok inspect` of Grok 1.0.116 says about these folders with these records.
+    const trusted = async (records: Record<string, boolean>) => {
+      await writeFile(path.join(profile, 'trusted_folders.toml'),
+        Object.entries(records).map(([folder, value]) => `[folders.${JSON.stringify(folder)}]\ntrusted = ${value}\ndecided_at = 1\n`).join('\n'));
+      const folders = { project, sub, linked, nested, plain, plainSub: path.join(plain, 'sub') };
+      const open = await Promise.all(Object.entries(folders).map(async ([name, folder]) => (await scheduledSessionProblem(PROVIDERS.grok, folder) === null ? [name] : [])));
+      return open.flat();
+    };
+    expect(await trusted({ [project]: true, [plain]: true })).toEqual(['project', 'sub', 'linked', 'plain']);
+    expect(await trusted({ [home]: true, [sub]: true, [linked]: true })).toEqual([]);
+    expect(await trusted({ [project]: true, [sub]: false, [linked]: false })).toEqual(['project', 'sub', 'linked']);
+    expect(await trusted({ [project]: false, [nested]: true })).toEqual(['nested']);
+    expect(await scheduledLaunchTrust(PROVIDERS.grok, nested, worktree)).toEqual({ problem: null });
     expect((await scheduledLaunchTrust(PROVIDERS.grok, project, worktree)).problem?.english).toContain('Trust the project folder');
   });
 

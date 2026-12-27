@@ -43,8 +43,11 @@ const TABLE: Record<string, Hints> = {
   backlog_list: READ,
   backlog_suggest: WRITE,
   backlog_take: WRITE,
+  give_to_team: WRITE,
   remember: WRITE,
   propose_agent: WRITE,
+  agents_list: READ,
+  agents_change: WRITE,
   memory_read: READ,
   search_history: READ,
   list_roles: READ,
@@ -58,9 +61,6 @@ const TABLE: Record<string, Hints> = {
   create_room: WRITE,
   add_to_room: WRITE,
   archive_room: WRITE,
-  attempt_status: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-  attempt_submit: WRITE,
-  attempt_verify: WRITE,
   propose_decision: WRITE,
   set_room_mode: WRITE,
   plan_update: WRITE,
@@ -196,7 +196,7 @@ describe('аннотации инструментов parley: таблица', (
 
     expect(destructive.map((tool) => tool.name)).toEqual(['close_session']);
     expect(readOnly.map((tool) => tool.name).sort()).toEqual([
-      'attempt_status',
+      'agents_list',
       'backlog_list',
       'get_capacity',
       'get_map',

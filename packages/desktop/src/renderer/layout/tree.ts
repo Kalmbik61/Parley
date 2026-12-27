@@ -598,8 +598,10 @@ function parseTabSpec(value: unknown): TabSpec | null {
     }
     case 'mail':
       return id === 'mail' ? { kind: 'mail', id: 'mail' } : null;
+    // `board` — вкладка доски до Flow: сохранённая раскладка открывается как Flow на том же месте.
     case 'board':
-      return id === 'board' ? { kind: 'board', id: 'board' } : null;
+    case 'flow':
+      return id === value.kind ? { kind: 'flow', id: 'flow' } : null;
     case 'agents':
       return id === 'agents' ? { kind: 'agents', id: 'agents' } : null;
     case 'room':
@@ -657,7 +659,8 @@ function parseLayoutNode(value: unknown): LayoutNode | null {
     if (tabs === null) return null;
     const activeTabId = value.activeTabId;
     if (activeTabId !== null && typeof activeTabId !== 'string') return null;
-    return { type: 'group', id, tabs, activeTabId };
+    const wasBoard = activeTabId === 'board' && tabs.some((tab) => tab.kind === 'flow');
+    return { type: 'group', id, tabs, activeTabId: wasBoard ? 'flow' : activeTabId };
   }
   if (value.type === 'split') {
     const direction = value.direction;

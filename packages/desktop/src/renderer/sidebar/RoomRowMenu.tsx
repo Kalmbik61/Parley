@@ -24,6 +24,7 @@
  * (`isTabAlive` в `layout/persistence.ts`), как вкладки удалённой сессии.
  */
 
+import { useRetiredRoom } from '../lib/retired-mode.js';
 import type { WorkSession } from '@parley/core';
 import { useRef, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
@@ -74,6 +75,8 @@ export function RoomRowMenu({ workKey, projectPath, workId, row, ownerSessions =
   const canSetOwner = useHostSupports('rooms.setOwner');
   const canDelete = useHostSupports('rooms.delete');
   const canArchive = useHostSupports('rooms.archive');
+  // С незакрытым планом снятого режима хост не даст ни архивировать, ни удалить; «Delete…» к тому же успел бы удалить сессии.
+  const planToClose = useRetiredRoom(workKey, room.id).openPlan;
   const canReopen = useHostSupports('rooms.reopen');
   // Панель браузера комнаты (страницы сервиса): пункт паузы есть, только когда в ней есть страницы.
   const browser = useServicePages((state) => state.panels[workKey]?.[ownerKey({ kind: 'room', roomId: room.id })]);
@@ -185,7 +188,7 @@ export function RoomRowMenu({ workKey, projectPath, workId, row, ownerSessions =
               </ContextMenuItem>
             ) : null}
             {!archived && canArchive ? (
-              <ContextMenuItem data-room-action="archive" onSelect={() => setConfirmArchive(true)}>
+              <ContextMenuItem data-room-action="archive" disabled={planToClose} onSelect={() => setConfirmArchive(true)}>
                 {S.sidebar.roomMenu.archiveEllipsis}
               </ContextMenuItem>
             ) : null}
@@ -199,10 +202,11 @@ export function RoomRowMenu({ workKey, projectPath, workId, row, ownerSessions =
             ) : null}
             {(canRename || canSwitch) && canDelete ? <ContextMenuSeparator /> : null}
             {canDelete ? (
-              <ContextMenuItem data-room-action="delete" className={DESTRUCTIVE_ITEM} onSelect={() => setConfirm(true)}>
+              <ContextMenuItem data-room-action="delete" className={DESTRUCTIVE_ITEM} disabled={planToClose} onSelect={() => setConfirm(true)}>
                 {S.sidebar.roomMenu.deleteEllipsis}
               </ContextMenuItem>
             ) : null}
+            {planToClose && (canDelete || canArchive) ? <p data-room-close-first="" className="m-0 px-2 py-1 text-xs text-muted-foreground">{S.plans.closeFirst}</p> : null}
           </SelectionMenu>
         </ContextMenuContent>
       </ContextMenu>

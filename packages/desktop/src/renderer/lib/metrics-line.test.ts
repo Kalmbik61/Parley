@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LiveMetrics } from '@parley/protocol';
-import { formatMetricsLine } from './metrics-line.js';
+import { formatDuration, formatMetricsLine } from './metrics-line.js';
 
 function metrics(patch: Partial<LiveMetrics> = {}): LiveMetrics {
   return {
@@ -102,4 +102,10 @@ describe('formatMetricsLine', () => {
       expect(formatMetricsLine(metrics({ tokensIn: 100, tokensOut: null }))).toBe('↑100 ↓0 · —');
     });
   });
+});
+
+it('длительность округляется до деления на части: без «1h 60m» и «1d 24h»', () => {
+  expect(formatDuration(2 * 3_600_000 - 20_000)).toBe('2h');
+  expect(formatDuration(3_600_000 - 20_000)).toBe('1h');
+  expect(formatDuration(2 * 86_400_000 - 20_000)).toBe('2d');
 });

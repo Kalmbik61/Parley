@@ -18,6 +18,7 @@ export function AgentsSync({ bridge }: { bridge: AgentsBridge }): null {
   const activitySupported = supported && methods.has('agents.activity');
   const schedulesSupported = supported && methods.has('agents.schedules');
   const proposalsSupported = supported && methods.has('agents.proposals');
+  const changesSupported = supported && methods.has('agents.changes');
 
   useEffect(() => {
     useParleyAgentsStore.setState({ supported });
@@ -62,16 +63,22 @@ export function AgentsSync({ bridge }: { bridge: AgentsBridge }): null {
   }, [bridge, proposalsSupported, connections]);
 
   useEffect(() => {
+    if (!changesSupported) { useParleyAgentsStore.getState().clearChanges(); return; }
+    void useParleyAgentsStore.getState().loadChanges(bridge);
+  }, [bridge, changesSupported, connections]);
+
+  useEffect(() => {
     if (!supported) return;
     return bridge.on('agents.changed', event => {
       if (event.what === 'agents') {
         void useParleyAgentsStore.getState().load(bridge);
         if (proposalsSupported) void useParleyAgentsStore.getState().loadProposals(bridge);
       }
+      if (event.what === 'changes' && changesSupported) void useParleyAgentsStore.getState().loadChanges(bridge);
       if (event.what === 'runs' && runsSupported) void useParleyAgentsStore.getState().loadRuns(bridge);
       if ((event.what === 'schedules' || event.what === 'runs') && schedulesSupported) void useParleyAgentsStore.getState().loadSchedules(bridge);
     });
-  }, [bridge, supported, runsSupported, schedulesSupported, proposalsSupported]);
+  }, [bridge, supported, runsSupported, schedulesSupported, proposalsSupported, changesSupported]);
 
   return null;
 }

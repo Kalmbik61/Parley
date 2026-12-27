@@ -14,19 +14,19 @@ import {
   renameHumanRoom,
   reopenHumanRoom,
   resolveRoomProposal,
-  resumeAutonomousPlan,
   sendHumanLetter,
   setHumanRoomLead,
   setHumanRoomOwner,
 } from '../rooms/rooms-service.js';
 import type { SessionsService } from '../sessions/sessions-service.js';
 
-import { ENGINE, HUMAN, updateMap, workExists, setRoomMode, requireOpenRoom, lateDefect,
+import { HUMAN, updateMap, workExists, setRoomMode, liveLead,
   cancelRoomPlan, updatePlanItem, submitPlanItem, verifyPlanItem, capturePlanNotice,
   reservePlanEffects, reconcileRoomPlans, readMap, summarizePlanEffects, PlanConflictError, RoomRuleError } from '@parley/core';
 import type { PlanMethodName, PlanMethodParams, PlanActionResult } from '@parley/protocol';
 import { HostError } from '../errors.js';
 import type { PlanEffectsService } from '../rooms/plan-effects.js';
+import { closeRetiredPlan } from '../rooms/retired-plans.js';
 
 // Журнал задержек (спека диагностики, A4): записи с `op`, только длины и идентификаторы — ни названия комнаты, ни текста письма.
 export const roomsCreate: Handler<'rooms.create'> = async (params, { host }) => {
@@ -41,11 +41,12 @@ export const roomsCreate: Handler<'rooms.create'> = async (params, { host }) => 
   return { roomId };
 };
 
-export const roomsSend: Handler<'rooms.send'> = async (params, { host }) => {
+export const roomsSend: Handler<'rooms.send'> = async (params, { host, client }) => {
   const startedAt = performance.now();
   // Метка окна — мс эпохи: без неё (старое окно) или из будущего (расхождение часов) ожидание не считается.
   const queueMs = params.requestedAt === undefined ? null : Math.max(0, Date.now() - params.requestedAt);
-  const messageId = await sendHumanLetter(params);
+  // Отметка «написал человек в окне» — по роли клиента, не по параметрам: телефон её не получает.
+  const messageId = await sendHumanLetter(params, client.role === undefined ? { typed: true } : {});
   host.log.info('письмо принято', {
     op: 'rooms.send',
     messageId,
@@ -100,13 +101,8 @@ export const roomsResolveProposal: Handler<'rooms.resolveProposal'> = async (par
   messageId: await resolveRoomProposal(params),
 });
 
-export const plansResumeAutonomous: Handler<'plans.resumeAutonomous'> = async params => {
-  await resumeAutonomousPlan(params);
-  return { ok: true };
-};
-
 class NoChange extends Error {}
-export function createPlanHandlers(effects: PlanEffectsService, engine?: Pick<import('../rooms/autonomous-engine.js').AutonomousEngine, 'cancel'>): { [M in PlanMethodName]: Handler<M> } {
+export function createPlanHandlers(effects: PlanEffectsService, sessions: Pick<SessionsService, 'close'>): { [M in PlanMethodName]: Handler<M> } {
   async function mutate<M extends PlanMethodName>(name: M, params: PlanMethodParams<M>): Promise<PlanActionResult> {
     const { projectPath, workId } = params;
     if (!workExists(projectPath, workId)) throw new HostError('not_found', hostText('workspaceUnavailable'));
@@ -116,9 +112,10 @@ export function createPlanHandlers(effects: PlanEffectsService, engine?: Pick<im
         if (name === 'plans.cancel') {
           const input = params as PlanMethodParams<'plans.cancel'>;
           const plan = (await readMap(projectPath, workId)).plans?.find(plan => plan.id === input.planId);
+          // Мимо проверки «Workspace не в архиве» ниже: план снятого режима закрывают и там.
           if (plan?.mode === 'autonomous') {
-            if (!engine) throw new HostError('internal', hostText('engineUnavailable'));
-            await engine.cancel(input);
+            await closeRetiredPlan(input, sessions);
+            throw new NoChange();
           }
         }
         await updateMap(projectPath, workId, (map, letters) => {
@@ -132,7 +129,8 @@ export function createPlanHandlers(effects: PlanEffectsService, engine?: Pick<im
               const source = written.at(-1);
               if (source === undefined) throw new NoChange();
               messageId = source;
-              capturePlanNotice(map, letters, input.roomId, 'mode', source);
+              // Из снятого режима переводят и комнату без живых участников: предупреждать о новом режиме там некого.
+              if (liveLead(map, map.rooms.find(room => room.id === input.roomId)!) !== null) capturePlanNotice(map, letters, input.roomId, 'mode', source);
               break;
             }
             case 'plans.update': {
@@ -145,33 +143,10 @@ export function createPlanHandlers(effects: PlanEffectsService, engine?: Pick<im
             }
             case 'plans.verify': {
               const input = params as PlanMethodParams<'plans.verify'>;
-              const index = map.plans?.findIndex(plan => plan.id === input.planId) ?? -1;
-              const plan = map.plans?.[index];
-              if (plan?.mode === 'autonomous' && input.verdict === 'returned') {
-                if (plan.rev !== input.rev || !['active', 'completing', 'completed'].includes(plan.status)) throw new PlanConflictError();
-                const room = requireOpenRoom(map, plan.roomId);
-                const attempt = plan.autonomous?.attempts.findLast(row => row.item === input.item && row.status === 'integrated');
-                if (!attempt || !input.note.trim()) throw new RoomRuleError('verified attempt and return reason required');
-                const reopened = structuredClone(plan);
-                if (reopened.status === 'completed') {
-                  reopened.status = 'active'; reopened.completedAt = null; reopened.completionSummary = null;
-                }
-                const result = lateDefect(reopened, room, { actor: ENGINE, rev: input.rev, now: new Date().toISOString(), attemptId: attempt.id, reason: input.note });
-                if (plan.status === 'completed') {
-                  if (plan.rev === Number.MAX_SAFE_INTEGER) throw new PlanConflictError();
-                  result.plan.rev++;
-                  result.plan.items.find(item => item.id === input.item)!.log.push({ at: new Date().toISOString(), by: HUMAN, status: 'returned', note: `reopened by human (late defect): rev ${plan.rev} → ${result.plan.rev}; item ${input.item}; ${input.note}` });
-                }
-                map.plans![index] = result.plan;
-                map.rooms[map.rooms.indexOf(room)] = result.room;
-                break;
-              }
               verifyPlanItem(map,letters,input.planId,input.rev,input.item,HUMAN,input.verdict,input.note); break;
             }
             case 'plans.cancel': {
               const input = params as PlanMethodParams<'plans.cancel'>;
-              const plan = map.plans?.find(plan => plan.id === input.planId);
-              if (plan?.mode === 'autonomous' && plan.rev === input.rev && plan.status === 'cancelled') break;
               cancelRoomPlan(map,letters,input.planId,input.rev,HUMAN); break;
             }
           }
@@ -180,7 +155,8 @@ export function createPlanHandlers(effects: PlanEffectsService, engine?: Pick<im
       } catch (error) {
         if (!(error instanceof NoChange)) {
           if (error instanceof PlanConflictError) throw new HostError('conflict', hostText('planChanged'));
-          if (error instanceof RoomRuleError) throw new HostError('bad_request', error.message.startsWith('autonomous-plan-needs-engine-cancel:') ? hostText('cancelAutonomousFirst') : hostText('planActionForbidden'));
+          if (error instanceof HostError) throw error;
+          if (error instanceof RoomRuleError) throw new HostError('bad_request', error.message.startsWith('retired-plan-open:') ? hostText('closeRetiredPlanFirst') : hostText('planActionForbidden'));
           throw new HostError('internal', hostText('planSaveFailed'));
         }
       }

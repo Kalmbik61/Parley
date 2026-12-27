@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
-import type { ParleyAgentsMethodResults } from '@parley/protocol';
+import type { DispatchView, ParleyAgentsMethodResults } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { displayLocale } from '../../shared/app-locale.js';
 import { S } from '../../shared/strings.js';
+import { applyFocusTarget, buildFocusTargetDeps } from '../attention/focus-target.js';
+import { Button } from '../ui/button.js';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog.js';
 import { hostSentence } from './run-text.js';
 import { scheduleResultEntries } from './schedule-text.js';
@@ -12,6 +14,14 @@ interface ScheduleHistoryProps {
   scheduleId: string;
   name: string;
   onClose: () => void;
+}
+
+/** Открывает сессию запуска расписания; `false` — у записи нет сессии или её уже нет. */
+export function openRunSession(row: DispatchView | undefined): boolean {
+  const sessionId = row?.runRef?.split('/')[1];
+  if (row === undefined || sessionId === undefined) return false;
+  const ref = { projectPath: row.workProjectPath, workId: row.workId, sessionId };
+  return applyFocusTarget({ kind: 'session', ref }, buildFocusTargetDeps());
 }
 
 export function ScheduleHistory({ bridge, scheduleId, name, onClose }: ScheduleHistoryProps): JSX.Element {
@@ -43,6 +53,11 @@ export function ScheduleHistory({ bridge, scheduleId, name, onClose }: ScheduleH
                       <p>{entry.source} · {entry.state}</p>
                       <time className="text-xs text-muted-foreground" dateTime={entry.at}>{new Date(entry.at).toLocaleString(displayLocale())}</time>
                       {entry.detail !== '' && <p className="whitespace-pre-wrap break-words text-xs">{entry.detail}</p>}
+                      {(() => {
+                        const row = history?.dispatches.find(row => `card:${row.id}` === entry.key);
+                        return row?.runRef == null ? null : <Button type="button" size="xs" variant="outline" className="mt-1"
+                          onClick={() => { if (openRunSession(row)) onClose(); }}>{L.openSession}</Button>;
+                      })()}
                     </li>
                   ))}
                 </ol>}

@@ -7,6 +7,8 @@ import { useNow } from '../lib/use-now.js';
 import { useHostSupports } from '../lib/capabilities.js';
 import { useProvidersStore } from '../store/providers.js';
 import { useUiStore } from '../store/ui.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
+import { projectName } from '../lib/project-name.js';
 import { Input } from '../ui/input.js';
 import { AgentCard } from './AgentCard.js';
 import type { AgentInitialDraft } from './agent-draft.js';
@@ -38,6 +40,7 @@ const FILTER_ON = 'shrink-0 rounded-md bg-card px-2 py-1 text-sm font-medium sha
 
 export function AgentGallery({ bridge, agents, schedules, canRun, canRunSchedule = false, onViewSchedules, canSchedule, onNew, onRun, onSchedule, onEdit, onDuplicate }: AgentGalleryProps): JSX.Element {
   const providers = useProvidersStore(s => s.providers);
+  const entries = useWorksStore(s => listedWorks(s.entries));
   const lastProvider = useUiStore(s => s.ui.lastProvider);
   const [selectedFilter, setFilter] = useState<Filter>('all');
   const activitySupported = useHostSupports('agents.activity');
@@ -92,6 +95,8 @@ export function AgentGallery({ bridge, agents, schedules, canRun, canRunSchedule
       provider: detail.provider,
       tools: detail.tools,
       instructions: detail.instructions,
+      ...(detail.model === undefined ? {} : { model: detail.model }),
+      ...(detail.role === undefined ? {} : { role: detail.role }),
     };
     onDuplicate(draft);
   };
@@ -129,6 +134,7 @@ export function AgentGallery({ bridge, agents, schedules, canRun, canRunSchedule
           />
         </span>
       </div>
+      <p className="text-xs text-muted-foreground">{A.libraryHint}</p>
       {filtered.length === 0 && agents.length > 0 && (
         <p className="text-sm text-muted-foreground">{A.noResults}</p>
       )}
@@ -136,15 +142,17 @@ export function AgentGallery({ bridge, agents, schedules, canRun, canRunSchedule
         {filtered.map((agent) => {
           const agentSchedules = schedules?.filter(schedule => schedule.agent === agent.stem) ?? [];
           const timers = agentSchedules.filter(schedule => schedule.kind === 'timer');
-          const firstSchedule = timers[0] ?? agentSchedules[0];
-          const timing = schedules === null ? null : timers.length > 1 ? A.card.scheduleCount(timers.length)
-            : firstSchedule === undefined ? A.card.noSchedule : scheduleWhenText(firstSchedule);
+          // Расписание по работам: «работа · когда»; у расписания без работы — имя проекта.
+          const lines = schedules === null ? null : agentSchedules.length === 0 ? [A.card.noSchedule] : agentSchedules.map(schedule => {
+            const work = entries.find(row => row.projectPath === schedule.projectPath && row.map.work.id === schedule.workId)?.map.work.title;
+            return `${work ?? projectName(schedule.projectPath)} · ${scheduleWhenText(schedule)}`;
+          });
           return (
             <AgentCard
               key={agent.id}
               agent={agent}
               providerId={agent.provider || providerForMode(providers, agent.mode, undefined, lastProvider)}
-              scheduleText={timing}
+              scheduleLines={lines}
               activityState={latestActivity.get(agent.stem)}
               timers={schedules === null ? null : timers}
               now={now}

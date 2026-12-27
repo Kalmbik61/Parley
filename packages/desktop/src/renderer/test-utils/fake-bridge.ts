@@ -1106,6 +1106,7 @@ export function createFakeBridge(): FakeBridge {
       },
       chooseFolder: async () => null,
       chooseFiles: async () => chosenFiles,
+      fileFacts: async (paths: string[]) => paths.map(path => ({ path, size: 1, mtimeMs: 1 })),
       version: async () => appVersion,
       checkForUpdates: async () => checkForUpdatesResult,
       aboutInfo: async () => ({

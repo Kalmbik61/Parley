@@ -103,6 +103,7 @@ import {
 } from '../layout/dnd.js';
 import { resolveCardDrop, resolveSidebarDrop } from '../layout/dnd-sidebar.js';
 import { useDragStore } from '../layout/drag-store.js';
+import { FLOW_AUTO_SCROLL } from '../flow/FlowDrag.js';
 import { setDropPreview } from '../layout/DropIndicator.js';
 import { tabId } from '../layout/ids.js';
 import { tabMeta } from '../layout/tab-meta.js';
@@ -134,7 +135,7 @@ import { terminalSurfaces } from '../terminal/surface-registry.js';
 import { useNoticesStore } from '../store/notices.js';
 import { useUiStore } from '../store/ui.js';
 import { useDictationStore } from '../voice/dictation-store.js';
-import { orderedWorks, useWorksStore } from '../store/works.js';
+import { orderedWorks, useWorksStore, listedWorks } from '../store/works.js';
 import { ErrorBoundary } from './ErrorBoundary.js';
 import { Landing } from './Landing.js';
 import { Resizer } from './Resizer.js';
@@ -283,7 +284,8 @@ const LayoutPersistence = memo(function LayoutPersistence({ bridge }: { bridge: 
   const worksLoaded = useWorksStore((state) => !state.loading);
   const uiLoaded = useUiStore((state) => state.uiLoaded);
   const visibleOrder = useSidebarSectionsStore(
-    useShallow((state) => (uiLoaded && state.entries === entries ? visibleWorkOrder(state.sections) : null)),
+    // Секции посчитаны по списку без скрытых рабочих пространств команды — с ним и сверяемся.
+    useShallow((state) => (uiLoaded && state.entries === listedWorks(entries) ? visibleWorkOrder(state.sections) : null)),
   );
   // Состав снимка — все работы, с архивными и скрытыми; порядок создания — только для
   // устойчивости списка `retainLayouts`.
@@ -390,6 +392,7 @@ export function AppShell({ bridge, status, fontFamily, fontSize }: AppShellProps
   // Один объект на мост: он уходит пропом в `memo`-контейнеры работ (9.3b), новый литерал на рендер их перерисовывал бы.
   const sendDeps: SendWithToastDeps = useMemo(() => ({ bridge, session: sessionOf, openSession: openSessionTab }), [bridge]);
   const [dragging, setDragging] = useState<string | null>(null);
+  const dragItem = useDragStore(state => state.item);
 
   const handleDragStart = (event: DragStartEvent): void => {
     const item = dragItemOf(event.active.data.current);
@@ -695,16 +698,19 @@ export function AppShell({ bridge, status, fontFamily, fontSize }: AppShellProps
   // становится активной (id `mail` общий на раскладку), затем вкладка
   // открывается в её раскладке.
   const handleOpenMail = (key: string): void => openTabInWork(key, { kind: 'mail', id: tabId.mail() });
-  // Доска одна на работу, как почта. С путём проекта (меню секции) сначала ставится фильтр доски; без активной работы — ничего.
+  // Вкладка Flow с доской одна на работу, как почта. С путём проекта (меню секции) сначала ставится фильтр доски.
+  // Вкладкам Flow и Agents нужна работа: без выбранной берётся первая из списка.
+  const workForTab = (): string | null =>
+    useLayoutStore.getState().activeWorkKey ?? visibleWorkOrder(useSidebarSectionsStore.getState().sections)[0] ?? null;
   const handleOpenBoard = (projectPath?: string): void => {
-    const key = useLayoutStore.getState().activeWorkKey;
-    if (key === null) return;
+    const key = workForTab();
+    if (key === null) return void toast(S.sidebar.needsWork);
     if (projectPath !== undefined) useBoardStore.getState().setFilter({ kind: 'project', path: projectPath });
-    openTabInWork(key, { kind: 'board', id: tabId.board() });
+    openTabInWork(key, { kind: 'flow', id: tabId.flow() });
   };
   const handleOpenAgents = (): void => {
-    const key = useLayoutStore.getState().activeWorkKey;
-    if (key === null) return;
+    const key = workForTab();
+    if (key === null) return void toast(S.sidebar.needsWork);
     openTabInWork(key, { kind: 'agents', id: tabId.agents() });
   };
   const handleOpenRoom = (key: string, roomId: string): void => openTabInWork(key, { kind: 'room', id: tabId.room(roomId), roomId });
@@ -840,7 +846,7 @@ export function AppShell({ bridge, status, fontFamily, fontSize }: AppShellProps
               (item.taken !== undefined && item.taken !== taken)) throw new Error('The backlog item changed.');
           // An unchanged same-target marker may have committed before its reply was lost.
           if (item.taken === taken) return;
-          await bridge.call('backlog.take', { projectPath: context.projectPath, id: context.id, version: snapshot.version, target });
+          await bridge.call('backlog.take', { projectPath: context.projectPath, id: context.id, version: snapshot.version, target, commandId: crypto.randomUUID() });
         }}
         onOpenChange={(open) => {
           if (!open) closeNewSessionDialog();
@@ -869,6 +875,7 @@ export function AppShell({ bridge, status, fontFamily, fontSize }: AppShellProps
   return (
     <DndContext
       sensors={sensors}
+      autoScroll={dragItem?.kind === 'card' && dragItem.flow !== undefined ? FLOW_AUTO_SCROLL : true}
       collisionDetection={layoutCollision(activeWorkKey, (item) => item.kind === 'card' || (canSend && acceptsTerminal(item)))}
       onDragStart={handleDragStart}
       onDragMove={handleDragMove}

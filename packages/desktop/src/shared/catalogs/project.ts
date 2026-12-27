@@ -257,7 +257,7 @@ const en = {
     invalidOption: (file: string, reason: string): string => `${file} · ${reason}`,
     reason: {
       'invalid-id': 'Invalid file name', 'missing-frontmatter': 'No header block', 'invalid-yaml': 'Not valid YAML',
-      'invalid-schema': 'Unknown or invalid field', 'invalid-role': 'Invalid role', 'invalid-count': 'Invalid count',
+      'invalid-schema': 'Unknown or invalid field', 'retired-mode': 'The Autonomous mode was removed, choose another', 'invalid-role': 'Invalid role', 'invalid-count': 'Invalid count',
       'invalid-lead': 'Needs exactly one lead', 'too-few-agents': 'Needs at least two agents', 'invalid-utf8': 'Not valid UTF-8',
       'file-too-large': 'File is too large', unreadable: 'File could not be read', 'discovery-limit': 'Too many recipe files',
     } as Record<string, string>,
@@ -535,7 +535,7 @@ const ru = {
     loadFailed: 'Не удалось загрузить сценарии.', invalidOption: (file, reason) => `${file} · ${reason}`,
     reason: {
       'invalid-id': 'Недопустимое имя файла', 'missing-frontmatter': 'Нет блока метаданных', 'invalid-yaml': 'Некорректный YAML',
-      'invalid-schema': 'Неизвестное или некорректное поле', 'invalid-role': 'Некорректная роль', 'invalid-count': 'Некорректное количество',
+      'invalid-schema': 'Неизвестное или некорректное поле', 'retired-mode': 'Режим Autonomous удалён, выберите другой', 'invalid-role': 'Некорректная роль', 'invalid-count': 'Некорректное количество',
       'invalid-lead': 'Нужен ровно один ведущий', 'too-few-agents': 'Нужно не менее двух агентов',
       'invalid-utf8': 'Некорректный UTF-8', 'file-too-large': 'Файл слишком большой',
       unreadable: 'Не удалось прочитать файл', 'discovery-limit': 'Слишком много файлов сценариев',

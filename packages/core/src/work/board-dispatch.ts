@@ -48,7 +48,7 @@ export type DispatchReason =
   | 'limit-hour' | 'limit-alive' | 'limit-work' | 'spacing'
   | 'start-failed' | 'provider-unavailable' | 'role-missing' | 'recipe-gone' | 'taken-elsewhere' | 'card-gone' | 'work-unavailable'
   | 'session-closed' | 'room-archived'
-  | 'reported-failed' | 'cannot-wake' | 'silent' | 'room-no-lead' | 'plan-cancelled'
+  | 'reported-failed' | 'cannot-wake' | 'silent' | 'room-no-lead' | 'plan-cancelled' | 'vendor-error'
   | 'done-without-card' | 'overdue' | 'waited-too-long' | 'attempts-used' | 'retries-used' | 'return-failed'
   | 'previous-run-open'
   // Агент `own` (Р10): вопрос человеку — остановка; предел времени; захват и публикация; сон или пробуждение.
@@ -80,7 +80,9 @@ export interface DispatchRow {
   startAt: string;
   attempts: number; // начатых попыток этого Delegate
   retries: number; // повторов внутри текущей попытки
-  returnTo: { state: 'waiting' | 'cancelled' | 'failed'; reason: DispatchReason | null } | null; // только у returning
+  // Только у returning. `attempts` — номер попытки после отката: до его конца по прежнему номеру ищется созданное.
+  // `stuck` — запуск не останавливается дольше минуты, человеку об этом уже сказано.
+  returnTo: { state: 'waiting' | 'cancelled' | 'failed'; reason: DispatchReason | null; attempts?: number; stuck?: DispatchText } | null;
   returnTries: number; // попыток вернуть карточку
   seenResult: string | null;
   seenSummaryHash: string | null; // последнее увиденное в строке сессии
@@ -99,6 +101,11 @@ export interface DispatchRow {
   /** Итог `own`: ветка проекта (или `refs/parley/…` при `branch-exists`) и число изменённых файлов. */
   branch: string | null;
   filesChanged: number | null;
+  /**
+   * Резерв задачи (`task_runs`), если проект хранит карточки в базе; `null` — проект на файлах. У `rule:review` — чужой:
+   * назначение, чью работу проверяют. ID однозначно задаёт поколение назначения.
+   */
+  taskRunId?: string | null;
 }
 
 export type CardText = Parameters<typeof boardCardMessage>[0];
@@ -213,6 +220,10 @@ export interface RunObservation {
     summaryFirstLine: string;
     wakeBlockedSince: string | null;
     waitsForHuman: boolean;
+    /** Ошибка вендора, на которой кончился последний ход. */
+    failure?: { since: string; text: string } | null;
+    /** После записанной ошибки сессия снова работает или уже окончила ход без неё. */
+    recovered?: boolean;
   } | null;
   room: {
     archived: boolean;
@@ -227,10 +238,11 @@ export type RunVerdict =
   | { kind: 'keep'; seenAt: number | null }
   | { kind: 'done' }
   | { kind: 'review-without-card' }
+  | { kind: 'resumed' }
   | { kind: 'dead'; reason: 'session-closed' | 'room-archived'; returnCard: boolean }
   | {
       kind: 'needs-you';
-      reason: 'reported-failed' | 'cannot-wake' | 'silent' | 'room-no-lead' | 'plan-cancelled';
+      reason: 'reported-failed' | 'cannot-wake' | 'silent' | 'room-no-lead' | 'plan-cancelled' | 'vendor-error';
       detail: string;
     }
   | { kind: 'cancelled' };
@@ -262,10 +274,10 @@ export function runVerdict(row: DispatchRow, seen: RunObservation, now: number):
   // 5. Ждёт человека, но карточку не двигает.
   const ackAt = ms(row.ackAt);
   const needsYou = (
-    reason: 'reported-failed' | 'cannot-wake' | 'silent' | 'room-no-lead' | 'plan-cancelled',
+    reason: 'reported-failed' | 'cannot-wake' | 'silent' | 'room-no-lead' | 'plan-cancelled' | 'vendor-error',
     detail = '',
   ): RunVerdict =>
-    row.state === 'needs-you' && row.reason === reason
+    row.state === 'needs-you' && row.reason === reason && (reason !== 'vendor-error' || row.detail === detail)
       ? { kind: 'keep', seenAt: null }
       : { kind: 'needs-you', reason, detail };
   if (session?.result === 'failed') {
@@ -281,6 +293,13 @@ export function runVerdict(row: DispatchRow, seen: RunObservation, now: number):
   }
   if (room !== null && !room.liveLead) return needsYou('room-no-lead');
   if (room?.plan === 'cancelled') return needsYou('plan-cancelled');
+  if (session?.failure != null) {
+    const at = ms(session.failure.since);
+    if (at !== null && (ackAt === null || at > ackAt)) return needsYou('vendor-error', session.failure.text);
+  } else if (row.state === 'needs-you' && row.reason === 'vendor-error') {
+    // Ошибка пропала сама (перезапуск хоста, сон сессии) — текст остаётся, пока сессия не начнёт новый ход.
+    return session?.recovered === true ? { kind: 'resumed' } : { kind: 'keep', seenAt: null };
+  }
   // 6. Ожидание человека не тикает аренду.
   if (session?.waitsForHuman === true) return { kind: 'keep', seenAt: now };
   // 7. Новый отчёт — признак жизни; иначе тишина.

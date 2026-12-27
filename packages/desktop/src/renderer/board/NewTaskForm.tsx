@@ -19,9 +19,12 @@ export interface NewTaskFormProps {
   /** Сколько раз нажали Dictate, пока форма открыта: каждое нажатие включает диктовку в этой же форме, 0 — без неё. */
   dictate: number;
   onClose(): void;
+  /** Проект, чьи задачи ещё в файлах: команда с ним не работает, пока человек не переведёт их в Parley. */
+  filesProject?: string | undefined;
+  onMoveToParley?: ((projectPath: string) => void) | undefined;
 }
 
-export function NewTaskForm({ bridge, projects, defaultPath, dictate, onClose }: NewTaskFormProps): JSX.Element {
+export function NewTaskForm({ bridge, projects, defaultPath, dictate, onClose, filesProject, onMoveToParley }: NewTaskFormProps): JSX.Element {
   const [title, setTitle] = useState('');
   const [details, setDetails] = useState('');
   const [projectPath, setProjectPath] = useState<string>(defaultPath ?? NO_PROJECT);
@@ -114,6 +117,12 @@ export function NewTaskForm({ bridge, projects, defaultPath, dictate, onClose }:
           <option key={project.key} value={project.projectPath}>{project.title}</option>
         ))}
       </select>
+      {filesProject !== undefined && projectPath === filesProject && onMoveToParley !== undefined && (
+        <div className="flex flex-wrap items-center gap-2" data-team-needs-parley="">
+          <span className="min-w-0 flex-[1_1_180px] text-xs text-muted-foreground">{S.board.transition.teamNeeds}</span>
+          <button type="button" className="rounded-md px-2 py-1 text-xs hover:bg-accent" onClick={() => onMoveToParley(filesProject)}>{S.board.transition.teamMove}</button>
+        </div>
+      )}
       {failed && <p role="alert" className="text-xs text-destructive">{S.board.failed}</p>}
       <div className="flex justify-end gap-2">
         <button type="button" className="rounded-md px-2 py-1 hover:bg-accent" onClick={onClose}>{S.board.cancel}</button>

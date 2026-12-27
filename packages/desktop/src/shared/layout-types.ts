@@ -55,7 +55,7 @@ export type TabSpec =
   // view: нет поля — умолчание по сессии (`renderer/lib/feed-view.ts`); есть — выбор человека переключателем.
   | { kind: 'terminal'; id: string; sessionId: string; view?: TerminalView }
   | { kind: 'mail'; id: 'mail' }
-  | { kind: 'board'; id: 'board' }
+  | { kind: 'flow'; id: 'flow' }
   | { kind: 'agents'; id: 'agents' }
   | { kind: 'room'; id: string; roomId: string; view?: 'board' }
   // commit: null — все изменения ветки, иначе один коммит.

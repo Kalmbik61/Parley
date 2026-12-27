@@ -14,13 +14,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { create } from 'zustand';
 import type { WindowWorkEntry } from '@parley/core';
-import { refKey } from '@parley/protocol';
 import { sameWorkAttention, workAttention, type WorkAttention } from '../attention/derive.js';
 import { workKey } from '../lib/tree-order.js';
-import { builderHiddenKey, useParleyAgentsStore } from '../parley-agents/agents-store.js';
 import { useActivityStore } from '../store/activity.js';
 import { useUiStore } from '../store/ui.js';
-import { useWorksStore } from '../store/works.js';
+import { useWorksStore, listedWorks } from '../store/works.js';
 import { buildSections, isLiveOwnSession, type SidebarSection } from './sort.js';
 import { useDeferredOrder } from './use-deferred-order.js';
 
@@ -52,11 +50,9 @@ export function useSidebarAttention(): Record<string, WorkAttention> {
 }
 
 /** Скрытые сессии не попадают в строки и счётчики. */
-export function sidebarEntry(entry: WindowWorkEntry, hiddenSession: string | null): WindowWorkEntry {
-  const sessions = entry.map.sessions.filter((session) =>
-    !isLiveOwnSession(session) &&
-    (hiddenSession === null || refKey({ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }) !== hiddenSession),
-  );
+export function sidebarEntry(entry: WindowWorkEntry): WindowWorkEntry {
+  // Сессии запусков по расписанию открывают из блока Scheduled agents или из истории, а не из общего списка.
+  const sessions = entry.map.sessions.filter((session) => !isLiveOwnSession(session) && session.scheduledAgent !== true);
   return sessions.length === entry.map.sessions.length ? entry : { ...entry, map: { ...entry.map, sessions } };
 }
 
@@ -68,11 +64,9 @@ export function sidebarEntry(entry: WindowWorkEntry, hiddenSession: string | nul
  * хватает `getState()`.
  */
 export function useSidebarSectionsSync(): SidebarSection[] {
-  const entries = useWorksStore((state) => state.entries);
+  const entries = useWorksStore((state) => listedWorks(state.entries));
   const byRef = useActivityStore((state) => state.byRef);
-  // Сессия, что пишет агента из «Describe it», своей строкой не показывается и в счётчики не входит.
-  const hiddenSession = useParleyAgentsStore(builderHiddenKey);
-  const listed = useMemo(() => entries.map((entry) => sidebarEntry(entry, hiddenSession)), [entries, hiddenSession]);
+  const listed = useMemo(() => entries.map(sidebarEntry), [entries]);
   const pinned = useUiStore((state) => state.ui.pinnedWorks);
   const collapsed = useUiStore((state) => state.ui.collapsedProjects);
   const showDone = useUiStore((state) => state.ui.showDoneWorks);

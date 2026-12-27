@@ -54,6 +54,18 @@ describe('observeRun', () => {
     expect(observeRun(row, { cards, map, activity: undefined, lastSignAt: null }).session?.waitsForHuman).toBe(false);
   });
 
+  it('отказ вендора переносится, без текста — его код; работа или новый конец хода — recovered', () => {
+    const { map, cards, row } = fixture();
+    const see = (activity: object) => observeRun(row, { cards, map, activity: { activity } as unknown as SessionLive, lastSignAt: null }).session;
+    const failure = { since: iso(NOW), error: 'server_error', text: 'API Error: 500', turnId: null };
+    expect(see({ activity: 'unseen', turnEndedAt: null, failure })).toMatchObject({ failure: { since: iso(NOW), text: 'API Error: 500' }, recovered: false });
+    expect(see({ activity: 'unseen', turnEndedAt: null, failure: { ...failure, text: '' } })?.failure?.text).toBe('server_error');
+    expect(see({ activity: 'working', turnEndedAt: null })).toMatchObject({ failure: null, recovered: true });
+    expect(see({ activity: 'idle', turnEndedAt: iso(NOW) })?.recovered).toBe(true);
+    expect(see({ activity: 'idle', turnEndedAt: iso(NOW - 90_000) })?.recovered).toBe(false);
+    expect(observeRun(row, { cards, map, activity: undefined, lastSignAt: null }).session).toMatchObject({ failure: null, recovered: false });
+  });
+
   it('wakeBlocked переносится', () => {
     const { map, session, cards, row } = fixture();
     map.sessions.find((candidate) => candidate.id === session.id)!.wakeBlocked = { since: iso(NOW - 5_000), reason: 'x' };

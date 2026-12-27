@@ -54,7 +54,7 @@ export function CardRunDetails({ item, agentName, sourceLabel, onClose }: CardRu
   return (
     <article className="flex h-full min-h-0 min-w-0 flex-col gap-2 p-(--space-3)" data-card-run-details={item.id}>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-        <Button type="button" size="sm" variant="ghost" onClick={onClose}><ArrowLeft aria-hidden />{R.details.back}</Button>
+        <Button type="button" size="sm" variant="ghost" className="@min-[690px]/runs:hidden" onClick={onClose}><ArrowLeft aria-hidden />{R.details.back}</Button>
         {sessionRef !== undefined && <Button type="button" size="sm" onClick={() => {
           if (!applyFocusTarget({ kind: 'session', ref: sessionRef }, buildFocusTargetDeps())) toast(S.notifications.targetGone);
         }}>{C.openSession}<ArrowUpRight aria-hidden /></Button>}

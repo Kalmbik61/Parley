@@ -318,3 +318,18 @@ describe('кнопка «Delegate…» на карточке', () => {
     expect(screen.getByText(S.board.dispatch.delegateTitle)).toBeTruthy();
   });
 });
+
+describe('DelegateDialog: модель', () => {
+  it('по умолчанию модель агента с названием; свой id уходит в delegate', async () => {
+    answers['agents.list'] = { dir: '/agents', invalid: [], modesReady: ['reads', 'session'], agents: [{ ...agent('my-role', 'Build Helper', 'session', 'claude'), model: 'opus' }] };
+    answers['providers.list'] = { providers: [{ id: 'claude', label: 'Claude', available: true, takesModel: true, models: [{ id: 'opus', label: 'Opus' }],
+      agentModes: { reads: { ok: true }, session: { ok: true }, own: { ok: true } } }] };
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: /Build Helper/ }));
+    const model = screen.getByLabelText(S.parleyAgents.runs.form.model) as HTMLInputElement;
+    expect(model.placeholder).toBe(S.parleyAgents.runs.form.modelAsAgent('Opus'));
+    fireEvent.change(model, { target: { value: 'my-own-model' } });
+    await go();
+    expect(delegateCall()?.[1]).toMatchObject({ provider: 'claude', model: 'my-own-model' });
+  });
+});

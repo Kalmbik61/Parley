@@ -73,7 +73,7 @@ export interface SessionIndex {
      * объект с полями, как в логе), `message` — текст ошибки (пустой, если лог его не назвал). Описывает только
      * это событие: следующее событие хода записывается без неё.
      */
-    error?: { info: unknown; message: string };
+    error?: { info: unknown; message: string; turnId?: string };
   };
   /**
    * Самый ранний вызов code mode Codex (`exec` или `wait`) без вывода после последнего конца хода. `yieldMs` —

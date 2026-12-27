@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
-import { grokSubscriptionEnv } from '@parley/core';
+import { grokBlanketAllows, grokSubscriptionEnv } from '@parley/core';
 import { HostError } from '../errors.js';
 import type { PtyLaunch } from '../pty/pty-process.js';
 import type { GrokMcpServer } from './transport.js';
@@ -20,6 +20,9 @@ interface NativeOptions {
   rules?: string;
   /** A trusted guest: the TUI approves every tool call itself. */
   alwaysApprove?: true;
+  /** A flow stage that asks. The flag beats `[ui] permission_mode` of the human's config; only Parley's own tools never ask. */
+  ask?: true;
+  model?: string;
   /** Lean launch: keeps the project's Cursor-compatible MCP configs (`.cursor/mcp.json`) out of the TUI. */
   lean?: boolean;
 }
@@ -50,6 +53,11 @@ export async function prepareGrokTerminal(options: NativeOptions): Promise<Nativ
     await writeFile(join(temporaryHome, '.claude.json'), JSON.stringify({
       mcpServers: { parley: { command: mcp.command, args: mcp.args, env: values } },
     }), { mode: 0o600, flag: 'wx' });
+    // Grok reads Claude rules of its HOME, and there `ask` beats `allow` of any other file. No flag adds an `ask` rule.
+    if (options.ask === true) {
+      await mkdir(join(temporaryHome, '.claude'), { mode: 0o700 });
+      await writeFile(join(temporaryHome, '.claude', 'settings.json'), JSON.stringify({ permissions: { ask: await grokBlanketAllows(profile, cwd) } }), { mode: 0o600, flag: 'wx' });
+    }
   } catch {
     await dispose().catch(() => {});
     throw new HostError('internal', 'Could not prepare the private Grok Terminal profile.');
@@ -60,6 +68,8 @@ export async function prepareGrokTerminal(options: NativeOptions): Promise<Nativ
   const args = ['--no-auto-update', '--leader-socket', socket, bind === 'new' ? '--session-id' : '--resume', sessionId];
   if (options.rules) args.push('--rules', options.rules);
   if (options.alwaysApprove === true) args.push('--always-approve');
+  if (options.ask === true) args.push('--permission-mode', 'default', '--allow', 'MCPTool(parley__*)');
+  if (options.model !== undefined) args.push('--model', options.model);
   return {
     launch: { cwd, command, args, env, provider: 'grok', grokTerminal: true },
     socket,

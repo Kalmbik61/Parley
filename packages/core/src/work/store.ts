@@ -349,6 +349,11 @@ export async function retryLocked<T>(lockTimeoutMs: number | undefined, attempt:
   }
 }
 
+/** Одна транзакция записи на соединении вызывающего; чужой замок ждётся, не усыпляя цикл событий (`retryLocked`). */
+export function writeLocked<T>(db: DatabaseSync, body: () => T, lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS): Promise<T> {
+  return retryLocked(lockTimeoutMs, (sliceMs) => writeTransaction(db, lockTimeoutMs, body, sliceMs));
+}
+
 /** Чтение нескольких запросов с одного снимка базы; внутри уже открытой транзакции (запись, переезд) своей не открывает. */
 export function readTransaction<T>(db: DatabaseSync, body: () => T): T {
   if (db.isTransaction) return body();
@@ -856,7 +861,7 @@ export async function deleteWorkFiles(
 function listWorks(db: DatabaseSync): WorkIndexEntry[] {
   const rows = sql(
     db,
-    'SELECT project_path, id, title, status, updated_at FROM works ORDER BY rowid',
+    "SELECT project_path, id, title, status, updated_at, json_extract(work_json, '$.flowTask') AS flow_task FROM works ORDER BY rowid",
   ).all();
   return rows.map((row) => ({
     id: String(row['id']),
@@ -864,6 +869,7 @@ function listWorks(db: DatabaseSync): WorkIndexEntry[] {
     title: String(row['title']),
     status: String(row['status']) as WorkStatus,
     updatedAt: String(row['updated_at']),
+    ...(row['flow_task'] === null ? {} : { flowTask: String(row['flow_task']) }),
   }));
 }
 
@@ -982,6 +988,15 @@ function savePrunedCopy(entry: WorkIndexEntry): { version: number; incarnation: 
 export interface NewWork {
   title: string;
   goal?: string;
+  /** Скрытый Workspace этой задачи (`Work.flowTask`). */
+  flowTask?: string;
+}
+
+/** Скрытый Workspace задачи; `null` — его ещё нет. */
+export function flowWorkId(projectPath: string, taskId: string): string | null {
+  const row = sql(storeDb(), `SELECT id FROM works WHERE project_path = ? AND json_extract(work_json, '$.flowTask') = ? ORDER BY rowid LIMIT 1`)
+    .get(projectPath, taskId);
+  return row ? String(row['id']) : null;
 }
 
 /**
@@ -1004,6 +1019,7 @@ export async function createWork(
       status: 'active',
       createdAt: at,
       updatedAt: at,
+      ...(init.flowTask === undefined ? {} : { flowTask: init.flowTask }),
     },
     sessions: [],
     rooms: [],
@@ -1422,7 +1438,7 @@ export async function setWorkCloseFinished(
 
 export type SharedStateErrorCode = 'project-unavailable' | 'git-context-unverified' | 'main-project-unavailable' |
   'shared-state-unsafe' | 'shared-file-too-large' | 'shared-file-unreadable' | 'backlog-lock-timeout' |
-  'backlog-conflict' | 'backlog-merge-conflict' | 'backlog-invalid' | 'preferences-invalid' | 'suggestions-invalid' |
+  'backlog-conflict' | 'backlog-merge-conflict' | 'backlog-invalid' | 'backlog-moved' | 'preferences-invalid' | 'suggestions-invalid' |
   'memory-invalid' | 'memory-merge-conflict' | 'memory-conflict' | 'memory-suggestions-invalid';
 export class SharedStateError extends Error {
   constructor(readonly code: SharedStateErrorCode) { super(code); this.name = 'SharedStateError'; }
@@ -1488,7 +1504,7 @@ export async function withBacklogChoice(paths: SharedProjectPaths): Promise<Shar
 }
 
 export interface SharedFileSnapshot { text: string; version: string }
-const SHARED_FILE_LIMIT = 1024 * 1024;
+export const SHARED_FILE_LIMIT = 1024 * 1024;
 /**
  * Потолок чтения общего файла проекта, если звавший просит его поднять (`readSharedFile(file, limit)`). Карты работ давно
  * не файлы — они в базе (спека хранилища 6.9), и бэклог хоста читает их через `readMap`; константа осталась экспортом

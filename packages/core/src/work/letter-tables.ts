@@ -552,6 +552,8 @@ export function createTableLetterTx(
         readBy: { ...(letter.readBy ?? {}) },
         ...(letter.replyTo === undefined ? {} : { replyTo: letter.replyTo }),
         ...(letter.via === undefined ? {} : { via: letter.via }),
+        // Колонки у отметки нет: лежит в `body` рядом с незнакомыми ключами и читается обратно с ними.
+        ...(letter.typed === true ? { typed: true as const } : {}),
       };
       insertLetter(db, projectPath, workId, message, candidateReaders(message, map));
       wrote = true;

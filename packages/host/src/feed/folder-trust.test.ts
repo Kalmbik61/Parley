@@ -31,4 +31,13 @@ describe('native folder trust menus', () => {
     expect(recogniseKimiFolderTrust(kimi.slice(3), '/work/project')).toBeUndefined();
     expect(recogniseKimiFolderTrust([...kimi, 'later'], '/work/project')).toBeUndefined();
   });
+
+  it('reads the Kimi project trust screen, which names the main checkout instead of the launch folder', () => {
+    const project = kimi.map(line => line.replace('this folder', 'this project'));
+    const menu = recogniseKimiFolderTrust(project, '/work/copy', '/work/project');
+    expect(menu).toMatchObject({ title: 'Trust this project?', options: ['Trust and continue', 'Exit'], selected: 0 });
+    expect(menu?.detail).toContain('/work/project');
+    expect(recogniseKimiFolderTrust(project, '/work/project', '/work/other')).toBeUndefined();
+    expect(recogniseKimiFolderTrust(kimi, '/work/copy', '/work/project')).toBeUndefined();
+  });
 });
