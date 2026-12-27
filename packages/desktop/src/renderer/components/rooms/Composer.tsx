@@ -23,19 +23,18 @@
  * Отправка не ждёт хоста: письмо уходит в очередь комнаты, а не ушедшее видно в ленте «Not sent» (спека 2026-10-16,
  * 4.2) — поле его не возвращает.
  *
- * Фокус — контур `--ring` 2px с отступом 2px: правило `:focus-visible` слоя base (`styles/base.css`,
- * спека 4), поле его не перекрывает; каретка цвета ring. Контур и при клике мышью — как у прочих полей окна:
+ * Фокус — как у textarea чата: контур `--ring` из слоя base (`styles/base.css`) вплотную к рамке
+ * (`outline-offset-0`) и рамка того же цвета; каретка цвета ring. Контур и при клике мышью — как у прочих полей окна:
  * у текстовых полей `:focus-visible` срабатывает всегда.
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
-import { Paperclip } from 'lucide-react';
 import type { ParleyBridge } from '../../../shared/bridge.js';
 import { decodeIpcError } from '../../../shared/ipc-error.js';
 import { S } from '../../../shared/strings.js';
-import { AttachmentChip } from '../../chat/AttachmentChip.js';
 import { addAttachments } from '../../chat/attachments.js';
 import { pasteClipboardImage } from '../../chat/paste-image.js';
+import { AttachButton, AttachmentRow } from '../../chat/prompt-files.js';
 import { useDraftInserts } from '../../board/board-drafts.js';
 import { registerComposer } from '../../keys/type-to-focus.js';
 import { keepCaretVisible } from '../../lib/keep-caret-visible.js';
@@ -193,6 +192,10 @@ export function Composer({ members, bridge, draftKey, onSend }: ComposerProps): 
     if (editorRef.current !== null) keepCaretVisible(editorRef.current);
   };
 
+  // Идёт запись в это поле — Send остаётся доступным: нажатие завершает диктовку, а не отправляет.
+  const dictating = useDictationStore((s) => s.phase === 'recording' && s.targetId === `room:${draftKey}`);
+  const canSend = !blank || attachments.length > 0;
+
   const items = menu === null ? [] : filterMentions(members, menu.context.query);
   const selected = Math.min(menu?.selected ?? 0, Math.max(0, items.length - 1));
 
@@ -320,20 +323,14 @@ export function Composer({ members, bridge, draftKey, onSend }: ComposerProps): 
         {to.length === 0 ? S.rooms.toEveryone : S.rooms.toList(to.map(sessionTag).join(', '))}
       </span>
       {attachments.length === 0 ? null : (
-        // Предел высоты, как у «Chat»: десятки брошенных файлов не вытесняют ленту — лишние прокручиваются.
-        <div data-room-attachments="" className="flex max-h-[124px] flex-wrap items-center gap-2 overflow-y-auto">
-          {attachments.map((path) => (
-            <AttachmentChip
-              key={path}
-              path={path}
-              bridge={bridge}
-              size="composer"
-              onRemove={() => setAttachments(attachments.filter((item) => item !== path))}
-            />
-          ))}
+        // Обёртка — ради селектора e2e `[data-room-attachments]`.
+        <div data-room-attachments="">
+          <AttachmentRow paths={attachments} bridge={bridge} onRemove={(path) => setAttachments(attachments.filter((item) => item !== path))} />
         </div>
       )}
       <div className="flex items-end gap-2">
+        <AttachButton onClick={pickFiles} />
+        <MicButton targetId={`room:${draftKey}`} />
         <div className="relative min-w-0 flex-1">
           {blank ? (
             <span className="pointer-events-none absolute left-[17px] top-[9px] max-w-[calc(100%-34px)] truncate text-sm leading-5 text-muted-foreground">
@@ -360,22 +357,10 @@ export function Composer({ members, bridge, draftKey, onSend }: ComposerProps): 
               dismissedRef.current = null;
               setMenu(null);
             }}
-            className="box-border max-h-[140px] min-h-[38px] overflow-y-auto whitespace-pre-wrap rounded-[19px] border border-[color-mix(in_srgb,currentColor_22%,transparent)] bg-[color-mix(in_srgb,currentColor_5%,transparent)] px-4 py-2 text-sm leading-5 caret-ring [overflow-wrap:anywhere]"
+            className="box-border max-h-[180px] min-h-[38px] overflow-y-auto whitespace-pre-wrap rounded-[19px] border border-input bg-transparent px-4 py-2 text-sm leading-5 caret-ring [overflow-wrap:anywhere] focus-visible:border-ring focus-visible:outline-offset-0"
           />
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          data-room-attach=""
-          title={S.chat.composer.attach}
-          aria-label={S.chat.composer.attach}
-          onClick={pickFiles}
-          className="size-[38px] shrink-0 rounded-full px-0"
-        >
-          <Paperclip className="size-4" aria-hidden="true" />
-        </Button>
-        <MicButton targetId={`room:${draftKey}`} />
-        <Button type="button" onClick={submit}>
+        <Button type="button" onClick={submit} disabled={!canSend && !dictating}>
           {S.rooms.send}
         </Button>
       </div>
