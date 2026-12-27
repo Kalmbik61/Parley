@@ -20,6 +20,7 @@ import { sessionRowLabel } from '../lib/participant.js';
 import { tabId } from '../layout/ids.js';
 import { openTab } from '../layout/tree.js';
 import { PlanSection } from './PlanSection.js';
+import { sessionWorks } from '../attention/derive.js';
 import { roomPlanLinks } from './plan-links.js';
 import { useNow } from '../lib/use-now.js';
 import { useActivityStore } from '../store/activity.js';
@@ -55,6 +56,8 @@ export function AgentsPanel({ bridge, entry }: AgentsPanelProps): JSX.Element {
       sessionRef={sessionRef}
       hasFeed={availability(session.provider) === true}
       tasks={tasks}
+      working={sessionWorks(session, byRef[refKey(sessionRef)]?.activity ?? null)}
+      finished={session.result === 'done'}
       plan={byRef[refKey(sessionRef)]?.metrics?.plan ?? null}
       links={roomPlanLinks(entry, session.id)}
       pinnedLabel={sessionRowLabel(session.id, session.label)}
@@ -72,12 +75,14 @@ export interface AgentsPanelViewProps {
   hasFeed: boolean;
   tasks: readonly LiveTask[];
   plan?: AgentPlan | null;
+  working?: boolean;
+  finished?: boolean;
   links?: ReturnType<typeof roomPlanLinks>;
   pinnedLabel?: string | null;
   onOpenRoom?: (roomId: string) => void;
 }
 
-export function AgentsPanelView({ bridge, sessionRef, hasFeed, tasks, plan, links = [], pinnedLabel, onOpenRoom = () => {} }: AgentsPanelViewProps): JSX.Element {
+export function AgentsPanelView({ bridge, sessionRef, hasFeed, tasks, plan, working = false, finished = false, links = [], pinnedLabel, onOpenRoom = () => {} }: AgentsPanelViewProps): JSX.Element {
   const key = refKey(sessionRef);
   const feed = useFeed(sessionRef);
   const finishedOpen = useChatUiStore((state) => state.finishedOpen[key] ?? false);
@@ -86,7 +91,7 @@ export function AgentsPanelView({ bridge, sessionRef, hasFeed, tasks, plan, link
 
   const planHeader = <>
     {pinnedLabel ? <h2 className="truncate text-sm font-medium">{pinnedLabel}</h2> : null}
-    <PlanSection plan={plan ?? null} links={links} onOpenRoom={onOpenRoom} />
+    <PlanSection plan={plan ?? null} links={links} working={working} finished={finished} onOpenRoom={onOpenRoom} />
   </>;
 
   if (!hasFeed) {

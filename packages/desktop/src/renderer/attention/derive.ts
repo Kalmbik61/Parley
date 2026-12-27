@@ -34,6 +34,11 @@ const HUMAN = 'human';
 
 // Предикаты внимания живут в core (`work/attention.ts`): их считает и хост. Имена и сигнатуры окна прежние.
 export { ATTENTION_RANK, humanUnreadLetters, isHumanUnread, roomAwaitsDecision, sessionAttention, sessionNeed };
+
+/** Сессия сейчас ведёт ход: только тогда её план «идёт». */
+export function sessionWorks(session: { lifecycle: string }, live: { activity: string } | null): boolean {
+  return session.lifecycle === 'active' && (live?.activity === 'working' || live?.activity === 'blocked');
+}
 export type { Attention };
 
 // Время сброса лимита — по часам машины, `HH:mm` (спека застрявших 7.3); дата другого дня — `Oct 14`.
