@@ -10,7 +10,7 @@
  */
 
 import { spawn } from 'node:child_process';
-import { byFamily } from '@parley/core';
+import { byFamily, isClaudeCode } from '@parley/core';
 import { refKey } from '@parley/protocol';
 import type { SessionRef } from '@parley/protocol';
 import type { Log } from '../log.js';
@@ -46,9 +46,6 @@ const CLAUDE_COMMAND = /\/shell-snapshots\/snapshot-|pwd -P >\| \S*claude-[0-9a-
 const SHELLS: ReadonlySet<string> = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'ksh', 'csh', 'tcsh']);
 
 const isShell = (name: string): boolean => SHELLS.has(name.toLowerCase().replace(/^-/, ''));
-
-const isClaudeFamily = (provider: string | null): boolean =>
-  provider !== null && byFamily(provider, { claude: true, codex: false, qwen: false, opencode: false, neutral: false });
 
 /**
  * Процесс-команда по решению 4 плана. Остальные процессы дерева — служебные: классификатор проходит
@@ -379,13 +376,13 @@ export function createProcessMonitor(deps: ProcessMonitorDeps): ProcessMonitor {
 
     const childrenOf = childrenByParent(rows);
     const candidates = deps.livePtys()
-      .filter((handle) => wanted(handle) && isClaudeFamily(handle.provider))
+      .filter((handle) => wanted(handle) && handle.provider !== null && isClaudeCode(handle.provider))
       .flatMap((handle) => commandRoots(childrenOf, handle.pid, handle.provider).map((row) => row.pid));
     const marked = await markedPids(candidates);
 
     return deps.livePtys().filter(wanted).map((handle) => {
       let roots = commandRoots(childrenOf, handle.pid, handle.provider);
-      if (isClaudeFamily(handle.provider) && roots.length > 0) {
+      if (handle.provider !== null && isClaudeCode(handle.provider) && roots.length > 0) {
         if (marked === null) return { handle, commands: null };
         roots = roots.filter((row) => marked.has(row.pid));
       }
