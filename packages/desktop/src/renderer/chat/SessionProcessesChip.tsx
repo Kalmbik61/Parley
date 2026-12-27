@@ -1,18 +1,23 @@
 /**
- * Чип «N shell» в тулбаре сессии и список процессов её PTY (план shell-processes, этап C). Рядом с «N agents
+ * Чип «N shell» в тулбаре сессии и список выполняющихся команд её PTY (план shell-processes, этап C). Рядом с «N agents
  * running»: нет данных, хост без `processes.subscribe`, `available: false` или ноль процессов — чипа нет.
  * Пока список раскрыт, чип остаётся (иначе фокус клавиатуры потерялся бы вместе с кнопкой), а список
  * показывает загрузку, пустое или недоступное состояние. В строке — только безопасное имя (`ucomm`), время
  * работы и метрики; ни `title`, ни подсказок с чем-либо ещё. У Codex список помечен приблизительным.
+ * Остановка — только у строки со `stoppable` и при `processes.stop` у хоста; что сигналить, решает хост.
  */
 
-import { useState } from 'react';
-import type { SessionRef } from '@parley/protocol';
+import { useEffect, useState } from 'react';
+import { Square } from 'lucide-react';
+import { toast } from 'sonner';
+import { refKey } from '@parley/protocol';
+import type { SessionProcess, SessionRef } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { S } from '../../shared/strings.js';
 import { Button } from '../ui/button.js';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover.js';
 import { useSessionProcesses } from '../terminal/use-session-processes.js';
+import { useHostSupports } from '../lib/capabilities.js';
 
 export interface SessionProcessesChipProps {
   bridge: ParleyBridge;
@@ -24,6 +29,35 @@ export interface SessionProcessesChipProps {
 export function SessionProcessesChip({ bridge, sessionRef, active }: SessionProcessesChipProps): JSX.Element | null {
   const [open, setOpen] = useState(false);
   const { phase, snapshot } = useSessionProcesses(bridge, sessionRef, active);
+  const canStop = useHostSupports('processes.stop');
+  // Команды, по которым остановка уже нажата: ключ — сессия и pid.
+  const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
+  const session = refKey(sessionRef);
+  const release = (key: string): void => setStopping((current) => new Set([...current].filter((other) => other !== key)));
+
+  // Строка ушла из снимка — pid свободен, и новая команда с ним не должна встать с погашенной кнопкой.
+  useEffect(() => {
+    if (snapshot?.available !== true) return;
+    const present = new Set(snapshot.processes.map((row) => `${refKey(snapshot.ref)}:${row.pid}`));
+    const own = `${refKey(snapshot.ref)}:`;
+    setStopping((current) => {
+      const next = [...current].filter((key) => !key.startsWith(own) || present.has(key));
+      return next.length === current.size ? current : new Set(next);
+    });
+  }, [snapshot]);
+
+  const stop = (row: SessionProcess): void => {
+    const key = `${session}:${row.pid}`;
+    setStopping((current) => new Set(current).add(key));
+    const refused = (): void => {
+      release(key);
+      toast(S.chat.processes.stopFailed(row.name));
+    };
+    bridge.call('processes.stop', { ref: sessionRef, pid: row.pid, elapsed: row.elapsed }).then((result) => {
+      if (!result.stopped) refused();
+    }, refused);
+  };
+
   const count = snapshot?.available === true ? snapshot.processes.length : 0;
   if (!open && count === 0) return null;
 
@@ -50,6 +84,19 @@ export function SessionProcessesChip({ bridge, sessionRef, active }: SessionProc
                 <span className="shrink-0 text-muted-foreground">{row.elapsed}</span>
                 {row.cpuPct === null ? null : <span className="shrink-0 text-muted-foreground">{S.chat.processes.cpu(row.cpuPct)}</span>}
                 {row.rssKb === null ? null : <span className="shrink-0 text-muted-foreground">{S.chat.processes.memory(row.rssKb)}</span>}
+                {canStop && row.stoppable === true ? (
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    className="shrink-0 self-center"
+                    aria-label={S.chat.processes.stop(row.name)}
+                    disabled={stopping.has(`${session}:${row.pid}`)}
+                    onClick={() => stop(row)}
+                  >
+                    <Square className="size-3" aria-hidden="true" />
+                  </Button>
+                ) : null}
               </li>
             ))}
           </ul>

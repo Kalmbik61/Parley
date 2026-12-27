@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionProcess, SessionProcessesSnapshot, SessionRef } from '@parley/protocol';
 import { REQUIRED_METHODS } from '../lib/capabilities.js';
@@ -6,6 +7,8 @@ import { useHostStore } from '../store/host.js';
 import { createFakeBridge, type FakeBridge } from '../test-utils/fake-bridge.js';
 import { ChatToolbar } from './ChatToolbar.js';
 import { SessionProcessesChip } from './SessionProcessesChip.js';
+
+vi.mock('sonner', () => ({ toast: vi.fn() }));
 
 const REF: SessionRef = { projectPath: '/tmp/p', workId: 'w-01', sessionId: 's-01' };
 const OTHER: SessionRef = { ...REF, sessionId: 's-02' };
@@ -183,9 +186,9 @@ describe('SessionProcessesChip — список', () => {
     await opened([proc(1)]);
     emit(snap(3, []));
     expect(screen.getByTestId('chat-processes').textContent).toBe('0 shell');
-    expect(screen.getByTestId('processes-empty').textContent).toBe('No running processes');
+    expect(screen.getByTestId('processes-empty').textContent).toBe('No running commands');
     emit(snap(4, [], { available: false }));
-    expect(screen.getByTestId('processes-unavailable').textContent).toBe('Process list unavailable');
+    expect(screen.getByTestId('processes-unavailable').textContent).toBe('Command list unavailable');
     expect(screen.getByTestId('chat-processes')).toBeTruthy();
   });
 
@@ -193,9 +196,9 @@ describe('SessionProcessesChip — список', () => {
     await opened([proc(1)]);
     const chip = screen.getByTestId('chat-processes');
     expect(chip.tagName).toBe('BUTTON');
-    expect(chip.getAttribute('aria-label')).toBe('1 running process in this session');
+    expect(chip.getAttribute('aria-label')).toBe('1 running command in this session');
     expect(chip.getAttribute('aria-expanded')).toBe('true');
-    const list = screen.getByRole('list', { name: 'Running processes' });
+    const list = screen.getByRole('list', { name: 'Running commands' });
     expect(list.className).toContain('overflow-y-auto');
   });
 
@@ -204,6 +207,58 @@ describe('SessionProcessesChip — список', () => {
     emit(snap(3, []));
     fireEvent.click(screen.getByTestId('chat-processes'));
     expect(screen.queryByTestId('chat-processes')).toBeNull();
+  });
+});
+
+describe('SessionProcessesChip — остановка', () => {
+  const withStop = (): void => connect([...REQUIRED_METHODS, 'processes.subscribe', 'processes.unsubscribe', 'processes.stop']);
+  const stopButton = (): HTMLButtonElement | null => screen.queryByRole('button', { name: 'Stop sleep' });
+
+  async function opened(processes: SessionProcess[]): Promise<void> {
+    renderChip();
+    await flush();
+    emit(snap(2, processes));
+    fireEvent.click(screen.getByTestId('chat-processes'));
+  }
+
+  it.each([
+    ['строка без stoppable (старый хост)', {}, true],
+    ['stoppable: false', { stoppable: false }, true],
+    ['у хоста нет processes.stop', { stoppable: true }, false],
+  ])('%s — кнопки нет', async (_case, extra, supported) => {
+    if (supported) withStop();
+    await opened([proc(7, 'sleep', extra)]);
+    expect(screen.getByTestId('processes-row')).toBeTruthy();
+    expect(stopButton()).toBeNull();
+  });
+
+  it('нажатие шлёт pid и elapsed и гасит кнопку до ухода строки', async () => {
+    withStop();
+    bridge.setHandler('processes.stop', () => ({ stopped: true }));
+    await opened([proc(7, 'sleep', { stoppable: true })]);
+    fireEvent.click(stopButton() as HTMLButtonElement);
+    await flush();
+    expect(callsOf('processes.stop')).toEqual([{ ref: REF, pid: 7, elapsed: '00:12' }]);
+    emit(snap(3, [proc(7, 'sleep', { stoppable: true })]));
+    expect(stopButton()?.disabled).toBe(true);
+    // Строка ушла — тот же pid у следующей команды снова с живой кнопкой.
+    emit(snap(4, []));
+    emit(snap(5, [proc(7, 'sleep', { stoppable: true })]));
+    expect(stopButton()?.disabled).toBe(false);
+  });
+
+  it.each([
+    ['stopped: false', () => ({ stopped: false })],
+    ['ошибка', () => { throw new Error('conflict: nope'); }],
+  ])('%s — тост и кнопка снова доступна', async (_case, answer) => {
+    withStop();
+    vi.mocked(toast).mockClear();
+    bridge.setHandler('processes.stop', answer);
+    await opened([proc(7, 'sleep', { stoppable: true })]);
+    fireEvent.click(stopButton() as HTMLButtonElement);
+    await flush();
+    expect(vi.mocked(toast).mock.calls).toEqual([["Couldn't stop sleep"]]);
+    expect(stopButton()?.disabled).toBe(false);
   });
 });
 
