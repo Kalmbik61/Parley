@@ -1088,8 +1088,9 @@ export function applyHookEvent(state: FeedState, event: unknown, at: string): Fe
 
   switch (rec.name) {
     case 'SessionStart':
-      // Новый процесс: агенты прежнего его не пережили.
-      if (isLaunchSource(textOf(data['source']))) closeAgents(draft, at, 'failed');
+      // Новый процесс: агенты прежнего его не пережили. `/clear` идёт в том же процессе, фоновые живут.
+      if (data['source'] === 'clear') closeAgents(draft, at, 'failed', (agent) => !agent.background);
+      else if (isLaunchSource(textOf(data['source']))) closeAgents(draft, at, 'failed');
       draft.put({
         id: draft.nextId('notice'),
         at,
@@ -1103,7 +1104,7 @@ export function applyHookEvent(state: FeedState, event: unknown, at: string): Fe
       break;
     case 'SessionEnd':
       closeTurn(draft, at);
-      closeAgents(draft, at, 'failed');
+      closeAgents(draft, at, 'failed', (agent) => data['reason'] !== 'clear' || !agent.background);
       draft.put({
         id: draft.nextId('notice'),
         at,

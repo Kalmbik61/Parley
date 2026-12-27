@@ -1663,6 +1663,16 @@ describe('agents do not stay running', () => {
     expect(statuses(run([event], two()))).toEqual([['fg', 'failed'], ['bg', 'failed']]);
   });
 
+  it('a background agent outlives /clear until its SubagentStop', () => {
+    const cleared = run([
+      { hook_event_name: 'SessionEnd', reason: 'clear' },
+      { hook_event_name: 'SessionStart', source: 'clear' },
+    ], two());
+    expect(statuses(cleared)).toEqual([['fg', 'failed'], ['bg', 'running']]);
+    const stopped = run([{ hook_event_name: 'SubagentStop', agent_id: 'bg', agent_type: 'general-purpose' }], cleared);
+    expect(statuses(stopped)).toEqual([['fg', 'failed'], ['bg', 'done']]);
+  });
+
   it('a compaction restart keeps the agents', () => {
     const state = run([{ hook_event_name: 'SessionStart', source: 'compact' }], two());
     expect(statuses(state)).toEqual([['fg', 'running'], ['bg', 'running']]);
