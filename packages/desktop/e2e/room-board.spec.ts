@@ -379,7 +379,7 @@ test.describe('доска комнаты в окне 800×500 (сквозная 
     await expect(window.getByRole('radio', { name: 'Board' })).toHaveAttribute('data-state', 'on');
 
     // ── 10. Доска проекта: карточка комнаты показывает ход плана ──────────────────────────────────────────────
-    await window.getByRole('button', { name: /^Board/ }).first().click();
+    await window.getByRole('button', { name: /^Flow/ }).first().click();
     const planLine = window.locator('[data-board-plan]');
     await expect(planLine).toBeVisible({ timeout: 20_000 });
     await expect(planLine).toContainText('verified');
