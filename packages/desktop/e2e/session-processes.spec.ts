@@ -7,10 +7,11 @@ import { stopHost } from './stop-host.js';
 import { makeTempHome, makeTempProject } from './tmp.js';
 
 /**
- * Чип «N shell» в тулбаре сессии (план shell-processes, этап D). Агента играет `stub-processes-agent.mjs`: пока в
- * `STUB_PROC_DIR` лежит файл `run`, у него есть дочерний `zsh` с `sleep`, у которого argv[0] подменён строкой
- * `fake --token=SECRET-PROBE`. Проверки: чип появляется и исчезает; список показывает `sleep`; ни текст окна, ни DOM
- * списка не содержат `SECRET-PROBE`. Снимок раскрытого списка — в `packages/desktop/test-results/` (вне git).
+ * Чип «N shell» в тулбаре сессии (план shell-processes, этап D). Агента играет `stub-processes-agent.mjs`: по файлу
+ * `run` в `STUB_PROC_DIR` он запускает команду — `zsh` с `sleep`, у которого argv[0] подменён строкой
+ * `fake --token=SECRET-PROBE`. Проверки: чип появляется и считает команды, а не процессы; список показывает `sleep`;
+ * ни текст окна, ни DOM списка не содержат `SECRET-PROBE`; кнопка строки останавливает команду, чип исчезает.
+ * Снимок раскрытого списка — в `packages/desktop/test-results/` (вне git).
  */
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -49,7 +50,7 @@ test.describe('чип процессов в тулбаре сессии (пла�
     await rm(procDir, { recursive: true, force: true });
   });
 
-  test('чип появляется и исчезает, список показывает sleep, SECRET-PROBE нигде нет', async () => {
+  test('чип считает команду, кнопка останавливает её, SECRET-PROBE нигде нет', async () => {
     const env = { ...process.env, PARLEY_HOME: home, PARLEY_CLAUDE_BIN: stubAgent, PARLEY_TERMINAL_RENDERER: 'dom', STUB_PROC_DIR: procDir };
     const electronApp = await electron.launch({ args: [mainEntry], env });
     app = electronApp;
@@ -68,12 +69,12 @@ test.describe('чип процессов в тулбаре сессии (пла�
     await expect(window.getByTestId('chat-toolbar')).toBeVisible();
     await expect(window.getByTestId('chat-processes')).toHaveCount(0);
 
-    // Команда запущена — чип появляется (zsh и sleep под ним).
+    // Команда запущена — чип появляется: zsh и sleep под ним — одна команда.
     await mkdir(procDir, { recursive: true });
     await writeFile(path.join(procDir, 'run'), '');
     const chip = window.getByTestId('chat-processes');
     await expect(chip).toBeVisible({ timeout: 15_000 });
-    await expect(chip).toHaveText(/^\d+ shell$/);
+    await expect(chip).toHaveText('1 shell');
 
     await chip.click();
     const list = window.getByTestId('processes-list');
@@ -92,8 +93,8 @@ test.describe('чип процессов в тулбаре сессии (пла�
     await mkdir(path.dirname(shotPath), { recursive: true });
     await window.screenshot({ path: shotPath });
 
-    // Команда завершена — раскрытый список остаётся с пустым состоянием, закрытый чип исчезает.
-    await rm(path.join(procDir, 'run'));
+    // Остановка из окна — раскрытый список остаётся с пустым состоянием, закрытый чип исчезает.
+    await list.getByRole('button', { name: 'Stop sleep' }).click();
     await expect(window.getByTestId('processes-empty')).toBeVisible({ timeout: 15_000 });
     await window.keyboard.press('Escape');
     await expect(window.getByTestId('chat-processes')).toHaveCount(0);
