@@ -145,7 +145,7 @@ export interface MethodDeps {
   grok?: GrokMethodRuntime;
   grokSetOwner?: GrokSetOwner;
   /** Процессы PTY сессий для тулбара (`processes.*`); без монитора методов у хоста нет. */
-  processMonitor?: Pick<ProcessMonitor, 'subscribe' | 'refresh'>;
+  processMonitor?: Pick<ProcessMonitor, 'subscribe' | 'refresh' | 'stopCommand'>;
   /**
    * Кэшированный каталог ролей хоста для `roles.list` и `recipes.list`. Хост отдаёт его же инструментам агентов
    * (`list_roles`), чтобы кэш был один; без него методы заводят свой.
@@ -540,6 +540,7 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
   if (processes !== undefined) {
     methods['processes.subscribe'] = processes.processesSubscribe as AnyHandler;
     methods['processes.unsubscribe'] = processes.processesUnsubscribe as AnyHandler;
+    methods['processes.stop'] = processes.processesStop as AnyHandler;
   }
   if (deps.browserAgent !== undefined) {
     const endpoint = deps.browserAgent;

@@ -38,6 +38,7 @@ function setup(live: SessionRef[] = [ref, other]) {
       for (const [id, listener] of listeners) listener({ ...ref, sessionId: id }, snapshotOf());
     }),
   };
+  const stopCommand = vi.fn(async () => true);
   const pty = {
     get: (r: SessionRef) => (live.some((l) => l.sessionId === r.sessionId) ? ({} as never) : undefined),
     on: ((event: string, listener: (r: SessionRef) => void) => {
@@ -45,11 +46,17 @@ function setup(live: SessionRef[] = [ref, other]) {
       return () => undefined;
     }) as never,
   };
-  const handlers = createProcessesHandlers({ monitor, pty });
-  return { handlers, monitor, listeners, unsubscribed, exit: (r: SessionRef) => exits.forEach((f) => f(r)) };
+  const handlers = createProcessesHandlers({ monitor: { ...monitor, stopCommand }, pty });
+  return { handlers, monitor, stopCommand, listeners, unsubscribed, exit: (r: SessionRef) => exits.forEach((f) => f(r)) };
 }
 
 describe('processes.*', () => {
+  it('processes.stop отдаёт монитору ссылку, pid и elapsed и возвращает его ответ', async () => {
+    const { handlers, stopCommand } = setup();
+    await expect(handlers.processesStop({ ref, pid: 10, elapsed: '00:01' }, requestOf(fakeClient()))).resolves.toEqual({ stopped: true });
+    expect(stopCommand).toHaveBeenCalledWith(ref, 10, '00:01');
+  });
+
   it('новый подписчик получает начальный снимок, дальше — заменяющие снимки с растущей ревизией', async () => {
     const { handlers, listeners } = setup();
     const client = fakeClient();

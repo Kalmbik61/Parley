@@ -307,6 +307,8 @@ export const METHODS = {
   // Процессы PTY сессии для тулбара: подписка отдаёт начальный снимок, дальше — `processes.changed`.
   'processes.subscribe': z.object({ ref: sessionRef }),
   'processes.unsubscribe': z.object({ ref: sessionRef }),
+  // Остановить команду из снимка; `pid` 0 и 1 в `kill` значат «всех», поэтому их нет и в схеме.
+  'processes.stop': z.object({ ref: sessionRef, pid: z.number().int().min(2), elapsed: z.string().optional() }),
   'wake.pause': z.object({}),
   'wake.resume': z.object({}),
   'wake.state': z.object({}),
@@ -715,6 +717,7 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
   'pty.detach': { ok: true };
   'processes.subscribe': SessionProcessesSnapshot;
   'processes.unsubscribe': { ok: true };
+  'processes.stop': { stopped: boolean };
   'wake.pause': { paused: boolean };
   'wake.resume': { paused: boolean };
   'wake.state': { paused: boolean };

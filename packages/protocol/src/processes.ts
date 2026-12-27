@@ -1,7 +1,7 @@
 import type { SessionRef } from './types.js';
 
 /**
- * Процесс сессии для тулбара (план `docs/plans/2026-11-09-session-shell-processes-plan.md`).
+ * Команда сессии для тулбара — корень со всем поддеревом (план `docs/plans/2026-11-09-session-shell-processes-plan.md`).
  * Только безопасные поля: имя исполняемого файла и наблюдаемые метрики `ps`. Аргументов, окружения,
  * cwd и полного пути в схеме нет и быть не должно (b-030).
  */
@@ -14,6 +14,8 @@ export interface SessionProcess {
   cpuPct: number | null;
   memPct: number | null;
   rssKb: number | null;
+  /** Команду можно остановить (`processes.stop`). Нет поля — старый хост, кнопки нет. */
+  stoppable?: boolean;
 }
 
 /**

@@ -1,5 +1,5 @@
 /**
- * Методы `processes.*`: подписка клиента на процессы PTY сессии (план
+ * Методы `processes.*`: подписка клиента на команды PTY сессии и их остановка (план
  * `docs/plans/2026-11-09-session-shell-processes-plan.md`, этап B).
  *
  * Монитор (`createProcessMonitor`) опрашивает `ps` одним вызовом на тик; здесь — таблица
@@ -16,13 +16,14 @@ import type { ProcessMonitor, ProcessSnapshot } from '../pty/process-monitor.js'
 import type { PtyManager } from '../pty/pty-manager.js';
 
 export interface ProcessesMethodDeps {
-  monitor: Pick<ProcessMonitor, 'subscribe' | 'refresh'>;
+  monitor: Pick<ProcessMonitor, 'subscribe' | 'refresh' | 'stopCommand'>;
   pty: Pick<PtyManager, 'get' | 'on'>;
 }
 
 export interface ProcessesHandlers {
   processesSubscribe: Handler<'processes.subscribe'>;
   processesUnsubscribe: Handler<'processes.unsubscribe'>;
+  processesStop: Handler<'processes.stop'>;
   /** Клиент ушёл: снимает его со всех сессий, пустые подписки на монитор закрывает. */
   dropClient(client: Client): void;
   /** Сколько клиентских подписок держит таблица (для тестов и счётчиков). */
@@ -101,6 +102,10 @@ export function createProcessesHandlers(deps: ProcessesMethodDeps): ProcessesHan
       }
       return { ok: true };
     },
+
+    processesStop: async (params) => ({
+      stopped: await deps.monitor.stopCommand(params.ref, params.pid, params.elapsed),
+    }),
 
     dropClient: (client) => {
       for (const [key, entry] of Array.from(entries)) {
