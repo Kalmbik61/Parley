@@ -4,6 +4,13 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## Unreleased
+
+### Fixed
+
+- **A folder with tens of thousands of changed files no longer disconnects the window.** Changes lists the first 5000 files and shows how many are left out. Before, an untracked package store or a similar folder made the answer larger than the 8 MiB limit, and the window lost the host until you restarted it
+- **One answer that is too large fails alone.** The host replaces it with an error for that request, keeps the connection and writes the method and the size to its log
+
 ## 0.49.1
 
 Version 0.49.0 was not published: everything prepared for it is in this release.

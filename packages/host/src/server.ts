@@ -386,9 +386,12 @@ function handleHello(
   const onOverflow = (queuedBytes: number): void => {
     options.context.log.warn('клиент отключён: буфер записи выше потолка', { op: 'client.overflow', client: hello.client, queuedBytes });
   };
+  const onOversize = (frame: { name: string; bytes: number }): void => {
+    options.context.log.error('кадр длиннее предела не отправлен', { op: 'client.oversize', client: hello.client, ...frame });
+  };
   const registered = remote
-    ? createClient(socket, hello.client, (hello.features ?? []).filter((name) => REMOTE_CLIENT_FEATURES.has(name)), 'remote', onOverflow)
-    : createClient(socket, hello.client, hello.features, undefined, onOverflow);
+    ? createClient(socket, hello.client, (hello.features ?? []).filter((name) => REMOTE_CLIENT_FEATURES.has(name)), 'remote', onOverflow, onOversize)
+    : createClient(socket, hello.client, hello.features, undefined, onOverflow, onOversize);
   const methods = supportedMethods(options);
   writeRaw(socket, {
     id,
@@ -638,7 +641,7 @@ function handleMessage(raw: unknown, client: Client, options: ServerOptions): vo
         logIfSlow({ ok: true, result: prepared.result, bytes: prepared.resultBytes });
         return;
       }
-      client.send({ id, result });
+      client.send({ id, result }, method);
       logIfSlow({ ok: true, result });
     })
     .catch((error: unknown) => {

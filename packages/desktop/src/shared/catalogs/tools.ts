@@ -84,6 +84,8 @@ const en = {
     worktreeDiscarded: 'The worktree was discarded',
     sections: { conflicts: 'Conflicts', uncommitted: 'Uncommitted', branchChanges: 'Branch changes', commits: 'Branch commits' },
     /** Неотслеживаемые сверх предела хоста (раунд fix-final-c, п. 1): без строк и чисел. */
+    moreTracked: (n: number): string => `+${n} more changed files`,
+    tooLarge: 'Too many changes to show',
     moreUntracked: (n: number): string => `+${n} more untracked`,
     moreUntrackedHint: 'Too many untracked files to list. A commit still takes them.',
     commit: 'Commit',
@@ -572,6 +574,8 @@ const ru = {
     projectFolderWarning: 'Коммит включит все изменения в папке проекта, в том числе изменения других сессий.',
     worktreePending: 'Рабочее дерево будет создано при запуске сессии', worktreeDiscarded: 'Рабочее дерево удалено',
     sections: { conflicts: 'Конфликты', uncommitted: 'Без коммита', branchChanges: 'Изменения ветки', commits: 'Коммиты ветки' },
+    moreTracked: (n) => `Ещё изменённых файлов: ${ruNumber(n)}`,
+    tooLarge: 'Изменений слишком много, показать их нельзя',
     moreUntracked: (n) => `Ещё неотслеживаемых: ${ruNumber(n)}`,
     moreUntrackedHint: 'В списке показана часть неотслеживаемых файлов. В коммит попадут все.',
     commit: 'Создать коммит', commitProject: 'Закоммитить всю папку', askAgent: 'Попросить агента разрешить конфликт',

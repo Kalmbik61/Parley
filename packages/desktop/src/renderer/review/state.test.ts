@@ -122,7 +122,7 @@ describe('changesSections (тест 4)', () => {
     const sections = changesSections({ kind: 'project', changes });
     expect(sections.uncommitted.map((f) => f.path)).toEqual(['a.ts', 'b.ts']);
     expect(sections.branch).toEqual([]);
-    expect(changesSections({ kind: 'pending' })).toEqual({ uncommitted: [], branch: [], moreUntracked: 0 });
+    expect(changesSections({ kind: 'pending' })).toEqual({ uncommitted: [], branch: [], moreUntracked: 0, moreTracked: 0 });
   });
 
   it('uncountedUntracked (раунд fix-final-c, п. 1): последние записи files — не строки, а число; нет поля — 0', () => {
@@ -141,6 +141,14 @@ describe('changesSections (тест 4)', () => {
     expect(changesSections({ kind: 'project', changes })).toMatchObject({ uncommitted: [file('a.ts')], moreUntracked: 1 });
     expect(changesSections(worktree(diff({ files: [file('a.ts')] }))).moreUntracked).toBe(0);
   });
+
+  it('файлы, которых хост не прислал: неотслеживаемые прибавляются к строке «+N», отслеживаемые — отдельным числом', () => {
+    const u: DiffFile = { path: 'u1', status: 'A', oldPath: null, additions: null, deletions: null };
+    const cut = { files: [file('a.ts'), u], uncountedUntracked: 1, omittedUntracked: 40, omittedTracked: 3 };
+    const changes = { patch: '', stats: { additions: 1, deletions: 0 }, branch: null, ...cut };
+    expect(changesSections({ kind: 'project', changes })).toEqual({ uncommitted: [file('a.ts')], branch: [], moreUntracked: 41, moreTracked: 3 });
+    expect(changesSections(worktree(diff(cut)))).toEqual({ uncommitted: [], branch: [file('a.ts')], moreUntracked: 41, moreTracked: 3 });
+  });
 });
 
 describe('changesErrorText (тест 5)', () => {
@@ -158,6 +166,7 @@ describe('changesErrorText (тест 5)', () => {
     expect(changesErrorText({ code: 'bad_request', message: 'подменён', data: { reason: 'worktree-corrupt' } })).toBe(
       "This worktree's .git no longer points to the project — git isn't run here",
     );
+    expect(changesErrorText({ code: 'internal', message: 'велик', data: { reason: 'response-too-large' } })).toBe('Too many changes to show');
     expect(warn).toHaveBeenCalled();
     expect(String(warn.mock.calls[0]?.join(' '))).toContain('git не найден');
   });

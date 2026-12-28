@@ -83,8 +83,8 @@ const en = {
     reasonClosed: 'Connection to host closed',
     /** `main/host-connection.ts` — запущенный процесс хоста жив, а сокета нет дольше срока старта (lane-r4). */
     reasonHostNotAnswering: 'Host process is running but not answering',
-    /** `main/host-connection.ts` — хост до P35 прислал строку длиннее предела кадра: переподключение её не уменьшит. */
-    reasonOversize: 'The host sent a response over the 8 MiB limit (an older host build). Restart the host to update it.',
+    /** `main/host-connection.ts` — хост прислал строку длиннее предела кадра. Нынешний хост таких не шлёт (`host/client.ts`), это ответ прежней версии. */
+    reasonOversize: 'The host sent a response over the 8 MiB limit. Restart the host to reconnect. If it happens again, update Parley.',
   },
 
   /**
@@ -221,7 +221,7 @@ const ru = {
     statusMismatch: 'Несовместимая версия хоста', statusDisconnected: (reason) => `Нет соединения: ${reason}`,
     reasonNodeNotFound: 'node не найден в PATH оболочки входа', reasonClosed: 'Соединение с хостом закрыто',
     reasonHostNotAnswering: 'Процесс хоста запущен, но не отвечает',
-    reasonOversize: 'Ответ хоста превысил предел 8 МиБ. Перезапустите хост, чтобы обновить его.',
+    reasonOversize: 'Ответ хоста превысил предел 8 МиБ. Перезапустите хост, чтобы восстановить связь. Если ошибка повторится, обновите Parley.',
   },
   menu: { edit: 'Правка', view: 'Вид', workspace: 'Работа', tab: 'Вкладка', terminal: 'Терминал' },
   notifications: {

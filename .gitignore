@@ -1,4 +1,6 @@
 node_modules/
+# pnpm puts its store here when the default one is on another volume or not writable.
+.pnpm-store/
 dist/
 *.tsbuildinfo
 claude-export/
