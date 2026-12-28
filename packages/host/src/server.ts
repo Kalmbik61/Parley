@@ -324,6 +324,10 @@ function handleConnection(socket: Socket, options: ServerOptions): void {
   socket.on('error', () => {});
 }
 
+function oversizeLogger(options: ServerOptions, client: string): (frame: { name: string; bytes: number }) => void {
+  return (frame) => options.context.log.error('кадр длиннее предела не отправлен', { op: 'client.oversize', client, ...frame });
+}
+
 function handleHello(
   raw: unknown,
   socket: Socket,
@@ -340,7 +344,7 @@ function handleHello(
         if (typeof frame.id === 'number') writeRaw(socket, { id: frame.id, error: { code: 'unauthorized', message: 'Guest Bridge unavailable' } });
         socket.end(); return null;
       }
-      const registered = createClient(socket, 'guest', [], 'guest');
+      const registered = createClient(socket, 'guest', [], 'guest', undefined, oversizeLogger(options, 'guest'));
       options.linkAccess.attach(registered);
       writeRaw(socket, { id: frame.id, result: { hostVersion: options.context.version, protocol: PROTOCOL_VERSION, pid: process.pid, methods: Object.keys(linkBridgeMethodSchemas), features: [GUEST_FEATURE] } });
       return registered;
@@ -386,12 +390,9 @@ function handleHello(
   const onOverflow = (queuedBytes: number): void => {
     options.context.log.warn('клиент отключён: буфер записи выше потолка', { op: 'client.overflow', client: hello.client, queuedBytes });
   };
-  const onOversize = (frame: { name: string; bytes: number }): void => {
-    options.context.log.error('кадр длиннее предела не отправлен', { op: 'client.oversize', client: hello.client, ...frame });
-  };
   const registered = remote
-    ? createClient(socket, hello.client, (hello.features ?? []).filter((name) => REMOTE_CLIENT_FEATURES.has(name)), 'remote', onOverflow, onOversize)
-    : createClient(socket, hello.client, hello.features, undefined, onOverflow, onOversize);
+    ? createClient(socket, hello.client, (hello.features ?? []).filter((name) => REMOTE_CLIENT_FEATURES.has(name)), 'remote', onOverflow, oversizeLogger(options, hello.client))
+    : createClient(socket, hello.client, hello.features, undefined, onOverflow, oversizeLogger(options, hello.client));
   const methods = supportedMethods(options);
   writeRaw(socket, {
     id,

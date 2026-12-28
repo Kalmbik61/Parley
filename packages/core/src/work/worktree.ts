@@ -189,6 +189,8 @@ export const FILES_LISTED_MAX = 5000;
 export const PATCH_FILE_MAX_BYTES = 400 * 1024;
 /** Сумма кусков патча не больше этого; остальные куски — заглушки. */
 export const PATCH_TOTAL_MAX_BYTES = 2 * 1024 * 1024;
+/** Сумма заглушек не больше этого: у десятков тысяч файлов одни заголовки не влезли бы в кадр протокола. */
+export const PATCH_STUBS_MAX_BYTES = 1024 * 1024;
 /** Неотслеживаемый файл больше этого не читается ни для чисел, ни для патча. */
 export const UNTRACKED_READ_MAX_BYTES = 8 * 1024 * 1024;
 
@@ -201,7 +203,7 @@ function omittedNote(bytes: number): string {
 /**
  * Режет патч по заголовкам `diff --git `: кусок файла больше `PATCH_FILE_MAX_BYTES` и каждый кусок,
  * не влезающий в `PATCH_TOTAL_MAX_BYTES`, заменяется своим заголовком и строкой-заглушкой. Файл остаётся
- * в патче, ничего не пропадает молча. Заголовок распознаётся только в начале строки: строки
+ * в патче, ничего не пропадает молча. Заглушки сверх `PATCH_STUBS_MAX_BYTES` заменяет одна общая строка в конце. Заголовок распознаётся только в начале строки: строки
  * содержимого в унифицированном diff всегда начинаются с ` `, `+`, `-` или `\`, так что строка,
  * похожая на заголовок внутри файла, границей не считается. Делим по `\n`, а не по `^` с флагом `m`
  * (тот считает границей ещё и `\r`, `\u2028`).
@@ -215,18 +217,24 @@ export function capPatch(patch: string): string {
   if (starts.length === 0) return patch;
   let out = patch.slice(0, starts[0]);
   let total = 0;
+  let stubs = 0;
+  let dropped = 0;
   for (let i = 0; i < starts.length; i += 1) {
     const piece = patch.slice(starts[i], starts[i + 1] ?? patch.length);
     const bytes = Buffer.byteLength(piece, 'utf8');
     if (bytes > PATCH_FILE_MAX_BYTES || total + bytes > PATCH_TOTAL_MAX_BYTES) {
       const newline = piece.indexOf('\n');
       const header = newline === -1 ? piece : piece.slice(0, newline);
-      out += `${header}\n${omittedNote(bytes)}`;
+      const stub = `${header}\n${omittedNote(bytes)}`;
+      stubs += Buffer.byteLength(stub, 'utf8');
+      if (stubs > PATCH_STUBS_MAX_BYTES) dropped += bytes;
+      else out += stub;
     } else {
       out += piece;
       total += bytes;
     }
   }
+  if (dropped > 0) out += omittedNote(dropped);
   return out;
 }
 
@@ -1053,8 +1061,20 @@ export async function worktreeDiff(
       patch = capPatch(`${committedPatch}${uncommittedPatch}${untrackedPatches.join('')}`);
     }
 
-    const capped = capFiles(files, untracked.length);
-    const listed = capped.files === files ? null : new Set(capped.files.map((file) => file.path));
+    // Незакоммиченные правки — первыми среди отслеживаемых: обрезка не должна прятать их за файлами ветки.
+    // Неотслеживаемые остаются в конце: на этом держится счёт `uncountedUntracked`.
+    let ordered = files;
+    if (files.length > FILES_LISTED_MAX) {
+      const dirty = new Set(uncommittedPaths);
+      const tracked = files.slice(0, files.length - untracked.length);
+      ordered = [
+        ...tracked.filter((file) => dirty.has(file.path)),
+        ...tracked.filter((file) => !dirty.has(file.path)),
+        ...files.slice(tracked.length),
+      ];
+    }
+    const capped = capFiles(ordered, untracked.length);
+    const listed = capped.files === ordered ? null : new Set(capped.files.map((file) => file.path));
     return {
       patch,
       ...capped,

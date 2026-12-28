@@ -38,6 +38,7 @@ import {
   worktreeDiff,
   worktreeVersion,
   FILES_LISTED_MAX,
+  PATCH_STUBS_MAX_BYTES,
   capFiles,
 } from './worktree.js';
 
@@ -1568,6 +1569,26 @@ describe('много неотслеживаемых (раунд fix-final-c, п.
   }, 60_000);
 });
 
+describe('обрезка списка и незакоммиченное', () => {
+  it('worktreeDiff: правка отслеживаемого файла за пределом списка остаётся в files и uncommittedPaths', async () => {
+    await initProject();
+    const info = await freshWorktree();
+    const dir = path.join(info.path, 'a');
+    await mkdir(dir);
+    await Promise.all(Array.from({ length: FILES_LISTED_MAX + 5 }, (_, i) => writeFile(path.join(dir, `f${i}`), 'x\n', 'utf8')));
+    await writeFile(path.join(info.path, 'z.ts'), 'one\n', 'utf8');
+    await run('git', ['-C', info.path, 'add', '-A']);
+    await run('git', ['-C', info.path, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'many']);
+    await writeFile(path.join(info.path, 'z.ts'), 'two\n', 'utf8');
+
+    const diff = await worktreeDiff(project, info, { patch: false });
+    expect(diff.files).toHaveLength(FILES_LISTED_MAX);
+    expect(diff.files[0]?.path).toBe('z.ts');
+    expect(diff.uncommittedPaths).toEqual(['z.ts']);
+    expect(diff.omittedTracked).toBe(6);
+  }, 60_000);
+});
+
 describe('capFiles', () => {
   const file = (name: string, additions: number | null = 1) => ({ path: name, status: 'M' as const, oldPath: null, additions, deletions: 0 });
 
@@ -1627,6 +1648,15 @@ describe('capPatch (C1b-7)', () => {
     expect(capPatch('просто текст\n')).toBe('просто текст\n');
     const prefixed = `заметка\n${patchPiece('a.txt', 100)}`;
     expect(capPatch(prefixed)).toBe(prefixed);
+  });
+
+  it('заглушек больше PATCH_STUBS_MAX_BYTES: остальные заменяет одна строка, размер ответа ограничен', () => {
+    const first = Array.from({ length: 6 }, (_, i) => patchPiece(`big${i}.txt`, PATCH_FILE_MAX_BYTES)).join('');
+    const many = Array.from({ length: 20_000 }, (_, i) => patchPiece(`${'d'.repeat(100)}/${i}.txt`, 200_000 / 100)).join('');
+    const capped = capPatch(first + many);
+    expect(Buffer.byteLength(capped)).toBeLessThanOrEqual(PATCH_TOTAL_MAX_BYTES + PATCH_STUBS_MAX_BYTES + 100);
+    expect(capped.split('\n').at(-2)).toMatch(NOTE);
+    expect(capped.split('\n').at(-3)).toMatch(NOTE);
   });
 
   it('строка, похожая на заголовок внутри содержимого, границей не считается', () => {

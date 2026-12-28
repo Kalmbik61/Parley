@@ -655,6 +655,22 @@ describe('две колонки → одна (раунд fix-8.4b, п. 4)', () =
   });
 });
 
+describe('список файлов обрезан хостом', () => {
+  it('заметка на файл вне списка остаётся в «Send all unsent»; при полном списке — нет', async () => {
+    serve('a.ts');
+    act(() => useNotesStore.getState().add(KEY, 's-02', { path: 'gone.ts', side: 'modified', startLine: 1, endLine: 1, body: 'n' }, 'line 1'));
+    const full = renderTab();
+    await flush();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: /^Send all unsent/ }).disabled).toBe(true);
+    full.unmount();
+    const answer = await bridge.call('worktrees.diff', { ref: { projectPath: '/tmp/proj', workId: 'w-a', sessionId: 's-02' } });
+    bridge.setHandler('worktrees.diff', () => ({ ...answer, omittedTracked: 1 }));
+    renderTab();
+    await flush();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: /^Send all unsent/ }).disabled).toBe(false);
+  });
+});
+
 describe('режим коммита (тест 8)', () => {
   it('«+» нет, ⌘⇧A заметку не ставит, zones пусты, заметки не грузятся', async () => {
     bridge.setCommitFiles(WT, HASH, [file('a.ts')]);

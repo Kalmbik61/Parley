@@ -315,6 +315,15 @@ describe('Result in Review', () => {
     expect(within(resultPanel()).getByText(C.truncated)).toBeTruthy();
   });
 
+  it('says that changes were omitted when the host left files out of the list', async () => {
+    useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [author] })] });
+    support('changes.project');
+    bridge.call.mockResolvedValue({ files: [], patch: '', stats: { additions: 0, deletions: 0 }, branch: 'main', omittedUntracked: 3 });
+    render(<CardDialog bridge={bridge} card={reviewCard()} target={null} onClose={vi.fn()} />);
+    fireEvent.click(within(resultPanel()).getByRole('button', { name: C.loadChanges }));
+    expect(await within(resultPanel()).findByText(C.truncated)).toBeTruthy();
+  });
+
   it('does not use a legacy report that predates the exact dispatch', () => {
     useWorksStore.setState({ entries: [makeWork('w-01', { projectPath: '/p', sessions: [{ ...author, resultAt: '2026-12-13T08:00:00Z' }] })] });
     putDispatch({ state: 'running', runRef: 'w-01/s-01', createdAt: '2026-12-13T09:00:00Z' });
