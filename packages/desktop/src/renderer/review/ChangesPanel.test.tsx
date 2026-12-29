@@ -969,6 +969,17 @@ describe('много неотслеживаемых (раунд fix-final-c, п.
     expect(within(region).queryByTitle('pkg/u0.js')).toBeNull();
   });
 
+  it('хост прислал не все файлы: счётчик и строка — по полному числу, недостающие отслеживаемые — своей строкой', async () => {
+    bridge.setHandler('worktrees.diff', () =>
+      diff({ uncommitted: true, files: [file('a.ts')], uncommittedPaths: ['a.ts'], omittedUntracked: 60000, omittedTracked: 12 }),
+    );
+    renderPanel();
+    const region = await screen.findByRole('region', { name: 'Uncommitted' });
+    expect(within(region).getByRole('button', { name: /Uncommitted/ }).textContent).toContain('60001');
+    expect(within(region).getByText('+60000 more untracked')).toBeTruthy();
+    expect(screen.getByText('+12 more changed files')).toBeTruthy();
+  });
+
   it('хост без uncountedUntracked — строки нет, все файлы в списке', async () => {
     bridge.setHandler('worktrees.diff', () => diff({ uncommitted: true, files: [file('a.ts')], uncommittedPaths: ['a.ts'] }));
     renderPanel();

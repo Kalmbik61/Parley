@@ -392,6 +392,8 @@ export const HOST_ERROR_REASONS = {
   worksUnreadable: 'works-unreadable',
   clientUpgradeRequired: 'client-upgrade-required',
   snapshotTooLarge: 'snapshot-too-large',
+  /** Ответ не влез в кадр (`MAX_LINE_BYTES`): хост вместо него шлёт этот отказ. */
+  responseTooLarge: 'response-too-large',
   busy: 'busy',
   roleChange: 'role-change',
   notQueen: 'not-queen',

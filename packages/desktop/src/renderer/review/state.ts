@@ -46,13 +46,19 @@ export function primaryActionFor(source: ChangesSource): PrimaryAction {
  *
  * `moreUntracked` (раунд fix-final-c, п. 1): неотслеживаемые сверх предела хоста —
  * `uncountedUntracked` последних записей `files`, без чисел. Строк им нет: их заменяет одна строка
- * «+N more untracked». Старый хост поля не шлёт — 0.
+ * «+N more untracked». Старый хост поля не шлёт — 0. Туда же — `omittedUntracked`, которых в `files` нет вовсе.
+ * `moreTracked` — изменённые файлы, не попавшие в `files` (`omittedTracked`).
  */
-export function changesSections(source: ChangesSource): { uncommitted: DiffFile[]; branch: DiffFile[]; moreUntracked: number } {
-  if (source.kind === 'pending') return { uncommitted: [], branch: [], moreUntracked: 0 };
+export function changesSections(source: ChangesSource): { uncommitted: DiffFile[]; branch: DiffFile[]; moreUntracked: number; moreTracked: number } {
+  if (source.kind === 'pending') return { uncommitted: [], branch: [], moreUntracked: 0, moreTracked: 0 };
   if (source.kind === 'project') {
     const more = Math.min(source.changes.uncountedUntracked ?? 0, source.changes.files.length);
-    return { uncommitted: source.changes.files.slice(0, source.changes.files.length - more), branch: [], moreUntracked: more };
+    return {
+      uncommitted: source.changes.files.slice(0, source.changes.files.length - more),
+      branch: [],
+      moreUntracked: more + (source.changes.omittedUntracked ?? 0),
+      moreTracked: source.changes.omittedTracked ?? 0,
+    };
   }
   const dirty = new Set(source.diff.uncommittedPaths);
   const more = Math.min(source.diff.uncountedUntracked ?? 0, source.diff.files.length);
@@ -60,7 +66,12 @@ export function changesSections(source: ChangesSource): { uncommitted: DiffFile[
   const uncommitted: DiffFile[] = [];
   const branch: DiffFile[] = [];
   for (const file of listed) (dirty.has(file.path) ? uncommitted : branch).push(file);
-  return { uncommitted, branch, moreUntracked: more };
+  return {
+    uncommitted,
+    branch,
+    moreUntracked: more + (source.diff.omittedUntracked ?? 0),
+    moreTracked: source.diff.omittedTracked ?? 0,
+  };
 }
 
 /** Тост ответа worktrees.merge — таблица спеки 11.2; conflicts — файлы для секции «Конфликты». */
@@ -83,7 +94,7 @@ export function askAgentText(branch: string, base: string, files: string[]): str
   return [S.changes.askAgentIntro(branch, base), ...files.map((file) => `- ${file}`), S.changes.askAgentInstruction(base)].join('\n');
 }
 
-/** Тело вкладки при отказе загрузки: git-missing — S.changes.gitMissing, not-a-repo — S.changes.notARepo, worktree-corrupt — S.changes.worktreeCorrupt, прочее — errorText(code, S.errors.actions.loadChanges). */
+/** Тело вкладки при отказе загрузки: git-missing — S.changes.gitMissing, not-a-repo — S.changes.notARepo, worktree-corrupt — S.changes.worktreeCorrupt, response-too-large — S.changes.tooLarge, прочее — errorText(code, S.errors.actions.loadChanges). */
 export function changesErrorText(error: IpcErrorInfo): string {
   // Сообщение хоста — текст рантайма: человеку — только свой, по коду и причине.
   console.warn('[parley] changes', error.code, error.message);
@@ -91,6 +102,7 @@ export function changesErrorText(error: IpcErrorInfo): string {
   if (reason === HOST_ERROR_REASONS.gitMissing) return S.changes.gitMissing;
   if (reason === HOST_ERROR_REASONS.notARepo) return S.changes.notARepo;
   if (reason === HOST_ERROR_REASONS.worktreeCorrupt) return S.changes.worktreeCorrupt;
+  if (reason === HOST_ERROR_REASONS.responseTooLarge) return S.changes.tooLarge;
   return errorText(error.code, S.errors.actions.loadChanges);
 }
 

@@ -13,6 +13,7 @@ describe('HOST_ERROR_REASONS', () => {
       worksUnreadable: 'works-unreadable',
       clientUpgradeRequired: 'client-upgrade-required',
       snapshotTooLarge: 'snapshot-too-large',
+      responseTooLarge: 'response-too-large',
       // Нормалайзер модели и effort (5.7–5.8): «сессия занята» у `sessions.setEffort` и `sessions.setModel`.
       busy: 'busy',
       // Смена роли при замене агента (спека 2026-11-12, 2.6): отказ первого запуска, окно показывает текст хоста.

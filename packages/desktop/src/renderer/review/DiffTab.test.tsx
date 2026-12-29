@@ -166,6 +166,19 @@ afterEach(() => {
 });
 
 describe('DiffTab: ленивость и предел живых редакторов (тест 2)', () => {
+  it('хост прислал не все файлы — вкладка говорит, скольких нет; прислал все — строки нет', async () => {
+    bridge.setHandler('worktrees.diff', () => ({ ...diff([file('a.ts')]), omittedTracked: 1000, omittedUntracked: 5 }));
+    serve(WT, 'a.ts');
+    const first = renderTab();
+    await flush();
+    expect(screen.getByText('+1005 more files not shown')).toBeTruthy();
+    first.unmount();
+    bridge.setHandler('worktrees.diff', () => diff([file('a.ts')]));
+    renderTab();
+    await flush();
+    expect(screen.queryByText(/more files not shown/)).toBeNull();
+  });
+
   it('30 файлов — живых не больше 20; прокрутка к 25-му монтирует его и освобождает дальний', async () => {
     const names = Array.from({ length: 30 }, (_, i) => `f${String(i).padStart(2, '0')}.ts`);
     bridge.setHandler('worktrees.diff', () => diff(names.map((name) => file(name))));

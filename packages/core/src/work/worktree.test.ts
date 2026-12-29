@@ -37,6 +37,9 @@ import {
   removeWorktreeCopy,
   worktreeDiff,
   worktreeVersion,
+  FILES_LISTED_MAX,
+  PATCH_STUBS_MAX_BYTES,
+  capFiles,
 } from './worktree.js';
 
 const run = promisify(execFile);
@@ -1538,6 +1541,68 @@ describe('много неотслеживаемых (раунд fix-final-c, п.
     expect(small.files).toEqual([{ path: 'one.txt', status: 'A', oldPath: null, additions: 1, deletions: 0 }]);
     expect(small.uncountedUntracked).toBe(0);
   }, 60_000);
+
+  it('файлов больше FILES_LISTED_MAX: список обрезан, остаток — числом, stats и uncommitted — по полному набору', async () => {
+    await initProject();
+    const info = await freshWorktree();
+    await manyUntracked(info.path);
+    await manyUntracked(project);
+    const extra = 40;
+    for (const dir of [info.path, project]) {
+      await Promise.all(Array.from({ length: extra }, (_, i) => writeFile(path.join(dir, `z${i}.txt`), 'x\n', 'utf8')));
+    }
+    const total = MANY + extra;
+
+    const changes = await projectChanges(project, { patch: false });
+    expect(changes.files).toHaveLength(FILES_LISTED_MAX);
+    expect(changes.omittedUntracked).toBe(total - FILES_LISTED_MAX);
+    expect(changes.omittedTracked).toBeUndefined();
+    // Последние `uncountedUntracked` записей списка — без чисел: по этому правилу их считает и окно прежней версии.
+    expect(changes.uncountedUntracked).toBe(FILES_LISTED_MAX - 500);
+    expect(changes.files.filter((file) => file.additions === null)).toHaveLength(FILES_LISTED_MAX - 500);
+
+    const diff = await worktreeDiff(project, info, { patch: false });
+    expect(diff.files).toHaveLength(FILES_LISTED_MAX);
+    expect(diff.omittedUntracked).toBe(total - FILES_LISTED_MAX);
+    expect(diff.uncommitted).toBe(true);
+    expect(diff.uncommittedPaths).toHaveLength(FILES_LISTED_MAX);
+  }, 60_000);
+});
+
+describe('обрезка списка и незакоммиченное', () => {
+  it('worktreeDiff: правка отслеживаемого файла за пределом списка остаётся в files и uncommittedPaths', async () => {
+    await initProject();
+    const info = await freshWorktree();
+    const dir = path.join(info.path, 'a');
+    await mkdir(dir);
+    await Promise.all(Array.from({ length: FILES_LISTED_MAX + 5 }, (_, i) => writeFile(path.join(dir, `f${i}`), 'x\n', 'utf8')));
+    await writeFile(path.join(info.path, 'z.ts'), 'one\n', 'utf8');
+    await run('git', ['-C', info.path, 'add', '-A']);
+    await run('git', ['-C', info.path, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'many']);
+    await writeFile(path.join(info.path, 'z.ts'), 'two\n', 'utf8');
+
+    const diff = await worktreeDiff(project, info, { patch: false });
+    expect(diff.files).toHaveLength(FILES_LISTED_MAX);
+    expect(diff.files[0]?.path).toBe('z.ts');
+    expect(diff.uncommittedPaths).toEqual(['z.ts']);
+    expect(diff.omittedTracked).toBe(6);
+  }, 60_000);
+});
+
+describe('capFiles', () => {
+  const file = (name: string, additions: number | null = 1) => ({ path: name, status: 'M' as const, oldPath: null, additions, deletions: 0 });
+
+  it('отслеживаемых больше предела: неотслеживаемые не попадают в список вовсе, оба остатка посчитаны', () => {
+    const files = Array.from({ length: FILES_LISTED_MAX + 7 }, (_, i) => file(`t${i}`));
+    const capped = capFiles([...files, file('u0'), file('u1')], 2);
+    expect(capped.files).toHaveLength(FILES_LISTED_MAX);
+    expect(capped).toMatchObject({ omittedTracked: 7, omittedUntracked: 2, uncountedUntracked: 0 });
+  });
+
+  it('список в пределах — прежний ответ, без новых полей', () => {
+    const files = [file('a'), file('u')];
+    expect(capFiles(files, 1)).toEqual({ files, uncountedUntracked: 0 });
+  });
 });
 
 /** Кусок патча одного файла ровно из `bytes` байт (заголовок + строка содержимого из `x`). */
@@ -1583,6 +1648,15 @@ describe('capPatch (C1b-7)', () => {
     expect(capPatch('просто текст\n')).toBe('просто текст\n');
     const prefixed = `заметка\n${patchPiece('a.txt', 100)}`;
     expect(capPatch(prefixed)).toBe(prefixed);
+  });
+
+  it('заглушек больше PATCH_STUBS_MAX_BYTES: остальные заменяет одна строка, размер ответа ограничен', () => {
+    const first = Array.from({ length: 6 }, (_, i) => patchPiece(`big${i}.txt`, PATCH_FILE_MAX_BYTES)).join('');
+    const many = Array.from({ length: 20_000 }, (_, i) => patchPiece(`${'d'.repeat(100)}/${i}.txt`, 200_000 / 100)).join('');
+    const capped = capPatch(first + many);
+    expect(Buffer.byteLength(capped)).toBeLessThanOrEqual(PATCH_TOTAL_MAX_BYTES + PATCH_STUBS_MAX_BYTES + 100);
+    expect(capped.split('\n').at(-2)).toMatch(NOTE);
+    expect(capped.split('\n').at(-3)).toMatch(NOTE);
   });
 
   it('строка, похожая на заголовок внутри содержимого, границей не считается', () => {

@@ -206,22 +206,27 @@ interface DiffViewProps {
   tabId: string;
   root: FileRoot;
   files: DiffFile[];
+  /** Хост прислал не все файлы. */
+  partial: boolean;
   mode: DiffMode;
   version: unknown;
   font: DiffTabProps['font'];
   notes: SectionNotes | null;
 }
 
-/** Неотправленные неустаревшие заметки файлов вкладки: заметки ушедших из диффа файлов не видны — и не шлются. */
-function useUnsent(notes: SectionNotes | null, files: DiffFile[]): DiffNote[] {
+/**
+ * Неотправленные неустаревшие заметки файлов вкладки: заметки ушедших из диффа файлов не видны — и не шлются.
+ * `partial` — хост прислал не все файлы: заметку на файл вне списка не отбрасываем, он может быть в диффе.
+ */
+function useUnsent(notes: SectionNotes | null, files: DiffFile[], partial: boolean): DiffNote[] {
   const all = useNotesStore((state) => (notes === null ? undefined : state.bySession[notesKey(notes.workKey, notes.sessionId)]));
   return useMemo(() => {
     const paths = new Set(files.map((file) => file.path));
-    return batchable(all ?? []).filter((note) => paths.has(note.path));
-  }, [all, files]);
+    return batchable(all ?? []).filter((note) => partial || paths.has(note.path));
+  }, [all, files, partial]);
 }
 
-function DiffView({ bridge, workKey, tabId, root, files, mode, version, font, notes }: DiffViewProps): JSX.Element {
+function DiffView({ bridge, workKey, tabId, root, files, partial, mode, version, font, notes }: DiffViewProps): JSX.Element {
   const status = useMonacoReady();
   const view = useUiStore((state) => state.ui.diffView);
   const dark = useUiStore((state) => state.dark);
@@ -238,7 +243,7 @@ function DiffView({ bridge, workKey, tabId, root, files, mode, version, font, no
   const indexRef = useRef(index);
   indexRef.current = index;
   const ready = status === 'ready';
-  const unsent = useUnsent(notes, files);
+  const unsent = useUnsent(notes, files, partial);
   const collapsedRef = useRef(collapsed);
   collapsedRef.current = collapsed;
 
@@ -545,12 +550,15 @@ export function DiffTab({ bridge, workKey, entry, tab, font, sendDeps }: DiffTab
   let files: DiffFile[] | null;
   let version: unknown;
   let error: string | null;
+  let omitted = 0;
   if (commit !== null) {
     files = commitFiles.files;
     version = commitFiles.files;
     error = commitFiles.error;
   } else {
     files = source?.kind === 'worktree' ? source.diff.files : source?.kind === 'project' ? source.changes.files : null;
+    const changed = source?.kind === 'worktree' ? source.diff : source?.kind === 'project' ? source.changes : null;
+    omitted = (changed?.omittedTracked ?? 0) + (changed?.omittedUntracked ?? 0);
     version = source;
     error = changes.error;
   }
@@ -559,10 +567,15 @@ export function DiffTab({ bridge, workKey, entry, tab, font, sendDeps }: DiffTab
   if (files.length === 0) return <Centered>{S.changes.noChanges}</Centered>;
 
   return (
-    <div className="h-full min-h-0">
-      <ErrorBoundary title={S.files.editorFailed}>
-        <DiffView bridge={bridge} workKey={workKey} tabId={tab.id} root={root} files={files} mode={mode} version={version} font={font} notes={notes} />
-      </ErrorBoundary>
+    <div className="flex h-full min-h-0 flex-col">
+      {omitted > 0 ? (
+        <div role="status" className="shrink-0 px-3 py-1 text-xs text-status-warning-text">{S.changes.moreFiles(omitted)}</div>
+      ) : null}
+      <div className="min-h-0 flex-1">
+        <ErrorBoundary title={S.files.editorFailed}>
+          <DiffView bridge={bridge} workKey={workKey} tabId={tab.id} root={root} files={files} partial={omitted > 0} mode={mode} version={version} font={font} notes={notes} />
+        </ErrorBoundary>
+      </div>
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import type { Socket } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
-import { encodeLine } from '@parley/protocol';
+import { LineDecoder, MAX_LINE_BYTES, encodeLine } from '@parley/protocol';
 import { CLIENT_HARD_CAP_BYTES, createClient, remoteMayReceive } from './client.js';
 
 /** Сокет-заглушка: всё записанное — в `written`. */
@@ -133,5 +133,53 @@ describe('потолок буфера записи клиента', () => {
     expect(client.send({ id: 1, result: null })).toBe(false);
     expect(socket.destroy).not.toHaveBeenCalled();
     expect(onOverflow).not.toHaveBeenCalled();
+  });
+});
+
+describe('кадр длиннее MAX_LINE_BYTES', () => {
+  // Кириллица: предел в байтах, а не в знаках.
+  const huge = 'я'.repeat(MAX_LINE_BYTES / 2);
+  const decode = (written: string[]): unknown[] => new LineDecoder().push(Buffer.from(written.join('')));
+
+  it('ответ: вместо него уходит отказ с тем же id, соединение живо, в журнал — метод и размер', () => {
+    const { socket, written } = fakeSocket();
+    const onOversize = vi.fn();
+    const client = createClient(socket, 'desktop', [], undefined, undefined, onOversize);
+
+    expect(client.send({ id: 7, result: { huge } }, 'changes.project')).toBe(true);
+    expect(client.send({ id: 8, result: { ok: true } })).toBe(true);
+
+    expect(decode(written)).toEqual([
+      { id: 7, error: { code: 'internal', message: expect.stringContaining('8 MiB') as string, data: { reason: 'response-too-large' } } },
+      { id: 8, result: { ok: true } },
+    ]);
+    expect(socket.destroy).not.toHaveBeenCalled();
+    expect(onOversize).toHaveBeenCalledWith({ name: 'changes.project', bytes: expect.any(Number) as number });
+  });
+
+  it('событие: не уходит и не рвёт соединение, имя — в журнале', () => {
+    const { socket, written } = fakeSocket();
+    const onOversize = vi.fn();
+    const client = createClient(socket, 'desktop', [], undefined, undefined, onOversize);
+    expect(client.send({ event: 'works.changed', data: { huge } } as never)).toBe(true);
+    expect(written).toEqual([]);
+    expect(onOversize).toHaveBeenCalledWith({ name: 'works.changed', bytes: expect.any(Number) as number });
+  });
+
+  it('sendLine: готовая строка ответа тоже заменяется отказом', () => {
+    for (const role of [undefined, 'remote'] as const) {
+      const { socket, written } = fakeSocket();
+      const client = createClient(socket, 'c', [], role);
+      client.sendLine?.(encodeLine({ id: 3, result: { huge } }));
+      expect(decode(written)).toMatchObject([{ id: 3, error: { data: { reason: 'response-too-large' } } }]);
+    }
+  });
+
+  it('ровно предел — уходит как есть и читается', () => {
+    const { socket, written } = fakeSocket();
+    const client = createClient(socket, 'desktop');
+    const frame = Buffer.byteLength(encodeLine({ id: 1, result: '' })) - 1;
+    client.send({ id: 1, result: 'a'.repeat(MAX_LINE_BYTES - frame) });
+    expect(decode(written)).toMatchObject([{ id: 1, result: expect.any(String) as string }]);
   });
 });

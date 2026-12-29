@@ -175,14 +175,22 @@ const UNTRACKED_CONCURRENCY = 8;
  * У скольких неотслеживаемых считаются числа и патч (раунд fix-final-c, п. 1): каждый — свой
  * процесс `git diff --no-index` (спека 11.5 — не `git add -N`), и `npm install` без `.gitignore`
  * давал десятки тысяч процессов на одно обновление раз в 2 с (3000 файлов — 4,7 с). Остальные
- * идут в `files` без чисел (`null`), их число — `uncountedUntracked`.
+ * идут в `files` без чисел (`null`), их число — `uncountedUntracked`; сам список ограничивает `FILES_LISTED_MAX`.
  */
 export const UNTRACKED_COUNTED = 500;
+
+/**
+ * Сколько записей `files` уходит в ответе. Без предела папка с неигнорируемым складом пакетов (десятки тысяч файлов)
+ * давала ответ больше кадра протокола. Остальные — числами `omittedTracked` и `omittedUntracked`.
+ */
+export const FILES_LISTED_MAX = 5000;
 
 /** Патч одного файла больше этого заменяется заглушкой (C1b-7). */
 export const PATCH_FILE_MAX_BYTES = 400 * 1024;
 /** Сумма кусков патча не больше этого; остальные куски — заглушки. */
 export const PATCH_TOTAL_MAX_BYTES = 2 * 1024 * 1024;
+/** Сумма заглушек не больше этого: у десятков тысяч файлов одни заголовки не влезли бы в кадр протокола. */
+export const PATCH_STUBS_MAX_BYTES = 1024 * 1024;
 /** Неотслеживаемый файл больше этого не читается ни для чисел, ни для патча. */
 export const UNTRACKED_READ_MAX_BYTES = 8 * 1024 * 1024;
 
@@ -195,7 +203,7 @@ function omittedNote(bytes: number): string {
 /**
  * Режет патч по заголовкам `diff --git `: кусок файла больше `PATCH_FILE_MAX_BYTES` и каждый кусок,
  * не влезающий в `PATCH_TOTAL_MAX_BYTES`, заменяется своим заголовком и строкой-заглушкой. Файл остаётся
- * в патче, ничего не пропадает молча. Заголовок распознаётся только в начале строки: строки
+ * в патче, ничего не пропадает молча. Заглушки сверх `PATCH_STUBS_MAX_BYTES` заменяет одна общая строка в конце. Заголовок распознаётся только в начале строки: строки
  * содержимого в унифицированном diff всегда начинаются с ` `, `+`, `-` или `\`, так что строка,
  * похожая на заголовок внутри файла, границей не считается. Делим по `\n`, а не по `^` с флагом `m`
  * (тот считает границей ещё и `\r`, `\u2028`).
@@ -209,18 +217,24 @@ export function capPatch(patch: string): string {
   if (starts.length === 0) return patch;
   let out = patch.slice(0, starts[0]);
   let total = 0;
+  let stubs = 0;
+  let dropped = 0;
   for (let i = 0; i < starts.length; i += 1) {
     const piece = patch.slice(starts[i], starts[i + 1] ?? patch.length);
     const bytes = Buffer.byteLength(piece, 'utf8');
     if (bytes > PATCH_FILE_MAX_BYTES || total + bytes > PATCH_TOTAL_MAX_BYTES) {
       const newline = piece.indexOf('\n');
       const header = newline === -1 ? piece : piece.slice(0, newline);
-      out += `${header}\n${omittedNote(bytes)}`;
+      const stub = `${header}\n${omittedNote(bytes)}`;
+      stubs += Buffer.byteLength(stub, 'utf8');
+      if (stubs > PATCH_STUBS_MAX_BYTES) dropped += bytes;
+      else out += stub;
     } else {
       out += piece;
       total += bytes;
     }
   }
+  if (dropped > 0) out += omittedNote(dropped);
   return out;
 }
 
@@ -766,9 +780,26 @@ async function workingTreeFiles(at: GitAt, diffArgs: string[], untracked: string
   return [...tracked, ...fresh, ...uncounted];
 }
 
-/** Сколько неотслеживаемых осталось без чисел и патча. */
-function uncountedOf(untracked: string[]): number {
-  return Math.max(0, untracked.length - UNTRACKED_COUNTED);
+interface CappedFiles {
+  files: DiffFile[];
+  uncountedUntracked: number;
+  omittedTracked?: number;
+  omittedUntracked?: number;
+}
+
+/** Первые `FILES_LISTED_MAX` записей и счёт остальных. `files` — отслеживаемые, за ними `untracked` неотслеживаемых. */
+export function capFiles(files: DiffFile[], untracked: number): CappedFiles {
+  const uncounted = Math.max(0, untracked - UNTRACKED_COUNTED);
+  const omitted = Math.max(0, files.length - FILES_LISTED_MAX);
+  if (omitted === 0) return { files, uncountedUntracked: uncounted };
+  const omittedUntracked = Math.min(omitted, untracked);
+  const omittedTracked = omitted - omittedUntracked;
+  return {
+    files: files.slice(0, FILES_LISTED_MAX),
+    uncountedUntracked: Math.max(0, uncounted - omittedUntracked),
+    ...(omittedTracked > 0 ? { omittedTracked } : {}),
+    ...(omittedUntracked > 0 ? { omittedUntracked } : {}),
+  };
 }
 
 function sumStats(files: DiffFile[]): { additions: number; deletions: number } {
@@ -884,6 +915,10 @@ export interface WorktreeDiff {
    * хост старее раунда fix-final-c, считать 0.
    */
   uncountedUntracked?: number;
+  /** Изменённые файлы сверх `FILES_LISTED_MAX`: в `files` их нет. Нет поля — 0. */
+  omittedTracked?: number;
+  /** Неотслеживаемые сверх `FILES_LISTED_MAX`: в `files` их нет. Нет поля — 0. */
+  omittedUntracked?: number;
   /** Копию убрала уборка и влитую ветку удалила вместе с ней: дифф пуст. Нет поля — старый хост. */
   branchDeleted?: boolean;
 }
@@ -943,7 +978,7 @@ async function branchOnlyDiff(
     options.patch === false ? '' : capPatch(await readGit(project, ['diff', ...DIFF_READ, '--end-of-options', range]));
   return {
     patch,
-    files,
+    ...capFiles(files, 0),
     uncommitted: false,
     baseCheckout,
     baseDirty,
@@ -951,7 +986,6 @@ async function branchOnlyDiff(
     stats: sumStats(files),
     commits,
     uncommittedPaths: [],
-    uncountedUntracked: 0,
   };
 }
 
@@ -1027,17 +1061,31 @@ export async function worktreeDiff(
       patch = capPatch(`${committedPatch}${uncommittedPatch}${untrackedPatches.join('')}`);
     }
 
+    // Незакоммиченные правки — первыми среди отслеживаемых: обрезка не должна прятать их за файлами ветки.
+    // Неотслеживаемые остаются в конце: на этом держится счёт `uncountedUntracked`.
+    let ordered = files;
+    if (files.length > FILES_LISTED_MAX) {
+      const dirty = new Set(uncommittedPaths);
+      const tracked = files.slice(0, files.length - untracked.length);
+      ordered = [
+        ...tracked.filter((file) => dirty.has(file.path)),
+        ...tracked.filter((file) => !dirty.has(file.path)),
+        ...files.slice(tracked.length),
+      ];
+    }
+    const capped = capFiles(ordered, untracked.length);
+    const listed = capped.files === ordered ? null : new Set(capped.files.map((file) => file.path));
     return {
       patch,
-      files,
+      ...capped,
       uncommitted: uncommittedPaths.length > 0,
       baseCheckout,
       baseDirty,
       mergeBase,
       stats: sumStats(files),
       commits,
-      uncommittedPaths,
-      uncountedUntracked: uncountedOf(untracked),
+      // Путь без записи в `files` окно не показывает: при обрезанном списке такие пути не шлём.
+      uncommittedPaths: listed === null ? uncommittedPaths : uncommittedPaths.filter((filePath) => listed.has(filePath)),
     };
   });
 }
@@ -1077,6 +1125,10 @@ export interface ProjectChanges {
   branch: string | null;
   /** Как у `WorktreeDiff.uncountedUntracked`. */
   uncountedUntracked?: number;
+  /** Как у `WorktreeDiff.omittedTracked`. */
+  omittedTracked?: number;
+  /** Как у `WorktreeDiff.omittedUntracked`. */
+  omittedUntracked?: number;
 }
 
 /**
@@ -1114,10 +1166,9 @@ export async function projectChanges(
 
     return {
       patch,
-      files,
+      ...capFiles(files, untracked.length),
       stats: sumStats(files),
       branch: head === 'HEAD' ? null : head,
-      uncountedUntracked: uncountedOf(untracked),
     };
   });
 }

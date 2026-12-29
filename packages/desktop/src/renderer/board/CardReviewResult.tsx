@@ -54,7 +54,7 @@ async function readDiff(bridge: BoardBridge, source: ReviewChangesSource): Promi
   return {
     files: result.files.map(file => file.path),
     patch: result.patch,
-    truncated: (result.uncountedUntracked ?? 0) > 0 || result.patch.includes('\n# parley: patch omitted, too large to show ('),
+    truncated: (result.uncountedUntracked ?? 0) + (result.omittedUntracked ?? 0) + (result.omittedTracked ?? 0) > 0 || result.patch.includes('\n# parley: patch omitted, too large to show ('),
   };
 }
 

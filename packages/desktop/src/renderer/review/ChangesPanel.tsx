@@ -288,7 +288,7 @@ export function ChangesPanel({ bridge, workKey, entry, sendDeps }: ChangesPanelP
   else if (error !== null) body = <Centered>{error}</Centered>;
   else if (source === null) body = <Centered>{S.changes.loading}</Centered>;
   else {
-    const { uncommitted, branch, moreUntracked } = changesSections(source);
+    const { uncommitted, branch, moreUntracked, moreTracked } = changesSections(source);
     const fileRows = (files: DiffFile[]): JSX.Element => (
       <VirtualRows
         scroller={scroller}
@@ -338,6 +338,11 @@ export function ChangesPanel({ bridge, workKey, entry, sendDeps }: ChangesPanelP
               ) : null}
             </Section>
           )}
+          {moreTracked > 0 ? (
+            <div className="flex h-6 min-w-0 shrink-0 items-center px-3 text-xs text-muted-foreground">
+              <span className="truncate">{S.changes.moreTracked(moreTracked)}</span>
+            </div>
+          ) : null}
           {source.kind === 'worktree' ? (
             <>
               <Section title={S.changes.sections.branchChanges} count={branch.length} open={isOpen('branch')} onToggle={() => toggle('branch')}>

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'node:net';
-import { linkBridgeEventSchemas, encodeLine } from '@parley/protocol';
+import { HOST_ERROR_REASONS, MAX_LINE_BYTES, linkBridgeEventSchemas, encodeLine } from '@parley/protocol';
 import type { EventMessage, ResponseMessage } from '@parley/protocol';
 import { REMOTE_EVENTS } from '@parley/protocol/remote';
 
@@ -20,8 +20,8 @@ export interface Client {
   features: ReadonlySet<string>;
   /** Нет поля — полный клиент (окно, Telegram и прочие внутренние `Client`). Задаётся один раз, в `hello`. */
   readonly role?: ClientRole;
-  /** `false` — буфер записи выше порога (вызывающая сторона решает, что делать). */
-  send(message: ResponseMessage | EventMessage): boolean;
+  /** `false` — буфер записи выше порога (вызывающая сторона решает, что делать). `method` — метод ответа, для журнала. */
+  send(message: ResponseMessage | EventMessage, method?: string): boolean;
   /** Кадр, уже закодированный `encodeLine`: рассылка одного события многим клиентам кодирует его один раз. Нет — клиент шлёт через `send`. */
   sendLine?(line: string): boolean;
   writableLength(): number;
@@ -75,9 +75,31 @@ export function createClient(
   features: readonly string[] = [],
   role?: ClientRole,
   onOverflow?: (queuedBytes: number) => void,
+  onOversize?: (frame: { name: string; bytes: number }) => void,
 ): Client {
-  const writeLine = (line: string): boolean => {
+  const writeLine = (encoded: string, method?: string): boolean => {
     if (socket.destroyed) return false;
+    // Кадр длиннее предела получатель не разберёт и бросит всё соединение, поэтому такой кадр не уходит никогда:
+    // на запрос отвечаем отказом, событие пропускаем. `true` — как у отброшенного кадра: это не переполнение буфера.
+    let line = encoded;
+    const bytes = Buffer.byteLength(line) - 1;
+    if (bytes > MAX_LINE_BYTES) {
+      const frame = JSON.parse(line) as { id?: number; event?: string };
+      try {
+        onOversize?.({ name: method ?? frame.event ?? 'response', bytes });
+      } catch {
+        // журнал не должен мешать ответу
+      }
+      if (typeof frame.id !== 'number') return true;
+      line = encodeLine({
+        id: frame.id,
+        error: {
+          code: 'internal',
+          message: `the response is over the ${MAX_LINE_BYTES / 1024 / 1024} MiB limit`,
+          data: { reason: HOST_ERROR_REASONS.responseTooLarge },
+        },
+      });
+    }
     socket.write(line);
     const queued = socket.writableLength;
     if (queued > CLIENT_HARD_CAP_BYTES) {
@@ -100,16 +122,16 @@ export function createClient(
       if (line.indexOf('\n') !== line.length - 1) return true;
       try { return guestMayReceive(JSON.parse(line)) ? writeLine(line) : true; } catch { return true; }
     }
-    : remote ? (line: string): boolean => (remoteMayReceiveLine(line) ? writeLine(line) : true) : writeLine;
+    : remote ? (line: string): boolean => (remoteMayReceiveLine(line) ? writeLine(line) : true) : (line: string): boolean => writeLine(line);
   return {
     id: randomUUID(),
     name,
     features: new Set(features),
     ...(role === undefined ? {} : { role }),
-    send(message) {
+    send(message, method) {
       if (socket.destroyed) return false;
       if (role !== undefined && !mayReceive(message)) return true;
-      return writeLine(encodeLine(message));
+      return writeLine(encodeLine(message), method);
     },
     sendLine,
     writableLength: () => socket.writableLength,
