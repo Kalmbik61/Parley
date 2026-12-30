@@ -86,7 +86,12 @@ export function createTaskTransitions({ gate, log, onStep }: {
   };
 
   async function checkImport(project: TaskProject, blockers: TaskBlocker[], { removed = [] }: NonNullable<CheckParams['decisions']>): Promise<Found> {
-    const plan = await prepareTaskImport(project.path, { confirmedRemoved: removed });
+    let plan = await prepareTaskImport(project.path, { confirmedRemoved: removed });
+    if (plan.state === 'blocked') {
+      // Номер помнят, а карточки нет ни в одном файле: её удалили мимо Parley. Номер останется занятым.
+      const gone = plan.problems.flatMap(({ code, number, path }) => (code === 'card-missing' && path === undefined && number !== undefined ? [number] : []));
+      if (gone.length > 0) plan = await prepareTaskImport(project.path, { confirmedRemoved: [...removed, ...gone] });
+    }
     if (plan.state === 'active') return { state: 'current' };
     if (plan.state === 'blocked') return refused(plan.problems, blockers);
     const { suggestions } = await sharedProjectPaths(project.path);

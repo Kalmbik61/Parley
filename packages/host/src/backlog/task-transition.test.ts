@@ -217,6 +217,14 @@ describe('перевод всех проектов хостом', () => {
     expect(states().filter((row) => row['state'] === 'active')).toHaveLength(before.filter((row) => row['state'] === 'active').length + 1);
   });
 
+  it('карточку удалили из файла мимо Parley: проект переводится без вопроса, номер не выдаётся снова', async () => {
+    await writeFile(file('board.json'), JSON.stringify({ version: 1, items: { 'b-009': { created: T(1) } } }));
+    await service().moveToDb([project]);
+    const { id } = knownTaskProject(workDb(), project)!;
+    expect([mode(), readTaskBacklog(workDb(), id).items.map((row) => row.id).sort()]).toEqual(['db', ['b-001', 'b-002', 'b-003', 'b-004', 'b-010']]);
+    expect(readTaskBacklog(workDb(), id).suggestions).toHaveLength(1);
+  });
+
   it('проект, который раньше вернули в файлы, переводится снова с теми же карточками', async () => {
     const { check, run, moveToDb } = service();
     await moveToDb([project]);
