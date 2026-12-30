@@ -186,16 +186,63 @@ describe('служба', () => {
   });
 });
 
+describe('перевод всех проектов хостом', () => {
+  const lines: string[] = [];
+  const service = () => createTaskTransitions({ log: (line) => { lines.push(line); },
+    gate: createTaskGate({ holdsHostLock: async () => true, liveSessions: () => [], starting: () => false, dispatches: () => [] }) });
+  beforeEach(() => { lines.length = 0; });
+
+  it('испорченный, пропавший и занятый проекты остаются как были и не мешают остальным; повтор ничего не меняет', async () => {
+    const [broken, busy] = [path.join(root, 'broken'), path.join(root, 'busy')];
+    for (const dir of [broken, busy]) {
+      await mkdir(path.join(dir, '.parley'), { recursive: true });
+      await writeFile(path.join(dir, '.parley', 'backlog.md'), '- [ ] One <!-- b-001 -->\n');
+    }
+    await writeFile(path.join(broken, '.parley', 'backlog.md'), '- [ ] One <!-- b-001 -->\n- [ ] Twin <!-- b-001 -->\n');
+    const work = (await createWork(busy, { title: 'Busy' })).work.id;
+    await updateMap(busy, work, (map) => { addSession(map, { provider: 'claude', label: 'Live', task: '' }); transitionSession(map, 's-01', 'active'); });
+    const all = [path.join(root, 'gone'), broken, busy, project];
+    await service().moveToDb(all);
+
+    const modeOf = (dir: string) => knownTaskProject(workDb(), dir)?.mode;
+    expect([broken, busy, project].map(modeOf)).toEqual(['files', 'files', 'db']);
+    expect(await readFile(path.join(broken, '.parley', 'backlog.md'), 'utf8')).toContain('Twin');
+    expect(readTaskBacklog(workDb(), knownTaskProject(workDb(), project)!.id)).toMatchObject({ items: { length: 5 }, suggestions: [{ id: 'sg-01' }] });
+    expect(lines).toEqual([expect.stringContaining('gone'), expect.stringContaining('number-duplicate'), expect.stringContaining('session-live')]);
+
+    const before = states();
+    await updateMap(busy, work, (map) => { transitionSession(map, 's-01', 'sleeping'); });
+    await service().moveToDb(all);
+    expect([broken, busy, project].map(modeOf)).toEqual(['files', 'db', 'db']);
+    expect(states().filter((row) => row['state'] === 'active')).toHaveLength(before.filter((row) => row['state'] === 'active').length + 1);
+  });
+
+  it('проект, который раньше вернули в файлы, переводится снова с теми же карточками', async () => {
+    const { check, run, moveToDb } = service();
+    await moveToDb([project]);
+    const back = await check({ projectPath: project, to: 'files', decisions: { ownerless: 'backlog' } });
+    expect(await run(back.projectId, back.checkId!)).toMatchObject({ state: 'done' });
+    expect(mode()).toBe('files');
+    await moveToDb([project]);
+    expect([mode(), readTaskBacklog(workDb(), back.projectId).items.length]).toEqual(['db', 5]);
+  });
+});
+
 describe('настоящий хост и SIGKILL', () => {
   const tsx = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
   const script = fileURLToPath(new URL('../../test/task-transition-host.ts', import.meta.url));
   /** Окружение сеанса с настоящим домом сюда не попадает. */
-  async function boot(stopAt = '') {
+  function launch(stopAt: string) {
     closeWorkDb();
     const host = spawn(process.execPath, ['--import', tsx, script, home, stopAt], { stdio: ['ignore', 'pipe', 'inherit'],
       env: { PATH: '/usr/bin:/bin', HOME: root, PARLEY_HOME: home, HARNAS_HOME: home, TMPDIR: root } });
     hosts.push(host);
-    const exited = new Promise<string | null>((resolve) => host.once('exit', (_code, signal) => resolve(signal)));
+    return { host, exited: new Promise<string | null>((resolve) => host.once('exit', (_code, signal) => resolve(signal))) };
+  }
+  /** Хост гибнет посреди перевода, который начал сам на старте. */
+  const crash = async (at: string): Promise<void> => expect(await launch(at).exited).toBe('SIGKILL');
+  async function boot(stopAt = '') {
+    const { host, exited } = launch(stopAt);
     await new Promise<void>((resolve, reject) => { host.stdout!.once('data', () => resolve()); void exited.then(() => reject(new Error('the host did not start'))); });
     const client = connectRaw(hostPaths(home).socket);
     await waitConnected(client.socket);
@@ -219,24 +266,19 @@ describe('настоящий хост и SIGKILL', () => {
       } };
   }
 
-  it.each(['drained', 'staged', 'marked', 'beforeCommit', 'committed', 'resumed'] as const)('обрыв на шаге %s: после запуска хоста действует ровно один источник, повтор безопасен', async (at) => {
-    const before = await contents();
-    const first = await boot(at);
-    const check = await first.call('tasks.transition.check', { projectPath: project, to: 'db' });
-    await first.doomed(check.projectId, check.checkId!);
+  it.each(['drained', 'staged', 'marked', 'beforeCommit', 'committed', 'resumed'] as const)('старт переводит проект сам; обрыв на шаге %s: следующий старт заканчивает перевод без потерь и повторов', async (at) => {
+    await crash(at);
+    const { id: checkId, projectId } = workDb().prepare('SELECT id, project_id AS projectId FROM task_transfers ORDER BY rowid').get() as { id: string; projectId: string };
 
     const second = await boot();
-    const committed = at === 'committed' || at === 'resumed';
-    expect(await second.call('tasks.transition.get', { projectPath: project })).toMatchObject({ mode: committed ? 'db' : 'files', interrupted: null, external: [] });
-    if (!committed) expect(await contents()).toEqual(before);
-    // Повтор той же команды: законченный переход возвращает квитанцию, отменённый выполняется с прежними привязками.
-    const result = await second.call('tasks.transition.run', { projectId: check.projectId, checkId: check.checkId! });
-    expect(result).toMatchObject({ state: 'done', receipt: { id: check.checkId, cards: 5 } });
-    expect(await second.call('tasks.transition.run', { projectId: check.projectId, checkId: check.checkId! })).toEqual(result);
+    expect(await second.call('tasks.transition.get', { projectPath: project })).toMatchObject({ mode: 'db', interrupted: null, external: [], inbox: { mode: 'db' } });
+    // Повтор той же команды возвращает квитанцию перевода, который закончил старт.
+    expect(await second.call('tasks.transition.run', { projectId, checkId })).toMatchObject({ state: 'done', receipt: { id: checkId, cards: 5 } });
     await second.stop();
-    expect(states()).toEqual([{ kind: 'import', state: 'active' }]);
+    // Проект и «Входящие» переведены по одному разу.
+    expect(states()).toEqual([{ kind: 'import', state: 'active' }, { kind: 'import', state: 'active' }]);
     expect(JSON.parse((await read('backlog-suggestions.json'))!)).toMatchObject({ version: 2 });
-    expect(readTaskBacklog(workDb(), check.projectId).items.map((row) => row.id).sort()).toEqual(['b-001', 'b-002', 'b-003', 'b-004', 'b-005']);
+    expect(readTaskBacklog(workDb(), projectId).items.map((row) => row.id).sort()).toEqual(['b-001', 'b-002', 'b-003', 'b-004', 'b-005']);
     expect(effects()).toEqual([0, 0, 0]);
   }, 60_000);
 
@@ -283,9 +325,8 @@ describe('настоящий хост и SIGKILL', () => {
 
   it('чужая запись поверх метки держит проект закрытым, пока человек её не уберёт', async () => {
     const before = await contents();
-    const first = await boot('marked');
-    const { projectId, checkId } = await first.call('tasks.transition.check', { projectPath: project, to: 'db' });
-    await first.doomed(projectId, checkId!);
+    await crash('marked');
+    const { id: checkId, projectId } = workDb().prepare('SELECT id, project_id AS projectId FROM task_transfers ORDER BY rowid').get() as { id: string; projectId: string };
     const foreign = '{"version":1,"backlogSeq":9,"suggestionSeq":1,"operations":[],"suggestions":[]}';
     await writeFile(file('backlog-suggestions.json'), foreign);
 
@@ -296,7 +337,7 @@ describe('настоящий хост и SIGKILL', () => {
     expect(await read('backlog-suggestions.json')).toBe(foreign);
     await expect(second.call('backlog.add' as never, { projectPath: project, title: 'Late' })).rejects.toThrow('task-project-moving');
     await rm(file('backlog-suggestions.json'));
-    expect(await second.call('tasks.transition.run', { projectId, checkId: checkId! })).toMatchObject({ state: 'refused', check: { state: 'ready', checkId } });
+    expect(await second.call('tasks.transition.run', { projectId, checkId })).toMatchObject({ state: 'refused', check: { state: 'ready', checkId } });
     expect(await contents()).toEqual(before);
     await second.call('backlog.add' as never, { projectPath: project, title: 'Allowed again' });
     await second.stop();
@@ -304,8 +345,8 @@ describe('настоящий хост и SIGKILL', () => {
 
   it('возврат оборвался после замены последнего файла, прежняя сборка дописала карточку: запись цела и показана', async () => {
     const first = await boot('suggestions');
-    const ready = await first.call('tasks.transition.check', { projectPath: project, to: 'db' });
-    await first.call('tasks.transition.run', { projectId: ready.projectId, checkId: ready.checkId! });
+    const ready = await first.call('tasks.transition.get', { projectPath: project });
+    expect(ready.mode).toBe('db');
     const back = await first.call('tasks.transition.check', { projectPath: project, to: 'files', decisions: { ownerless: 'backlog' } });
     await first.doomed(ready.projectId, back.checkId!);
     // Метки уже нет, а проект ещё в базе: 0.48 пишет в файл как прежде.

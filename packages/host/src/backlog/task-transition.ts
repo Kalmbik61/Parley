@@ -1,9 +1,9 @@
 /**
- * Перевод задач проекта в базу и обратно по команде человека (этап 5, 5.3з). Сверка ничего не меняет, переход выполняет
- * только её. Хост сам перевод не начинает: на старте он лишь заканчивает или отменяет тот, который оборвался.
+ * Перевод задач проекта в базу и обратно (этап 5, 5.3з). Сверка ничего не меняет, переход выполняет только её. В базу хост
+ * переводит проекты сам (решение человека 30.12.2026), обратно — только по команде.
  */
 import {
-  SharedStateError, ensureBoardInbox, lastTransfer, openTaskProject, prepareTaskExport, prepareTaskImport, readTaskExternalEdits, readTaskList, readTaskProject,
+  SharedStateError, ensureBoardInbox, knownTaskProject, lastTransfer, openTaskProject, prepareTaskExport, prepareTaskImport, readTaskExternalEdits, readTaskList, readTaskProject,
   readTransfer, recoverTaskSwitch, runTaskExport, runningTransfers, sharedProjectPaths, switchTasksToDb, workDb,
 } from '@parley/core';
 import type { TaskExportStep, TaskProject, TaskSwitchResult, TaskSwitchStep, TaskTransfer, TaskTransferProblem } from '@parley/core';
@@ -23,6 +23,8 @@ export interface TaskTransitions {
   run(projectId: string, checkId: string): Promise<RunResult>;
   /** Старт хоста, до подписок, эффектов планов и диспетчера: заканчивает или отменяет оборванные переводы. */
   recover(): Promise<void>;
+  /** Переводит в базу каждый проект, которому ничего не мешает; остальные остаются в файлах до следующего раза. */
+  moveToDb(projectPaths: Iterable<string>): Promise<void>;
 }
 
 const NOTICE_CARDS = 200;
@@ -135,7 +137,7 @@ export function createTaskTransitions({ gate, log, onStep }: {
     return finished(readTransfer(workDb(), transfer.id)!);
   }
 
-  return {
+  const service: TaskTransitions = {
     check,
     async get(projectPath) {
       const project = await openTaskProject(workDb(), projectPath);
@@ -172,5 +174,23 @@ export function createTaskTransitions({ gate, log, onStep }: {
         });
       }
     },
+    async moveToDb(projectPaths) {
+      for (const projectPath of projectPaths) {
+        try {
+          if (knownTaskProject(workDb(), projectPath)?.mode === 'db') continue;
+          let found = await check({ projectPath, to: 'db' });
+          if (found.state === 'ready') {
+            const result = await service.run(found.projectId, found.checkId!);
+            if (result.state === 'done') continue;
+            found = result.check;
+          }
+          if (found.state === 'current') continue;
+          log(`task transition: ${projectPath} stays in files (${found.state}): ${[...found.blockers, ...found.problems].map(({ code }) => code).join(', ')}`);
+        } catch (error) {
+          log(`task transition: ${projectPath} stays in files: ${String(error)}`);
+        }
+      }
+    },
   };
+  return service;
 }

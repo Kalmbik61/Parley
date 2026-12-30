@@ -57,6 +57,7 @@ import {
   defaultQwenRoot,
   userClaudeConfigDir,
   migrateMapsToDb,
+  ensureBoardInbox,
   migrateProjects,
   parleyHome,
   parseHostLock,
@@ -1284,6 +1285,7 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
       capacity: { ...capacityService, admit: async (request) => taskGate.run([request.ref.projectPath], () => capacityService.admit(request)) },
       consents: consentsService,
       projectMcp,
+      moveTasks: (projectPath) => taskTransitions.moveToDb([projectPath]),
       flow: flowLaunches,
       scheduledBoardStart: {
         allowed: (ref, profile) => boardDispatcher.scheduledStartAllowed(ref, profile),
@@ -2450,6 +2452,9 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     await sessionsService.clearStaleSwitches().catch((error: unknown) => {
       log.error('оборванные замены агента не снялись', { error: String(error) });
     });
+    // Задачи всех проектов — в базу: живых сессий ещё нет, а окно, расписания и будильник начнут их только за воротами.
+    await ensureBoardInbox().then((inbox) => taskTransitions.moveToDb(new Set([...worksService.snapshot().entries.map((entry) => entry.projectPath), inbox])))
+      .catch((error: unknown) => { log.error('task transition: the start pass failed', { error: String(error) }); });
     // После сбора прерванных, а не сразу после чтения: sessions.interrupted тоже ждёт этих ворот
     // (раунд lane-r4, п. 4) — иначе окно на старте получало пустой список и баннера не было.
     markWorksReady();

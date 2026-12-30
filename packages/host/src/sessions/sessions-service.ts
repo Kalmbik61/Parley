@@ -562,6 +562,8 @@ export interface SessionsFeedOptions {
     codexTools?: CodexToolsProbe;
   };
   hooks?: Pick<HookServer, 'url' | 'register' | 'unregister'>;
+  /** Переводит задачи проекта в базу, пока его первая сессия не создана: живая сессия перевод держит. */
+  moveTasks?: (projectPath: string) => Promise<void>;
   /**
    * The launch's first message the runner could not take as an argument (`LaunchPlan.deferredPrompt`, Qwen Code): the
    * host types it into this process once it is ready (`WakeService.deferFirst`).
@@ -2811,6 +2813,8 @@ export function createSessionsService(
     if (worktree === true && !(await timer.step('git', () => isGitRepo(projectPath)))) {
       throw new HostError('bad_request', hostText('gitRequiredForWorktree'));
     }
+
+    if (feed.moveTasks !== undefined) await timer.step('record', () => feed.moveTasks!(projectPath));
 
     // Новая работа с задачей (New session с телефона, спека мобильного приложения 4.2): сначала работа — так же, как окно
     // зовёт `works.create`, — а дальше обычный путь запуска с задачей; без этого агент ушёл бы в новую работу без задачи.
