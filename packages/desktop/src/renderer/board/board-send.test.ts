@@ -4,10 +4,12 @@ import { S } from '../../shared/strings.js';
 import { resolveSidebarDrop } from '../layout/dnd-sidebar.js';
 import { useUiStore } from '../store/ui.js';
 import { makeRoom, makeSession, makeWork } from '../test-utils/work-fixtures.js';
-import { SEND_DELAY_MS, cardText, liveTargets, openCardInDialog, scheduleSend, sendCardNow } from './board-send.js';
+import { SEND_DELAY_MS, cardText, liveTargets, scheduleSend, sendCardNow } from './board-send.js';
 import type { SendTarget } from './board-send.js';
 import type { BacklogRow, BoardCard, BoardProject } from './board-model.js';
 import { useBoardStore } from './board-store.js';
+import { makeTask } from '../../../test/fixtures/flow-tasks.js';
+import { taskCard } from '../flow/task-activity.js';
 
 const toast = vi.hoisted(() => vi.fn());
 vi.mock('sonner', () => ({ toast }));
@@ -37,7 +39,8 @@ function seed(...snapshots: BacklogSnapshot[]): void {
 function happy(): void {
   call.mockImplementation(async (method: string, params: { projectPath: string }) => {
     if (method === 'rooms.send') return { messageId: 'm' };
-    if (method === 'backlog.transfer') return { id: 'b-009', snapshot: snap('/p', 'vt', [{ id: 'b-009' }]) };
+    if (method === 'tasks.list') return { projectId: params.projectPath, tasks: params.projectPath === '/inbox' ? [{ id: 't1', number: 'b-001', version: 1 }] : [], nextCursor: null };
+    if (method === 'tasks.transfer') return { task: { number: 'b-009' } };
     if (method === 'backlog.take' || method === 'backlog.move') return snap(params.projectPath, 'v2');
     return snap(params.projectPath, 'v1');
   });
@@ -107,27 +110,11 @@ describe('board-send', () => {
     seed(inbox, snap('/p', 'v0', []));
     happy();
     await sendCardNow(bridge, cardOf(projectOf(inbox, true)), sessionTarget);
-    expect(methods()).toEqual(['backlog.transfer', 'backlog.get', 'backlog.take', 'rooms.send']);
-    expect(call.mock.calls[0]![1]).toEqual({ projectPath: '/inbox', id: 'b-001', version: 'vi', toProjectPath: '/p' });
-    expect(call.mock.calls[1]![1]).toEqual({ projectPath: '/inbox' });
-    expect(call.mock.calls[2]![1]).toMatchObject({ projectPath: '/p', id: 'b-009', version: 'vt' });
-    expect(call.mock.calls[3]![1].text).toContain('Board card b-009 (p)');
-  });
-
-  it('карточка из Входящих: New session… сначала переносит её в проект работы, затем открывает диалог', async () => {
-    const inbox = snap('/inbox', 'vi');
-    seed(inbox, snap('/p', 'v0', []));
-    happy();
-    await openCardInDialog(bridge, cardOf(projectOf(inbox, true)), entry, 'session');
-    expect(methods()).toEqual(['backlog.transfer', 'backlog.get']);
-    expect(call.mock.calls[0]![1]).toEqual({ projectPath: '/inbox', id: 'b-001', version: 'vi', toProjectPath: '/p' });
-    // Номер и версия в диалоге — из ответа переноса: диалог открылся после него и уже на проекте работы.
-    const dialog = useUiStore.getState().dialogs.newSession;
-    expect(dialog.open).toBe(true);
-    expect(dialog.room).toBe(false);
-    expect(dialog.work).toEqual({ projectPath: '/p', workId: 'w-01' });
-    expect(dialog.backlog).toMatchObject({ projectPath: '/p', id: 'b-009', version: 'vt', itemText: 'Fix typo\n\nMore' });
-    expect(dialog.backlog?.task).toContain('Board card b-009 (p)');
+    expect(methods()).toEqual(['tasks.list', 'tasks.list', 'tasks.transfer', 'backlog.get', 'backlog.get', 'backlog.take', 'rooms.send']);
+    expect(call.mock.calls[2]![1]).toMatchObject({ projectId: '/inbox', taskId: 't1', toProjectId: '/p' });
+    expect(call.mock.calls.slice(3, 5).map(row => row[1])).toEqual([{ projectPath: '/p' }, { projectPath: '/inbox' }]);
+    expect(call.mock.calls[5]![1]).toMatchObject({ projectPath: '/p', id: 'b-009', version: 'v1' });
+    expect(call.mock.calls[6]![1].text).toContain('Board card b-009 (p)');
   });
 
   it('письмо не ушло — откат в Backlog и sendFailed', async () => {
@@ -173,8 +160,8 @@ describe('board-send', () => {
     takeConflicts();
     await sendCardNow(bridge, cardOf(projectOf(inbox, true)), sessionTarget);
     // Источник перечитан уже после переноса; отказ take добавляет ещё чтение источника и проекта цели.
-    expect(methods()).toEqual(['backlog.transfer', 'backlog.get', 'backlog.take', 'backlog.get', 'backlog.get']);
-    expect(call.mock.calls.slice(3).map(row => row[1].projectPath).sort()).toEqual(['/inbox', '/p']);
+    expect(methods()).toEqual(['tasks.list', 'tasks.list', 'tasks.transfer', 'backlog.get', 'backlog.get', 'backlog.take', 'backlog.get', 'backlog.get']);
+    expect(call.mock.calls.slice(6).map(row => row[1].projectPath).sort()).toEqual(['/inbox', '/p']);
     expect(toast).toHaveBeenCalledWith(S.board.changed);
     expect(useBoardStore.getState().sending.size).toBe(0);
   });
@@ -185,6 +172,18 @@ describe('board-send', () => {
     expect(text).toContain('Board card b-001 (proj): Fix typo');
     expect(text).toContain('More');
     expect(text).toContain('backlog ["b-001"]');
+  });
+
+  it('у сданной задачи без владельца кто сдал берётся из снимка доски', () => {
+    seed(snap('/p', 'v1', [{ taken: 'w-01/s-01' }]));
+    expect(taskCard(makeTask(1, { column: 'review' }), '/p').item.taken).toBe('w-01/s-01');
+    expect(taskCard(makeTask(1, { column: 'backlog' }), '/p').item.taken).toBeUndefined();
+  });
+
+  it('задача Flow из «Входящих» шлётся в сессии других проектов', () => {
+    const targets = (path: string): string[] => liveTargets(taskCard(makeTask(1), path).project, [entry]).map(t => t.id);
+    expect(targets('/inbox')).toEqual(['r-01', 's-01']);
+    expect(targets('/q')).toEqual([]);
   });
 
   it('комната снятого режима не получатель карточки и не цель броска сессии', () => {

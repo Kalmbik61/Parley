@@ -122,12 +122,12 @@ describe('Покрытие desktop и системных поверхносте�
 
   it('локализует новые экраны и сохраняет данные провайдеров и состояния хоста', () => {
     const machine = { live: 5, limit: 5, queued: 2, pressure: 'critical' };
-    expect(S.board.title).toBe('Board');
+    expect(S.board.filter).toBe('Project filter');
     expect(S.chat.composer.kimiLabel).toBe('Message to Kimi Code');
     expect(S.capacity.segment(machine)).toBe('Agents 5/5 · 2 queued · memory critical');
 
     setAppLocale('ru');
-    expect(S.board.title).toBe('Доска');
+    expect(S.board.filter).toBe('Фильтр по проектам');
     expect(S.chat.composer.kimiLabel).toBe('Сообщение для Kimi Code');
     expect(S.browser.cert.title('example.com')).toContain('example.com');
     expect(S.browser.cert.title('example.com')).toMatch(cyrillic);

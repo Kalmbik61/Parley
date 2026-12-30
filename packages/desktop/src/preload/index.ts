@@ -419,7 +419,6 @@ const bridge = {
     titlebarDoubleClick: () => {
       ipcRenderer.send('app:titlebar-double-click');
     },
-    openBacklog: (projectPath: string) => ipcRenderer.invoke('app:open-backlog', projectPath),
     openDecision: (projectPath: string, file: string) => ipcRenderer.invoke('app:open-decision', projectPath, file),
     openSharedFile: (projectPath: string, file: string) => ipcRenderer.invoke('app:open-shared-file', projectPath, file),
     parleyMd: (projectPath: string, create: boolean) =>

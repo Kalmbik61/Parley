@@ -946,25 +946,6 @@ export function registerIpc(options: RegisterIpcOptions): void {
     answerClose(event.sender, answer);
   });
 
-  ipcMain.handle('app:open-backlog', withIpcError(async (_event, projectPath: unknown) => {
-    if (!isValidPathArg(projectPath) || !path.isAbsolute(projectPath) || projectPath.length > 32768)
-      throw new HostError('bad_request', 'Invalid backlog request.');
-    try {
-      const snapshot = await worksSnapshot() as Result<'works.list'>;
-      const entry = snapshot.entries.find(item => item.projectPath === projectPath);
-      if (!entry) throw new HostError('not_found', 'Project not found.');
-      await roots.rootPath({ workKey: projectWorkKey(projectPath, entry.map.work.id), spec: { kind: 'project' } });
-      // This fixed file is authorized through the proven shared project context, not an arbitrary path API.
-      const paths = await sharedProjectPaths(projectPath);
-      const info = await lstat(paths.backlog);
-      if (!info.isFile() || info.isSymbolicLink() || await realpath(paths.backlog) !== paths.backlog)
-        throw new HostError('bad_request', 'The backlog file is unavailable.');
-      const result = await openPath(paths.backlog);
-      if (result) throw new HostError('internal', 'The backlog file could not be opened.');
-      return { opened: true };
-    } catch { throw new HostError('internal', 'The backlog file could not be opened.'); }
-  }));
-
   // One accepted journal revision. The renderer names a file, never a path: the host list must confirm that exact file
   // as an accepted (or retained) revision, then the fixed canonical location is checked before the editor opens it.
   ipcMain.handle('app:open-decision', withIpcError(async (_event, projectPath: unknown, file: unknown) => {

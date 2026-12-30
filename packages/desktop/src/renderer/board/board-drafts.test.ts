@@ -42,7 +42,8 @@ function seed(...snapshots: BacklogSnapshot[]): void {
 }
 function happy(): void {
   call.mockImplementation(async (method: string, params: { projectPath: string }) => {
-    if (method === 'backlog.transfer') return { id: 'b-009', snapshot: snap('/p', 'vt', [{ id: 'b-009' }]) };
+    if (method === 'tasks.list') return { projectId: params.projectPath, tasks: params.projectPath === '/inbox' ? [{ id: 't1', number: 'b-001', version: 1 }] : [], nextCursor: null };
+    if (method === 'tasks.transfer') return { task: { number: 'b-009' } };
     if (method === 'backlog.take' || method === 'backlog.move') return snap(params.projectPath, 'v2');
     return snap(params.projectPath, 'v1');
   });
@@ -105,8 +106,8 @@ describe('board-drafts', () => {
     seed(inbox, snap('/p', 'v1', []));
     happy();
     await putCardDraft(bridge, cardOf(projectOf(inbox, true)), sessionTarget);
-    expect(methods()[0]).toBe('backlog.transfer');
-    expect(call.mock.calls[0]![1]).toMatchObject({ projectPath: '/inbox', toProjectPath: '/p' });
+    expect(methods().slice(0, 3)).toEqual(['tasks.list', 'tasks.list', 'tasks.transfer']);
+    expect(call.mock.calls[2]![1]).toMatchObject({ projectId: '/inbox', taskId: 't1', toProjectId: '/p' });
     expect(useChatUiStore.getState().drafts[SESSION_KEY]?.startsWith('Board card b-009')).toBe(true);
   });
 

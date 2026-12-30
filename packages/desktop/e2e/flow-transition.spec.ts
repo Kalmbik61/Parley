@@ -1,11 +1,11 @@
 /**
- * Перевод задач на настоящем хосте (этап 5): пункт меню прежней доски, диалог, новая доска и обратно в файлы.
- * Дом и проект временные, карточки синтетические. `FLOW_SHOTS` — снимки.
+ * Переезд задач на настоящем хосте: Flow сам переводит проект из файлов в базу, называет помеху и повторяет после её
+ * снятия; «Входящие» открываются как проект. Дом и проект временные, карточки синтетические. `FLOW_SHOTS` — снимки.
  */
-import { rm } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test';
+import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
 import { makeTempHome, makeTempProject } from './tmp.js';
@@ -28,75 +28,82 @@ test.afterEach(async () => {
   await rm(project, { recursive: true, force: true });
 });
 
-test('проект на файлах переезжает в базу по пункту меню и возвращается', async () => {
+const call = (window: Page, method: string, params: unknown): Promise<unknown> => window.evaluate(([m, p]) => (globalThis as unknown as {
+  parley: { call(m: string, p: unknown): Promise<unknown> } }).parley.call(m as string, p), [method, params] as const);
+
+const backlogFile = (): string => path.join(project, '.parley', 'backlog.md');
+async function writeBacklog(...cards: readonly (readonly [string, string])[]): Promise<void> {
+  await mkdir(path.dirname(backlogFile()), { recursive: true });
+  await writeFile(backlogFile(), `# Backlog\n${cards.map(([title, id]) => `- [ ] ${title} <!-- ${id} -->\n`).join('')}`);
+}
+
+/** Окно с одной пустой работой проекта; файл бэклога, если нужен, пишется до неё: создание работы переводит проект. */
+async function launch(): Promise<{ window: Page; errors: string[] }> {
   app = await electron.launch({ args: [path.resolve(dirname, '../out/main/index.js')],
     env: { ...process.env, PARLEY_HOME: home, PARLEY_TERMINAL_RENDERER: 'dom', PARLEY_SKIP_VERSION_PROBE: '' } as Record<string, string> });
   const window = await app.firstWindow();
   const errors: string[] = [];
   window.on('pageerror', error => errors.push(error.message));
   await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
-  const call = (method: string, params: unknown): Promise<unknown> => window.evaluate(([m, p]) => (globalThis as unknown as {
-    parley: { call(m: string, p: unknown): Promise<unknown> } }).parley.call(m as string, p), [method, params] as const);
-  await call('works.create', { projectPath: project, title: 'e2e-transition', goal: '' });
-  await call('backlog.add', { projectPath: project, title: 'Synthetic card one' });
-  await call('backlog.add', { projectPath: project, title: 'Synthetic card two' });
+  await call(window, 'works.create', { projectPath: project, title: 'e2e-transition', goal: '' });
+  return { window, errors };
+}
+
+async function openFlow(window: Page): Promise<void> {
   await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ position: { x: 40, y: 16 }, timeout: 20_000 });
   await window.locator('[data-sidebar-nav]').getByRole('button', { name: /^Flow/ }).click();
-  // Меню есть у доски одного проекта.
-  await window.getByRole('combobox', { name: 'Project filter' }).selectOption({ label: path.basename(project) });
-  await expect(window.locator('[data-board-card]')).toHaveCount(2, { timeout: 20_000 });
-  // Команда недоступна, пока карточки в файлах: форма называет причину и даёт перевести.
-  await window.getByRole('button', { name: 'New task' }).first().click();
-  await expect(window.locator('[data-team-needs-parley]').getByRole('button', { name: 'Move tasks into Parley' })).toBeVisible();
-  await window.keyboard.press('Escape');
-  await window.getByRole('button', { name: 'Project settings' }).click();
-  await window.locator('[data-transition-action="to-db"]').click();
-  const dialog = window.getByRole('dialog');
-  await expect(dialog.getByRole('button', { name: 'Move into Parley' })).toBeEnabled({ timeout: 20_000 });
-  if (shots !== undefined) await window.screenshot({ path: path.join(shots, 'flow-transition-to-db.png') });
-  await dialog.getByRole('button', { name: 'Move into Parley' }).click();
-  await expect(dialog).toContainText('Done. Cards moved to the database: 2.', { timeout: 20_000 });
-  await window.keyboard.press('Escape');
+}
 
-  // Новая доска с теми же карточками; правка в ней уже идёт в базу.
-  // После переезда Flow открывается на Overview.
+async function openBoard(window: Page): Promise<void> {
+  // Flow открывается на Overview.
   await window.locator('[data-flow-section="board"]').click({ timeout: 20_000 });
+}
+
+test('проект с карточками в файлах сам переходит и показывает Flow; правило предложений меняется в настройках', async () => {
+  await writeBacklog(['Synthetic card one', 'b-001'], ['Synthetic card two', 'b-002']);
+  const { window, errors } = await launch();
+  await openFlow(window);
+  await openBoard(window);
   await expect(window.locator('article[data-task]')).toHaveCount(2, { timeout: 20_000 });
-  await window.getByRole('button', { name: 'Project settings' }).click();
-  await window.locator('[data-transition-action="to-files"]').click();
-  await expect(dialog.getByRole('button', { name: 'Move back to files' })).toBeEnabled({ timeout: 20_000 });
-  await dialog.getByRole('button', { name: 'Move back to files' }).click();
-  await expect(dialog).toContainText('Done. Cards moved to files: 2.', { timeout: 20_000 });
-  await window.keyboard.press('Escape');
-  await expect(window.locator('[data-board-card]')).toHaveCount(2, { timeout: 20_000 });
-  // Карточки снова в файле: хост читает их оттуда.
-  expect(JSON.stringify(await call('backlog.get', { projectPath: project }))).toContain('Synthetic card two');
+  await expect(window.locator('[data-files-project]')).toHaveCount(0);
+  await expect(call(window, 'tasks.transition.get', { projectPath: project })).resolves.toMatchObject({ mode: 'db' });
+  if (shots !== undefined) await window.screenshot({ path: path.join(shots, 'flow-transition-moved.png') });
+
+  await window.locator('[data-flow-menu]').click();
+  await window.locator('[data-flow-settings]').click();
+  const dialog = window.getByRole('dialog');
+  await dialog.locator('[data-flow-rule]').selectOption('ask');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog).toHaveCount(0, { timeout: 20_000 });
+  await expect(call(window, 'backlog.get', { projectPath: project })).resolves.toMatchObject({ rule: 'ask' });
   expect(errors).toEqual([]);
 });
 
-test('проект без единой карточки сразу работает с базой', async () => {
-  app = await electron.launch({ args: [path.resolve(dirname, '../out/main/index.js')],
-    env: { ...process.env, PARLEY_HOME: home, PARLEY_TERMINAL_RENDERER: 'dom', PARLEY_SKIP_VERSION_PROBE: '' } as Record<string, string> });
-  const window = await app.firstWindow();
-  await expect(window.getByTestId('landing').or(window.getByTestId('app-shell'))).toBeVisible();
-  await window.evaluate(projectPath => (globalThis as unknown as { parley: { call(m: string, p: unknown): Promise<unknown> } })
-    .parley.call('works.create', { projectPath, title: 'e2e-empty', goal: '' }), project);
-  await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ position: { x: 40, y: 16 }, timeout: 20_000 });
-  await window.locator('[data-sidebar-nav]').getByRole('button', { name: /^Flow/ }).click();
-  await window.getByRole('combobox', { name: 'Project filter' }).selectOption({ label: path.basename(project) });
-  await window.locator('[data-flow-section="board"]').click({ timeout: 20_000 });
-  await expect(window.locator('[data-new-task]')).toBeVisible();
+test('помеха названа без кнопок; после её снятия проект переходит при возврате фокуса', async () => {
+  await writeBacklog(['Synthetic card one', 'b-001'], ['Synthetic card two', 'b-001']);
+  const { window, errors } = await launch();
+  await openFlow(window);
+  const held = window.locator('[data-files-project]');
+  await expect(held.locator('[data-held]').first()).toContainText('b-001', { timeout: 20_000 });
+  await expect(held.getByRole('button')).toHaveCount(0);
+  if (shots !== undefined) await window.screenshot({ path: path.join(shots, 'flow-transition-held.png') });
 
-  // Человек вернул пустой проект в файлы: сам он в базу больше не переходит.
-  await window.getByRole('button', { name: 'Project settings' }).click();
-  await window.locator('[data-transition-action="to-files"]').click();
-  const dialog = window.getByRole('dialog');
-  await dialog.getByRole('button', { name: 'Move back to files' }).click({ timeout: 20_000 });
-  await expect(dialog).toContainText('Done.', { timeout: 20_000 });
-  await window.keyboard.press('Escape');
-  await window.reload();
-  await window.locator(`[data-work-key^="${project} "]:not([role="tab"])`).click({ position: { x: 40, y: 16 }, timeout: 20_000 });
-  await window.locator('[data-sidebar-nav]').getByRole('button', { name: /^Flow/ }).click();
-  await window.waitForTimeout(3_000);
-  await expect(window.locator('[data-flow-section]')).toHaveCount(0);
+  await writeBacklog(['Synthetic card one', 'b-001'], ['Synthetic card two', 'b-002']);
+  await window.evaluate(() => { dispatchEvent(new Event('focus')); });
+  await openBoard(window);
+  await expect(window.locator('article[data-task]')).toHaveCount(2, { timeout: 20_000 });
+  expect(errors).toEqual([]);
+});
+
+test('«Входящие» открываются, и в них создаётся задача', async () => {
+  const { window, errors } = await launch();
+  await openFlow(window);
+  await window.getByRole('combobox', { name: 'Project filter' }).selectOption({ label: 'No project' }, { timeout: 20_000 });
+  await openBoard(window);
+  await window.locator('[data-new-task]').click({ timeout: 20_000 });
+  const field = window.locator('[data-new-task-box] textarea');
+  await field.fill('Synthetic inbox task');
+  await field.press('Enter');
+  await expect(window.locator('article[data-task]')).toContainText('Synthetic inbox task', { timeout: 20_000 });
+  expect(errors).toEqual([]);
 });

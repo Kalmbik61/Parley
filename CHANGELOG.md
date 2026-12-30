@@ -4,6 +4,21 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## Unreleased
+
+### Changed
+
+- **All tasks are in Flow at once.** Parley moves every project's tasks into its database by itself: when the host starts, when a workspace is created, before a session of the project starts and when the Flow tab opens. While something holds a project, such as a running session or a broken card, Flow names it and tries again by itself
+- **The Inbox is a project in Flow.** Pick it in the project filter; tasks can be moved between it and other projects from the task panel
+- **The rule for agent suggestions is in Flow settings**
+
+### Removed
+
+- **The old board and the manual move are gone.** There is no "Move tasks into Parley", no move back to files and no choice of a backlog file
+- **"New session…" and "New room…" on a card are gone.** To start an agent on a task use "Assign"; a card can still be sent to a running session or room
+- **"Open file" for the backlog is gone**
+- **`backlog.md` stays on disk but is no longer updated.** After the move Parley does not read it as the current list; older builds cannot write to the tasks of a moved project
+
 ## 0.49.2
 
 ### Fixed

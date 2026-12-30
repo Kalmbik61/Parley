@@ -1201,7 +1201,6 @@ export function createFakeBridge(): FakeBridge {
       titlebarDoubleClick: () => {
         titlebarDoubleClicks.push(titlebarDoubleClicks.length);
       },
-      openBacklog: async () => ({ opened: true }),
       openDecision: async () => ({ opened: true }),
       openSharedFile: async () => ({ opened: true }),
       parleyMd: async () => ({ exists: true, created: false }),

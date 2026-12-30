@@ -25,13 +25,6 @@ export interface NewSessionPreset {
   provider?: string | undefined;
 }
 
-/** Ephemeral prepared backlog context. The shared row already has a stable ID before creation. */
-export interface BacklogTakeContext {
-  projectPath: string; id: string; version: string; task: string;
-  /** Текст пункта (заголовок и детали), если Task — не он, а письмо карточки доски; по умолчанию сверяется Task. */
-  itemText?: string;
-}
-
 /** Возвраты доступны после переключения вкладок, но не после перезапуска окна. */
 export interface McpMoveBackup {
   id: string;
@@ -54,7 +47,7 @@ export interface DialogsState {
    * `null` — активная работа (⌘T). `room` — «New room» (меню карточки, палитра): диалог открывается сразу с двумя
    * агентами, то есть комнатой.
    */
-  newSession: { open: boolean; work: DialogWork | null; room: boolean; backlog?: BacklogTakeContext; preset?: NewSessionPreset };
+  newSession: { open: boolean; work: DialogWork | null; room: boolean; preset?: NewSessionPreset };
   settings: boolean;
   /**
    * Диалог «New room» из двух сессий (1.6): сессию `dragged` бросили на сессию `target` той же работы; `null` — диалог
@@ -192,7 +185,7 @@ export interface UiState {
   openNewWorkDialog: (projectPath?: string | null, title?: string) => void;
   closeNewWorkDialog: () => void;
   /** `work` — работа диалога (`null` — активная); `room` — открыть сразу комнатой, с двумя агентами. */
-  openNewSessionDialog: (work?: DialogWork, options?: { room?: boolean; backlog?: BacklogTakeContext; preset?: NewSessionPreset }) => void;
+  openNewSessionDialog: (work?: DialogWork, options?: { room?: boolean; preset?: NewSessionPreset }) => void;
   closeNewSessionDialog: () => void;
   openSettingsDialog: (section?: SettingsSection, options?: { provider?: string | 'new'; signIn?: boolean }) => void;
   closeSettingsDialog: () => void;
@@ -336,7 +329,7 @@ export const useUiStore = create<UiState>((set, get) => {
       set((state) => ({ dialogs: { ...state.dialogs, newWork: { open: false, projectPath: null, title: '' } } })),
     openNewSessionDialog: (work, options) =>
       set((state) => ({
-        dialogs: { ...state.dialogs, newSession: { open: true, work: work ?? null, room: options?.room === true, ...(options?.backlog ? { backlog: options.backlog } : {}), ...(options?.preset ? { preset: options.preset } : {}) } },
+        dialogs: { ...state.dialogs, newSession: { open: true, work: work ?? null, room: options?.room === true, ...(options?.preset ? { preset: options.preset } : {}) } },
       })),
     closeNewSessionDialog: () =>
       set((state) => ({

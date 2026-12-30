@@ -331,7 +331,6 @@ export function NewWorkComposer({ open, projectPath: initialProject, title: init
         // Сессии комнаты стартуют тихо: промпт уйдёт в комнату письмом человека.
         task: roomMode ? '' : prompt,
         lean: roomMode ? roomLean : null,
-        logFailures: true,
         isCancelled: () => launch.cancelled,
         pinProvider: (key, provider) => updateAgent(key, { provider }),
         reportResults: setResults,
@@ -369,7 +368,6 @@ export function NewWorkComposer({ open, projectPath: initialProject, title: init
           lead: leadResult?.status === 'started' ? leadResult.sessionId : (sessionIds[0] ?? ''),
           mode,
           recipeId: null,
-          logFailures: true,
           isCancelled: () => launch.cancelled,
         });
         if (created.kind === 'stopped') return;

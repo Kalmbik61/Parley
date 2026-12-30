@@ -3,12 +3,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import {
-  addBacklogItem,
   addRoom,
   addSession,
   HUMAN,
   setProposal,
-  takeBacklogItem,
   updateMap,
   type PlanItem,
 } from '@parley/core';
@@ -197,8 +195,13 @@ test.describe('доска комнаты в окне 800×500 (сквозная 
     });
 
     // ── 2. Карточка бэклога проекта, взятая этой комнатой ────────────────────────────────────────────────────────
-    const added = await addBacklogItem(project, { title: 'Ship the export' });
-    await takeBacklogItem(project, added.id, `${workId}/${roomId}`);
+    // Сессия выше уже перевела проект в базу: задачу создаёт `tasks.create`, комнате её отдаёт `backlog.take`.
+    const { projectId } = await call<{ projectId: string }>(window, 'tasks.list', { projectPath: project });
+    const { task } = await call<{ task: { number: string } }>(window, 'tasks.create', { projectId, commandId: 'room-board-create', title: 'Ship the export' });
+    const { version } = await call<{ version: string }>(window, 'backlog.get', { projectPath: project });
+    await call(window, 'backlog.take', {
+      projectPath: project, id: task.number, version, commandId: 'room-board-take', target: { projectPath: project, workId, roomId },
+    });
 
     // Длинное письмо в ленту, чтобы лента прокручивалась и в виде Feed есть что считать.
     for (let index = 0; index < 8; index += 1) {
@@ -380,7 +383,8 @@ test.describe('доска комнаты в окне 800×500 (сквозная 
 
     // ── 10. Доска проекта: карточка комнаты показывает ход плана ──────────────────────────────────────────────
     await window.getByRole('button', { name: /^Flow/ }).first().click();
-    const planLine = window.locator('[data-board-plan]');
+    await window.locator('[data-flow-section="board"]').click({ timeout: 20_000 });
+    const planLine = window.locator('article[data-task]').filter({ hasText: 'Ship the export' });
     await expect(planLine).toBeVisible({ timeout: 20_000 });
     await expect(planLine).toContainText('verified');
     await setTheme(electronApp, window, 'light');

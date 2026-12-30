@@ -218,6 +218,8 @@ test.describe('Агент own в окне 800×500 (сквозная приём�
     const before = projectState(project);
     await run.getByRole('button', { name: 'Run now', exact: true }).click();
     await window.getByRole('button', { name: 'Open board', exact: true }).click({ timeout: 20_000 });
+    // Flow открывается на Overview, проверки идут по доске.
+    await window.locator('[data-flow-section="board"]').click({ timeout: 20_000 });
 
     // ── 3. Карточка в In progress, сессия работает в копии ─────────────────────────────────────────────────────
     let dispatch: DispatchView | undefined;
@@ -227,9 +229,9 @@ test.describe('Агент own в окне 800×500 (сквозная приём�
       return dispatch?.cardId;
     }, { timeout: 60_000 }).toBeTruthy();
     const cardId = dispatch!.cardId;
-    const card = window.locator(`[data-board-card="${cardId}"]`);
-    await expect(window.locator(`section[aria-label="In progress"] [data-board-card="${cardId}"]`)).toContainText(TASK, { timeout: 30_000 });
-    await expect(card.locator('[data-board-dispatch="running"]')).toBeVisible({ timeout: 30_000 });
+    const card = window.locator(`article[data-task="${cardId}"]`);
+    await expect(window.locator(`section[data-flow-column][aria-label="In progress"] article[data-task="${cardId}"]`)).toContainText(TASK, { timeout: 30_000 });
+    await expect(card.locator('[data-task-run="running"]')).toBeVisible({ timeout: 30_000 });
     await expect.poll(async () => (await exists(copies)) ? (await readdir(copies)).length : 0, { timeout: 30_000 }).toBeGreaterThan(0);
 
     // ── 4. Ворота: заглушка пишет файл в копию и сдаёт report(done); хост собирает изменения ────────────────────
@@ -248,7 +250,7 @@ test.describe('Агент own в окне 800×500 (сквозная приём�
 
     // ── 5. Review: строка ветки и число файлов ──────────────────────────────────────────────────────────────────
     const branch = `agent/${cardId}-1`;
-    const reviewCard = window.locator(`section[aria-label="Review"] [data-board-card="${cardId}"]`);
+    const reviewCard = window.locator(`section[data-flow-column][aria-label="Review"] article[data-task="${cardId}"]`);
     await expect(reviewCard).toBeVisible({ timeout: 60_000 });
     const branchLine = reviewCard.locator('[data-board-branch="branch"]');
     await expect(branchLine).toBeVisible({ timeout: 30_000 });
@@ -271,8 +273,8 @@ test.describe('Агент own в окне 800×500 (сквозная приём�
     expect((await exists(copies)) ? await readdir(copies) : []).toEqual([]);
 
     // ── 7. Review после удаления копии: сохранённый файл и его патч ──────────────────────────────────────────────
-    await reviewCard.getByRole('button', { name: 'View result', exact: true }).click();
-    const ticket = window.getByRole('dialog', { name: TASK, exact: true });
+    await reviewCard.getByRole('button', { name: TASK, exact: true }).click();
+    const ticket = window.locator('[data-task-panel]');
     const result = ticket.locator('[data-board-review-result]');
     const showChanges = result.getByRole('button', { name: 'Show changes', exact: true });
     await showChanges.scrollIntoViewIfNeeded();
