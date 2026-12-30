@@ -1599,7 +1599,11 @@ export async function startHost(options: HostOptions = {}): Promise<RunningHost>
     resolveRoomProposal: (input) => resolveRoomProposal(input),
     endpoint: { origin: () => hookServer.origin(), setToken: (run) => assistantEndpoint.setToken(run) },
     // Шаги плана карточки `actions` (спека 2026-10-28, 6.1): те же функции хоста, что зовёт окно.
-    createWork: async (input) => (await createWork(input.projectPath, { title: input.title, goal: input.goal })).work.id,
+    createWork: async (input) => {
+      const { work } = await createWork(input.projectPath, { title: input.title, goal: input.goal });
+      await taskTransitions.moveToDb([input.projectPath]);
+      return work.id;
+    },
     // Вход ассистента → вход `create` с `origin: 'assistant'` (спека запуска рецепта, 5.1).
     createSession: (input) => sessionsService.create(assistantSessionInput(input)),
     resume: (ref, prompt) => sessionsService.launch(ref, 'resume', { by: 'human', ...(prompt === null ? {} : { prompt }) }),
