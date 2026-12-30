@@ -14,7 +14,7 @@ export interface FlowBridge {
   on(event: 'tasks.changed', handler: (payload: TaskEvents['tasks.changed']) => void): () => void;
 }
 
-/** `files` — проект ещё хранит карточки в файлах: окно показывает прежнюю доску. */
+/** `files` — проект ещё хранит карточки в файлах: окно переводит его в базу. */
 export type FlowStatus = 'loading' | 'ready' | 'stale' | 'error' | 'files';
 export interface FlowState {
   status: FlowStatus;

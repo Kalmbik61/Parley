@@ -1,4 +1,7 @@
-/** Проект, который показывает Flow: выбранный в фильтре доски, а при «All projects» — проект активной работы. */
+/**
+ * Проект, который показывает Flow: выбранный в фильтре (в том числе «Входящие»), а при «All projects» — проект активной
+ * работы, без неё первый в списке.
+ */
 import { workKey } from '../../shared/work-keys.js';
 import type { BoardProject } from '../board/board-model.js';
 import { useBoardProjects, useBoardStore } from '../board/board-store.js';
@@ -11,6 +14,9 @@ export function useFlowProject(): BoardProject | undefined {
   const entries = useWorksStore(state => state.entries);
   const activeKey = useLayoutStore(state => state.activeWorkKey);
   const activePath = entries.find(entry => workKey(entry.projectPath, entry.map.work.id) === activeKey)?.projectPath;
-  const path = filter.kind === 'project' ? filter.path : filter.kind === 'all' ? activePath : undefined;
-  return path === undefined ? undefined : projects.find(row => !row.inbox && (row.key === path || row.paths.includes(path)));
+  const byPath = (path: string | undefined): BoardProject | undefined =>
+    path === undefined ? undefined : projects.find(row => row.key === path || row.paths.includes(path));
+  // «Входящие» ждут своего снимка: другой проект на их месте показывать нельзя.
+  if (filter.kind === 'inbox') return projects.find(row => row.inbox);
+  return (filter.kind === 'project' ? byPath(filter.path) : undefined) ?? byPath(activePath) ?? projects[0];
 }

@@ -1,6 +1,6 @@
 /**
- * Вкладка Flow для проекта в базе: стор задач, записи, правило колонки, предложения и панель задачи. Проект в файлах
- * стор называет `files` — тогда рисуется прежняя доска (`fallback`).
+ * Вкладка Flow для проекта в базе: стор задач, записи, правило колонки, предложения и панель задачи. Проект, ещё не
+ * переехавший из файлов, стор называет `files` — тогда рисуется перенос (`fallback`).
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { ScheduleView } from '@parley/protocol';
@@ -13,7 +13,7 @@ import { scheduleSend } from '../board/board-send.js';
 import { DelegateDialog } from '../board/DelegateDialog.js';
 import { cardDispatch } from '../board/dispatch-text.js';
 import { useDispatchStore } from '../board/dispatch-store.js';
-import { useBoardStore } from '../board/board-store.js';
+import { useBoardProjects, useBoardStore } from '../board/board-store.js';
 import { columnRule } from '../board/column-rule.js';
 import { SuggestedStrip } from '../board/SuggestedStrip.js';
 import { MoreHorizontal } from 'lucide-react';
@@ -62,14 +62,35 @@ type FlowSection = 'overview' | 'board' | 'goals' | 'cycles';
 const showTab = (node: HTMLElement | null): void => node?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
 const openCards = new Map<string, string>();
 
-export function FlowProject({ bridge, project, header, fallback, visible, menu }: {
+/** Куда перенести задачу: прочие проекты, уже переехавшие в базу. Читаются, пока открыта панель задачи. */
+function useTransferTargets(bridge: ParleyBridge, own: string, open: boolean): { projectId: string; title: string }[] {
+  const others = useBoardProjects().filter(row => row.key !== own);
+  const paths = others.map(row => row.projectPath).join('\n');
+  const latest = useRef(others);
+  latest.current = others;
+  const [targets, setTargets] = useState<{ projectId: string; title: string }[]>([]);
+  useEffect(() => {
+    if (!open) return;
+    let stale = false;
+    void Promise.all(latest.current.map(async row => {
+      try {
+        const state = await bridge.call('tasks.transition.get', { projectPath: row.projectPath });
+        return state.mode === 'db' ? [{ projectId: state.projectId, title: row.title }] : [];
+      } catch {
+        return [];
+      }
+    })).then(found => { if (!stale) setTargets(found.flat()); });
+    return () => { stale = true; };
+  }, [bridge, open, paths]);
+  return targets;
+}
+
+export function FlowProject({ bridge, project, header, fallback, visible }: {
   bridge: ParleyBridge; project: BoardProject;
   /** Вкладка активна: доске достаются её клавиши. */
   visible?: boolean | undefined;
   /** Выбор проекта над доской. */
   header: ReactNode; fallback: ReactNode;
-  /** Пункты меню проекта «•••» помимо настроек Flow. */
-  menu?: ReactNode;
 }): JSX.Element {
   const { projectPath } = project;
   const [store] = useState(() => createTaskStore(bridge, projectPath));
@@ -210,14 +231,14 @@ export function FlowProject({ bridge, project, header, fallback, visible, menu }
     onDue: (task, date) => actions.setDue(task, date),
     onDelete: task => actions.remove(task),
     onSend: (task, target) => scheduleSend(bridge, taskCard(task, projectPath), target),
-    onAssign: task => setAssigning(task.number),
+    ...(project.inbox ? {} : { onAssign: (task: FlowTask) => setAssigning(task.number) }),
     onStartRule: task => {
       const rule = columnRule(useParleyAgentsStore.getState().schedules, latest.current, task.column === 'review' ? 'review' : 'in-progress');
       if (rule !== undefined) void startColumnRule(bridge, taskCard(task, projectPath), rule.projectPath);
     },
     onPriority: (task, priority) => actions.setPriority(task, priority),
     onPlan: (task, to) => actions.setPlanning(task, to),
-  }), [actions, bridge, projectPath]);
+  }), [actions, bridge, projectPath, project.inbox]);
   const bulk = useMemo((): BulkControl => ({ patch: (ids, patch) => actions.bulkPatch(ids, patch), move: (ids, to) => actions.bulkMove(ids, to) }), [actions]);
   // Порядок колонки выбирает человек только при ручной сортировке.
   const [sorted, setSorted] = useState(false);
@@ -252,7 +273,8 @@ export function FlowProject({ bridge, project, header, fallback, visible, menu }
   const reviewAgent = active(review);
   const ruleFor = useCallback((task: FlowTask) => (task.column === 'backlog' ? inProgressAgent : task.column === 'review' ? reviewAgent : undefined),
     [inProgressAgent, reviewAgent]);
-  const control = (column: RuleColumn, rule: ScheduleView | undefined): RuleControl[] => (rulesSupported && editRules ? [{
+  // «Входящим» агента не назначить и правило колонки не завести: у них нет своего проекта с кодом.
+  const control = (column: RuleColumn, rule: ScheduleView | undefined): RuleControl[] => (rulesSupported && editRules && !project.inbox ? [{
     key: project.key, project: project.title, agent: rule === undefined ? null : (rule.agentName ?? rule.agent),
     open: () => setRuleForm({ id: rule?.id ?? null, projectPath: rule?.projectPath ?? projectPath, column }),
   }] : []);
@@ -266,12 +288,14 @@ export function FlowProject({ bridge, project, header, fallback, visible, menu }
     setOpenId(task.id);
     useBoardStore.setState({ cardToOpen: null });
   }, [cardToOpen, state.tasks, project]);
+  const transferTargets = useTransferTargets(bridge, project.key, openId !== null);
 
   if (state.status === 'files') return <>{fallback}</>;
+
   const opened = state.tasks.find(task => task.id === openId);
   const panel = opened !== undefined && state.projectId !== null && (
             <TaskPanel bridge={writer} board={bridge} projectId={state.projectId} projectPath={projectPath} task={opened}
-              tasks={state.tasks} files={bridge.app} workKey={works[0]?.id}
+              tasks={state.tasks} files={bridge.app} workKey={works[0]?.id} transferTargets={transferTargets}
               actions={cardActions} backLabel={S.flow.view.sections[section]} team={wide => <TaskTeam key={`team:${opened.id}`} bridge={bridge} projectPath={projectPath} task={opened} seq={state.seq} wide={wide} />} onClose={() => setOpenId(null)} />
   );
   const planningProps = state.projectId === null ? null : {
@@ -315,7 +339,7 @@ export function FlowProject({ bridge, project, header, fallback, visible, menu }
               {S.flow.newTask.title}<span className="@max-[420px]:hidden"><KeyHint>N</KeyHint></span>
             </Button>
           )}
-          {(menu !== undefined || settingsSupported) && (
+          {settingsSupported && state.projectId !== null && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button type="button" size="icon-xs" variant="ghost" data-flow-menu="" aria-label={S.board.projectMenu} title={S.board.projectMenu}>
@@ -323,17 +347,14 @@ export function FlowProject({ bridge, project, header, fallback, visible, menu }
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                {settingsSupported && state.projectId !== null && (
-                  <DropdownMenuItem data-flow-settings="" onSelect={() => setSettingsOpen(true)}>{S.flow.settings.title}</DropdownMenuItem>
-                )}
-                {menu}
+                <DropdownMenuItem data-flow-settings="" onSelect={() => setSettingsOpen(true)}>{S.flow.settings.title}</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           )}
         </div>
       </div>
       </div>
-      {settingsOpen && state.projectId !== null && <FlowSettings bridge={bridge} projectId={state.projectId} onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && state.projectId !== null && <FlowSettings bridge={bridge} projectId={state.projectId} project={project} onClose={() => setSettingsOpen(false)} />}
       {/* Overview, как и доска, не размонтируется: возврат с доски сохраняет место прокрутки и набранный ответ. */}
       {dashboard.supported && state.projectId !== null && (
         <div className={section === 'overview' ? '@container relative flex min-h-0 flex-1' : 'hidden'}>
@@ -363,7 +384,7 @@ export function FlowProject({ bridge, project, header, fallback, visible, menu }
           suggestions={<SuggestedStrip bridge={bridge} projects={[project]} />}
           panel={section === 'board' && panel} />
       </div>
-      <NewTask open={adding} onClose={() => setAdding(false)} onReopen={() => setAdding(true)} bridge={bridge} projectPath={projectPath}
+      <NewTask open={adding} onClose={() => setAdding(false)} onReopen={() => setAdding(true)} bridge={bridge} projectPath={projectPath} noProject={project.inbox}
         workspaces={works} preset={preset.current} teamUnavailable={teamReason} teamStartsNow={views.flow?.checkBeforeStart === false} onCreate={create}
         onCreateAgent={works[0] === undefined ? undefined : () => {
           setAdding(false);

@@ -1,13 +1,15 @@
 /**
- * Настройки Flow проекта (8.4г и §7.8): порог застоя и настройки команды. Человек задаёт дни, хост хранит часы. Значения
+ * Настройки Flow проекта (8.4г и §7.8): порог застоя, настройки команды и правило предложений агентов. Человек задаёт дни, хост хранит часы. Значения
  * читаются при открытии, а сохраняются от увиденного: если их сменили в другом окне, ничего не затирается. Настройки команды
  * действуют на новые задачи; старый хост их не отдаёт, и тогда полей нет.
  */
 import { useCallback, useEffect, useState } from 'react';
-import type { AgentSummary, TaskMethodResults } from '@parley/protocol';
+import type { AgentSummary, BacklogRule, TaskMethodResults } from '@parley/protocol';
 import type { ParleyBridge } from '../../shared/bridge.js';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
+import type { BoardProject } from '../board/board-model.js';
+import { useBoardStore } from '../board/board-store.js';
 import { useProvidersStore } from '../store/providers.js';
 import { Button } from '../ui/button.js';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog.js';
@@ -15,9 +17,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 const DAYS_MAX = 30;
 const control = 'h-8 min-w-0 rounded-md border border-input bg-background px-2 text-sm text-foreground';
 type Plan = NonNullable<TaskMethodResults['tasks.views']['flow']>;
+const RULES: readonly BacklogRule[] = ['ask', 'problems', 'everything'];
 
-export function FlowSettings({ bridge, projectId, onClose }: { bridge: Pick<ParleyBridge, 'call'>; projectId: string; onClose(): void }): JSX.Element {
+export function FlowSettings({ bridge, projectId, project, onClose }: { bridge: Pick<ParleyBridge, 'call'>; projectId: string; project: BoardProject; onClose(): void }): JSX.Element {
   const words = S.flow.settings;
+  /** Выбранное человеком; пока не выбрано — то, что в снимке проекта. */
+  const [picked, setPicked] = useState<BacklogRule>();
   const [hours, setHours] = useState<number | null>(null);
   const [days, setDays] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -56,16 +61,20 @@ export function FlowSettings({ bridge, projectId, onClose }: { bridge: Pick<Parl
     if (busy || hours === null) return;
     const kept = Number(days) === Number((hours / 24).toFixed(2));
     const changed = JSON.stringify(plan) !== JSON.stringify(seen);
-    if (kept && !changed) { onClose(); return; }
+    const rule = picked === project.snapshot.rule ? undefined : picked;
+    if (kept && !changed && rule === undefined) { onClose(); return; }
     const value = Number(days);
     if (!kept && (!Number.isInteger(value) || value < 1 || value > DAYS_MAX)) { setError(words.needs); return; }
     if (plan?.vendors?.length === 0) { setError(words.needsVendor); return; }
     setBusy(true);
     try {
-      await bridge.call('tasks.settings', {
-        projectId, commandId: crypto.randomUUID(), stallHours: kept ? hours : value * 24, previous: hours,
-        ...(changed && plan && seen ? { flow: { ...plan, model: plan.model?.trim() || null }, previousFlow: seen } : {}),
-      });
+      if (rule !== undefined) useBoardStore.getState().apply(await bridge.call('backlog.preferences.set', { projectPath: project.projectPath, rule }));
+      if (!kept || changed) {
+        await bridge.call('tasks.settings', {
+          projectId, commandId: crypto.randomUUID(), stallHours: kept ? hours : value * 24, previous: hours,
+          ...(changed && plan && seen ? { flow: { ...plan, model: plan.model?.trim() || null }, previousFlow: seen } : {}),
+        });
+      }
       onClose();
     } catch (failure) {
       const conflict = decodeIpcError(failure).data?.['code'] === 'task-conflict';
@@ -91,6 +100,12 @@ export function FlowSettings({ bridge, projectId, onClose }: { bridge: Pick<Parl
               onChange={event => { setDays(event.target.value); setError(null); }} />
           </label>
           <p className="m-0 text-muted-foreground">{hours === null && error === null ? words.loading : words.stalledHint}</p>
+          <label className="flex flex-col gap-1">
+            {S.backlog.agentSuggestions}
+            <select className={control} value={picked ?? project.snapshot.rule} data-flow-rule="" onChange={event => { setPicked(event.target.value as BacklogRule); setError(null); }}>
+              {RULES.map(rule => <option key={rule} value={rule}>{S.backlog[rule]}</option>)}
+            </select>
+          </label>
           {plan !== undefined && (
             <>
               <label className="flex flex-col gap-1">

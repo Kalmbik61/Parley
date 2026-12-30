@@ -153,9 +153,11 @@ export interface NewTaskProps {
   onCreate?: ((task: NewTaskRequest) => Promise<void>) | undefined;
   /** Открыть вкладку «Агенты», когда работать некому. */
   onCreateAgent?: (() => void) | undefined;
+  /** «Входящие»: агенту и команде негде работать, и выбора исполнителя нет. */
+  noProject?: boolean | undefined;
 }
 
-export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspaces, preset, teamUnavailable: hostReason, teamStartsNow = false, onCreate, onCreateAgent }: NewTaskProps): JSX.Element {
+export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspaces, preset, teamUnavailable: hostReason, teamStartsNow = false, onCreate, onCreateAgent, noProject = false }: NewTaskProps): JSX.Element {
   const N = S.flow.newTask;
   const draft = useNewTaskDrafts(state => state.drafts[projectPath]) ?? EMPTY_DRAFT;
   const chosen = useNewTaskDrafts(state => state.who);
@@ -163,7 +165,7 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
   /** В библиотеке нет ни одного агента с провайдером: команде не из кого собраться. */
   const [noTeam, setNoTeam] = useState(false);
   const teamUnavailable = noTeam ? S.flow.newTask.teamNoAgents : hostReason;
-  const who = chosen === 'team' && teamUnavailable !== undefined ? 'none' : chosen;
+  const who = noProject || (chosen === 'team' && teamUnavailable !== undefined) ? 'none' : chosen;
   const patch = (next: Partial<Draft>): void => useNewTaskDrafts.getState().patch(projectPath, next);
   const current = (): Draft => useNewTaskDrafts.getState().drafts[projectPath] ?? EMPTY_DRAFT;
   const attach = async (paths: readonly string[]): Promise<void> => {
@@ -337,22 +339,24 @@ export function NewTask({ open, onClose, onReopen, bridge, projectPath, workspac
             </div>
           </div>
 
-          <div role="radiogroup" aria-label={N.who} className="flex flex-col gap-1.5" onKeyDown={onWhoKey}>
-            <span className="text-xs font-medium text-muted-foreground">{N.who}</span>
-            <div className="grid grid-cols-1 gap-2 min-[520px]:grid-cols-3">
-              {TASK_WHO.map(value => (
-                <button key={value} type="button" role="radio" aria-checked={who === value} data-who={value}
-                  disabled={busy || (value === 'team' && teamUnavailable !== undefined)}
-                  tabIndex={who === value ? 0 : -1} onClick={() => choose(value)}
-                  className={`flex min-w-0 flex-col items-start rounded-2xl border px-3 py-2 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${who === value ? 'border-primary bg-accent' : 'border-border'}`}>
-                  <span className="text-sm font-medium">{N.whoName[value]}</span>
-                  <span className="text-xs text-muted-foreground">{N.whoHint[value]}</span>
-                </button>
-              ))}
+          {!noProject && (
+            <div role="radiogroup" aria-label={N.who} className="flex flex-col gap-1.5" onKeyDown={onWhoKey}>
+              <span className="text-xs font-medium text-muted-foreground">{N.who}</span>
+              <div className="grid grid-cols-1 gap-2 min-[520px]:grid-cols-3">
+                {TASK_WHO.map(value => (
+                  <button key={value} type="button" role="radio" aria-checked={who === value} data-who={value}
+                    disabled={busy || (value === 'team' && teamUnavailable !== undefined)}
+                    tabIndex={who === value ? 0 : -1} onClick={() => choose(value)}
+                    className={`flex min-w-0 flex-col items-start rounded-2xl border px-3 py-2 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${who === value ? 'border-primary bg-accent' : 'border-border'}`}>
+                    <span className="text-sm font-medium">{N.whoName[value]}</span>
+                    <span className="text-xs text-muted-foreground">{N.whoHint[value]}</span>
+                  </button>
+                ))}
+              </div>
+              {!!teamUnavailable && <p className="m-0 text-xs text-muted-foreground" data-team-reason>{teamUnavailable}</p>}
             </div>
-            {!!teamUnavailable && <p className="m-0 text-xs text-muted-foreground" data-team-reason>{teamUnavailable}</p>}
-          </div>
-          {onCreateAgent !== undefined && (noTeam || (who === 'agent' && agents.length === 0)) && (
+          )}
+          {!noProject && onCreateAgent !== undefined && (noTeam || (who === 'agent' && agents.length === 0)) && (
             <Button type="button" size="sm" variant="outline" className="self-start" data-create-agent="" onClick={onCreateAgent}>{N.createAgent}</Button>
           )}
 

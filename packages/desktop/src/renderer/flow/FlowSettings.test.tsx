@@ -3,8 +3,14 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { encodeIpcError } from '../../shared/ipc-error.js';
 import { S } from '../../shared/strings.js';
+import type { BoardProject } from '../board/board-model.js';
+import { useBoardStore } from '../board/board-store.js';
 import { useProvidersStore } from '../store/providers.js';
 import { FlowSettings } from './FlowSettings.js';
+
+const snapshot = { projectPath: '/p', sharedProjectPath: '/p', version: 'v1', file: { relativePath: '.parley/backlog.md', exists: false },
+  rule: 'problems' as const, diagnostics: [], suggestions: [], items: [] };
+const project: BoardProject = { key: '/p', projectPath: '/p', paths: ['/p'], title: 'p', inbox: false, snapshot, live: true };
 
 afterEach(cleanup);
 const input = (): HTMLInputElement => screen.getByLabelText(S.flow.settings.stalled);
@@ -14,7 +20,7 @@ describe('настройки Flow', () => {
   it('дни из часов, неверное значение не уходит, верное уходит часами', async () => {
     const call = vi.fn(async (method: string) => (method === 'tasks.views' ? { stallHours: 72 } : {}));
     const onClose = vi.fn();
-    render(<FlowSettings bridge={{ call: call as never }} projectId="p" onClose={onClose} />);
+    render(<FlowSettings bridge={{ call: call as never }} projectId="p" project={project} onClose={onClose} />);
     await waitFor(() => expect(input().value).toBe('3'));
     fireEvent.change(input(), { target: { value: '31' } });
     save();
@@ -34,7 +40,7 @@ describe('настройки Flow', () => {
       throw encodeIpcError({ code: 'conflict', message: 'stale', data: { code: 'task-conflict' } });
     });
     const onClose = vi.fn();
-    render(<FlowSettings bridge={{ call: call as never }} projectId="p" onClose={onClose} />);
+    render(<FlowSettings bridge={{ call: call as never }} projectId="p" project={project} onClose={onClose} />);
     await waitFor(() => expect(input().value).toBe('3'));
     fireEvent.change(input(), { target: { value: '5' } });
     save();
@@ -57,7 +63,7 @@ describe('настройки Flow', () => {
       return {};
     });
     const onClose = vi.fn();
-    render(<FlowSettings bridge={{ call: call as never }} projectId="p" onClose={onClose} />);
+    render(<FlowSettings bridge={{ call: call as never }} projectId="p" project={project} onClose={onClose} />);
     fireEvent.click(await screen.findByLabelText(S.flow.settings.approvePlan));
     save();
     await waitFor(() => expect(screen.getByLabelText(S.flow.settings.check)).toHaveProperty('checked', false));
@@ -73,7 +79,7 @@ describe('настройки Flow', () => {
     const call = vi.fn(async (method: string) => (method === 'tasks.views' ? { stallHours: 72, flow } : method === 'agents.list' ? { agents: [] } : {}));
     useProvidersStore.setState({ providers: [{ id: 'claude', label: 'Claude' }, { id: 'codex', label: 'Codex' }] as never });
     const onClose = vi.fn();
-    render(<FlowSettings bridge={{ call: call as never }} projectId="p" onClose={onClose} />);
+    render(<FlowSettings bridge={{ call: call as never }} projectId="p" project={project} onClose={onClose} />);
     const check = await screen.findByLabelText(S.flow.settings.check);
     fireEvent.click(screen.getByLabelText('Claude'));
     fireEvent.click(screen.getByLabelText('Codex'));
@@ -88,5 +94,22 @@ describe('настройки Flow', () => {
       stallHours: 72, previous: 72, previousFlow: flow, flow: { ...flow, vendors: ['codex'], checkBeforeStart: false, discussBeforePlan: true },
     }));
     useProvidersStore.setState({ providers: [] });
+  });
+
+  it('правило предложений агентов сохраняется из настроек, порог без правки не пишется', async () => {
+    useBoardStore.setState({ slots: new Map([['/p', { live: true, snapshot }]]) });
+    const call = vi.fn(async (method: string) => (method === 'tasks.views' ? { stallHours: 72 } : { ...snapshot, rule: 'ask' }));
+    const onClose = vi.fn();
+    render(<FlowSettings bridge={{ call: call as never }} projectId="p" project={project} onClose={onClose} />);
+    await waitFor(() => expect(input().value).toBe('3'));
+    const rule = screen.getByLabelText<HTMLSelectElement>(S.backlog.agentSuggestions);
+    expect(rule.value).toBe('problems');
+    fireEvent.change(rule, { target: { value: 'ask' } });
+    save();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(call.mock.calls.map(([method]) => method)).toEqual(['tasks.views', 'backlog.preferences.set']);
+    expect(call).toHaveBeenLastCalledWith('backlog.preferences.set', { projectPath: '/p', rule: 'ask' });
+    expect(useBoardStore.getState().slots.get('/p')?.snapshot?.rule).toBe('ask');
+    useBoardStore.setState({ slots: new Map() });
   });
 });
