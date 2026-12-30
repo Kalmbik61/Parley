@@ -119,6 +119,24 @@ describe('BoardSync', () => {
     expect(slot?.snapshot?.projectPath).toBe('/a');
   });
 
+  it('снимок не читается вовсе — слот помечен failed, прочитанный позже её снимает', async () => {
+    const { bridge, call, changed } = fixture();
+    const base = call.getMockImplementation()!;
+    let broken = true;
+    call.mockImplementation(async (method, params) => {
+      if (broken && params.projectPath === '/a') throw new Error('backlog-invalid');
+      return base(method, params);
+    });
+    render(<BoardSync bridge={bridge} />);
+    await flush(); await flush(); await flush();
+    expect(useBoardStore.getState().slots.get('/a')).toEqual({ snapshot: null, live: false, failed: true });
+    broken = false;
+    act(() => { changed({ projectPath: '/a' }); });
+    await flush(); await flush();
+    expect(useBoardStore.getState().slots.get('/a')?.failed).toBeUndefined();
+    expect(useBoardStore.getState().slots.get('/a')?.snapshot?.projectPath).toBe('/a');
+  });
+
   it('переподключение хоста — подписки заново', async () => {
     const { bridge, call } = fixture();
     render(<BoardSync bridge={bridge} />);

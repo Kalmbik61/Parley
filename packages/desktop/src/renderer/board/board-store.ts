@@ -12,7 +12,8 @@ import { boardProjects } from './board-model.js';
 import type { BoardFilter, BoardProject } from './board-model.js';
 
 export type BoardBridge = Pick<ParleyBridge, 'call' | 'on'>;
-export interface BoardSlot { snapshot: BacklogSnapshot | null; live: boolean }
+/** `failed` — снимка нет и прочитать его не удалось: например, файл бэклога повреждён. */
+export interface BoardSlot { snapshot: BacklogSnapshot | null; live: boolean; failed?: boolean }
 export interface BoardState {
   supported: boolean; slots: Map<string, BoardSlot>; inboxPath: string | null; filter: BoardFilter;
   /** Карточки, ждущие отправки: `cardKey` → подпись цели. */
@@ -69,6 +70,16 @@ export function setSlotLive(projectPath: string, live: boolean): void {
   useBoardStore.setState({ slots: next });
 }
 
+/** Прежний снимок отказ не отменяет: помечается только слот, в котором его ещё нет. */
+function setSlotFailed(projectPath: string): void {
+  const { slots } = useBoardStore.getState();
+  const slot = slots.get(projectPath);
+  if (!slot || slot.snapshot !== null || slot.failed) return;
+  const next = new Map(slots);
+  next.set(projectPath, { ...slot, failed: true });
+  useBoardStore.setState({ slots: next });
+}
+
 /** Слот под подписку: существующий снимок остаётся, пока не придёт свежий. */
 export function ensureSlot(projectPath: string): void {
   const { slots } = useBoardStore.getState();
@@ -118,9 +129,11 @@ export async function loadSlot(bridge: BoardBridge, projectPath: string, subscri
   }
   try {
     const snapshot = parse(await bridge.call('backlog.get', { projectPath }), projectPath);
-    if (current() && snapshot) putSnapshot(snapshot, null);
+    if (!current()) return;
+    if (snapshot) putSnapshot(snapshot, null); else setSlotFailed(projectPath);
   } catch {
     // Снимок остаётся прежним: Refresh прочитает заново.
+    if (current()) setSlotFailed(projectPath);
   }
 }
 

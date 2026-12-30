@@ -7,6 +7,10 @@ import { encodeIpcError } from '../../../shared/ipc-error.js';
 import { S } from '../../../shared/strings.js';
 import { useBoardStore } from '../../board/board-store.js';
 import { useHostStore } from '../../store/host.js';
+import { useWorksStore } from '../../store/works.js';
+import { makeWork } from '../../test-utils/work-fixtures.js';
+import { workKey } from '../../../shared/work-keys.js';
+import { useLayoutStore } from '../store.js';
 import { createFakeBridge, type FakeBridge } from '../../test-utils/fake-bridge.js';
 import { tabMeta } from '../tab-meta.js';
 import { FlowBody } from './FlowBody.js';
@@ -22,7 +26,17 @@ afterEach(() => {
   localStorage.clear();
   useBoardStore.setState({ supported: false, slots: new Map(), inboxPath: null, filter: { kind: 'all' } });
   useHostStore.setState({ status: { state: 'connecting' } });
+  useWorksStore.setState({ entries: [] });
+  useLayoutStore.setState({ activeWorkKey: null });
 });
+
+/** Активная работа проекта, чьего снимка бэклога в сторе ещё нет. */
+function opening(projectPath: string, slotState: { failed?: boolean } = {}): void {
+  connect([INBOX]);
+  useBoardStore.setState(state => ({ slots: new Map(state.slots).set(projectPath, { snapshot: null, live: false, ...slotState }) }));
+  useWorksStore.setState({ entries: [makeWork('w-01', { projectPath })] });
+  useLayoutStore.setState({ activeWorkKey: workKey(projectPath, 'w-01') });
+}
 
 const INBOX = '/inbox';
 const slot = (projectPath: string) => [projectPath, { live: true, snapshot: {
@@ -180,6 +194,34 @@ describe('FlowBody', () => {
     expect(screen.queryByText(S.flow.panel.transferTo('old'))).toBeNull();
     fireEvent.click(screen.getByText(S.flow.panel.transferTo('p')));
     await waitFor(() => expect(made(bridge, 'tasks.transfer')).toEqual([expect.objectContaining({ params: expect.objectContaining({ toProjectId: 'id/p' }) })]));
+  });
+
+  it('пока снимок проекта активной работы не пришёл, «Входящие» на его месте не показываются', async () => {
+    opening('/p');
+    const { bridge } = host();
+    show(bridge);
+    expect(screen.getByText(S.flow.loading)).toBeTruthy();
+    expect(made(bridge, 'tasks.list')).toHaveLength(0);
+    act(() => { useBoardStore.getState().apply(slot('/p')[1].snapshot); });
+    expect(await screen.findByText('Card of /p')).toBeTruthy();
+    expect(screen.queryByText(`Card of ${INBOX}`)).toBeNull();
+  });
+
+  it('проект с повреждённым файлом виден с причиной и после починки переезжает', async () => {
+    opening('/p', { failed: true });
+    const broken = { code: 'card-invalid', number: 'b-001' };
+    const { bridge, state } = host({ files: ['/p'] });
+    let problems: unknown[] = [broken];
+    bridge.setHandler('tasks.transition.check' as never, (async () => ({ projectId: 'id/p', to: 'db', state: problems.length > 0 ? 'blocked' : 'ready',
+      checkId: problems.length > 0 ? null : 'check', problems, blockers: [] })) as never);
+    bridge.setHandler('backlog.subscribe' as never, (async () => slot('/p')[1].snapshot) as never);
+    show(bridge);
+    expect(await screen.findByText(`${S.board.transition.problem['card-invalid']} b-001`)).toBeTruthy();
+    expect(screen.getByRole<HTMLSelectElement>('combobox', { name: S.board.filter }).value).toBe('/p');
+    problems = [];
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(await screen.findByText('Card of /p')).toBeTruthy();
+    expect(state.files.has('/p')).toBe(false);
   });
 
   it('вкладка называется Flow', () => {
