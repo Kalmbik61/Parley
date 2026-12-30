@@ -1,4 +1,4 @@
-/** Карточка задачи (этап 6, 6.2в): по проверке на каждое состояние; правила — общие с прежней доской. */
+/** Карточка задачи (этап 6, 6.2в): по проверке на каждое состояние; правила — общие с панелью задачи. */
 import { dayText } from './day-text.js';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

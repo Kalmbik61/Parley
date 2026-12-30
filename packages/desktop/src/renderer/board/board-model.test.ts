@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { WindowWorkEntry } from '@parley/core';
 import type { BacklogSnapshot } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
-import { boardColumns, boardProjectPaths, boardProjects, cardKey, filterProjects, findBacklogCard, resolveTaken, reviewCount } from './board-model.js';
+import { boardProjectPaths, boardProjects, cardKey, findBacklogCard, resolveTaken, reviewCount } from './board-model.js';
 import type { BacklogRow, BoardProject } from './board-model.js';
 import type { BoardSlot } from './board-store.js';
 
@@ -41,45 +41,6 @@ describe('board-model', () => {
     expect(result[2]!.inbox).toBe(true);
   });
 
-  it('колонки по state; без state — по checked, taken и review', () => {
-    const list = projects(['/p', snap('/p', [
-      { state: 'review' }, { checked: false }, { taken: 'w-01/s-01' }, { taken: 'w-01/s-01', review: '2026-11-01T00:00:00Z' },
-      { checked: true, done: '2026-11-14' },
-    ])]);
-    const cols = boardColumns(list, { kind: 'all' }, '2026-11-14');
-    expect(cols.backlog.map(c => c.item.title)).toEqual(['Item 2']);
-    expect(cols.inProgress.map(c => c.item.title)).toEqual(['Item 3']);
-    expect(cols.review.map(c => c.item.title).sort()).toEqual(['Item 1', 'Item 4']);
-    expect(cols.done.map(c => c.item.title)).toEqual(['Item 5']);
-  });
-
-  it('новые сверху по created, без created ниже в порядке файла', () => {
-    const list = projects(['/p', snap('/p', [
-      { title: 'none-1' }, { title: 'old', created: '2026-10-01T00:00:00Z' }, { title: 'none-2' }, { title: 'new', created: '2026-11-01T00:00:00Z' },
-    ])]);
-    const cols = boardColumns(list, { kind: 'all' }, '2026-11-14');
-    expect(cols.backlog.map(c => c.item.title)).toEqual(['new', 'old', 'none-1', 'none-2']);
-  });
-
-  it('Done за 14 дней', () => {
-    const list = projects(['/p', snap('/p', [
-      { title: 'in', checked: true, done: '2026-11-01' }, { title: 'out', checked: true, done: '2026-10-31' },
-      { title: 'nodate', checked: true }, { title: 'latest', checked: true, done: '2026-11-10' },
-    ])]);
-    const cols = boardColumns(list, { kind: 'all' }, '2026-11-14');
-    expect(cols.done.map(c => c.item.title)).toEqual(['latest', 'in']);
-    expect(cols.olderDone.map(c => c.item.title).sort()).toEqual(['nodate', 'out']);
-  });
-
-  it('фильтр по проекту ловит и путь worktree', () => {
-    const list = boardProjects(slots([['/repo', snap('/repo', [{}], '/repo')], ['/repo/wt', snap('/repo/wt', [{}], '/repo')], ['/other', snap('/other', [{}])], ['/inbox', snap('/inbox', [{}])]]), '/inbox');
-    expect(filterProjects(list, { kind: 'project', path: '/repo/wt' }).map(p => p.key)).toEqual(['/repo']);
-    expect(filterProjects(list, { kind: 'project', path: '/repo' }).map(p => p.key)).toEqual(['/repo']);
-    expect(filterProjects(list, { kind: 'inbox' }).map(p => p.key)).toEqual(['/inbox']);
-    expect(filterProjects(list, { kind: 'all' }).length).toBe(3);
-    expect(boardColumns(list, { kind: 'project', path: '/other' }, '2026-11-14').backlog.length).toBe(1);
-  });
-
   it('reviewCount считает Review всех проектов', () => {
     const list = projects(['/a', snap('/a', [{ state: 'review' }, {}])], ['/b', snap('/b', [{ state: 'review' }, { state: 'review' }])]);
     expect(reviewCount(list)).toBe(3);
@@ -87,8 +48,8 @@ describe('board-model', () => {
 
   it('cardKey — путь проекта и номер, без номера — позиция', () => {
     const list = projects(['/p', snap('/p', [{}, { id: null }])]);
-    const cols = boardColumns(list, { kind: 'all' }, '2026-11-14');
-    expect(cols.backlog.map(cardKey).sort()).toEqual(['/p#@1', '/p#b-001']);
+    const project = list[0]!;
+    expect(project.snapshot.items.map((item, index) => cardKey({ project, item, index }))).toEqual(['/p#b-001', '/p#@1']);
   });
 
   describe('findBacklogCard', () => {

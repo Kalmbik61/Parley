@@ -4,13 +4,12 @@ import type { AgentMode, AgentSummary, BacklogSnapshot, Result } from '@parley/p
 import { S } from '../../shared/strings.js';
 import { useWorksStore } from '../store/works.js';
 import { makeSession, makeWork } from '../test-utils/work-fixtures.js';
-import { BoardCardView } from './BoardCardView.js';
 import { DelegateDialog, providersFor } from './DelegateDialog.js';
 import type { BacklogRow, BoardCard, BoardProject } from './board-model.js';
 import { useDispatchStore } from './dispatch-store.js';
 
 const order: string[] = [];
-const actions = vi.hoisted(() => ({ ensureId: vi.fn(), moveCard: vi.fn(), returnCard: vi.fn() }));
+const actions = vi.hoisted(() => ({ ensureId: vi.fn() }));
 vi.mock('./board-actions.js', () => actions);
 vi.mock('sonner', () => ({ toast: vi.fn() }));
 
@@ -285,37 +284,6 @@ describe('DelegateDialog · рецепт', () => {
     expect(document.querySelector('[data-delegate-mode]')).toBeNull();
     await go();
     expect(delegateCall()?.[1]).toMatchObject({ target: { kind: 'role', role: 'builtin:executor' } });
-  });
-});
-
-describe('кнопка «Delegate…» на карточке', () => {
-  const view = (value: BoardCard): void => { render(<ul><BoardCardView bridge={bridge} card={value} target={null} onOpen={vi.fn()} /></ul>); };
-  it('без флага её нет; с флагом — рядом с «Send to…»', () => {
-    useDispatchStore.setState({ supported: false });
-    view(card());
-    expect(document.querySelector('[data-card-action="delegate"]')).toBeNull();
-    cleanup();
-    useDispatchStore.setState({ supported: true });
-    view(card());
-    expect(document.querySelector('[data-card-action="delegate"]')).not.toBeNull();
-    expect(document.querySelector('[data-card-action="send-to"]')).not.toBeNull();
-  });
-  it('«Входящие» — выключена с подсказкой', () => {
-    view(card(true));
-    const button = document.querySelector('[data-card-action="delegate"]')!;
-    expect(button.hasAttribute('disabled')).toBe(true);
-    expect(button.getAttribute('title')).toBe(S.board.dispatch.delegateInbox);
-  });
-  it('у карточки с живой записью кнопки нет', () => {
-    useDispatchStore.setState({ rows: new Map([['/p', [{ id: 'bd1', cardId: 'b-001', state: 'waiting', cardProjectPath: '/p', workProjectPath: '/p', workId: 'w-01', trigger: 'delegate',
-      target: { kind: 'role', role: 'builtin:executor' }, provider: 'claude', startAt: new Date(Date.now() + 60_000).toISOString(), createdAt: '', updatedAt: '', attempts: 0, reason: null, detail: '', label: null, runRef: null } as never]]]) });
-    view(card());
-    expect(document.querySelector('[data-card-action="delegate"]')).toBeNull();
-  });
-  it('нажатие открывает форму', async () => {
-    view(card());
-    await act(async () => { fireEvent.click(document.querySelector('[data-card-action="delegate"]')!); });
-    expect(screen.getByText(S.board.dispatch.delegateTitle)).toBeTruthy();
   });
 });
 

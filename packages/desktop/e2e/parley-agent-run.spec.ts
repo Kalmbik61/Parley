@@ -4,6 +4,7 @@ import { access, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
+import { addTask } from './add-task.js';
 import { stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
 import { makeTempHome, makeTempProject } from './tmp.js';
@@ -316,9 +317,7 @@ test.describe('«Run now» агента Parley в окне 800×500 (сквоз�
 
     // Реальная запись диспетчера для session-агента, отменённая до старта, чтобы отдельная сессия не запускалась.
     const cardTitle = 'Review the release checklist';
-    const board = await call<{ items: Array<{ id: string | null; title: string }> }>(window, 'backlog.add', { projectPath: project, title: cardTitle });
-    const cardId = board.items.find(item => item.title === cardTitle)?.id;
-    if (cardId == null) throw new Error('The fixture card is missing from the board');
+    const cardId = await addTask(window, project, cardTitle);
     const { id: dispatchId } = await call<{ id: string }>(window, 'board.dispatch.delegate', {
       projectPath: project, workProjectPath: project, workId, cardId, target: { kind: 'role', role: 'parley:release-helper' },
       provider: 'claude', model: null, worktree: false,

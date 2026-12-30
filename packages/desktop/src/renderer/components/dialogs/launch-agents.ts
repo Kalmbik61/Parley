@@ -49,8 +49,6 @@ export interface StartAgentsOptions {
   task: string;
   /** Поле `lean`; `null` — не слать, решает хост. */
   lean: boolean | null;
-  /** Писать ли в консоль сбой `sessions.create` (бэклог-запуск показывает его сам). */
-  logFailures: boolean;
   isCancelled(): boolean;
   /** «По умолчанию» становится явным выбором строки. */
   pinProvider(key: number, provider: string): void;
@@ -104,7 +102,7 @@ export async function startAgents(options: StartAgentsOptions): Promise<StartOut
       });
       done[row.key] = { status: 'started', sessionId: ref.sessionId };
     } catch (err) {
-      if (options.logFailures) console.warn('[parley] sessions.create', err);
+      console.warn('[parley] sessions.create', err);
       const failure = decodeIpcError(err);
       // Бюджет исчерпал кто-то другой за время диалога: `startErrorText` называет предел, где он и что делать.
       done[row.key] = { status: 'failed', message: startErrorText(failure, S.errors.actions.createSession) };
@@ -140,7 +138,6 @@ export interface CreateRoomOptions {
   mode: Mode;
   /** Рецепт, выбранный в диалоге; `null` — комната без рецепта. */
   recipeId: string | null;
-  logFailures: boolean;
   isCancelled(): boolean;
 }
 
@@ -177,7 +174,7 @@ export async function createRoom(options: CreateRoomOptions): Promise<CreateRoom
     if (options.isCancelled()) return { kind: 'stopped' };
     return { kind: 'created', roomId };
   } catch (err) {
-    if (options.logFailures) console.warn('[parley] rooms.create', err);
+    console.warn('[parley] rooms.create', err);
     if (options.isCancelled()) return { kind: 'stopped' };
     return { kind: 'failed', message: startErrorText(decodeIpcError(err), S.errors.actions.createRoom) };
   }

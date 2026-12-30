@@ -275,15 +275,12 @@ live lead may also write to each other: see topic \`rooms\`). A message lives in
     text: `## Tasks
 
 The human keeps a project's tasks (b-NNN) in the Flow tab: Backlog, In progress, Review, Done.
-They are stored either in the project's files (\`.parley/backlog.md\`) or in Parley's database.
-Only the human moves a project between the two, in the project menu of the Flow tab: "Move tasks
-into Parley" and "Move tasks back to files". Parley checks first, stops nothing by itself and
-lists what holds the move, a running session included. One exception: a project with no tasks and
-no suggestions moves into Parley by itself when its Flow tab opens, unless it was moved back to
-files before. While tasks are in files, "New task" says that a team needs them in Parley and
-offers the move. After a move into Parley the file stays in
-the project but Parley no longer updates it: do not read it as the current list and do not edit
-it. A move back writes the files again.
+They live in Parley's database. Parley moves a project's tasks there by itself: when the host
+starts, when a workspace is created, before a session starts and when the Flow tab opens. Nobody
+moves them by hand and there is no way back. A project keeps its tasks in files (\`.parley/backlog.md\`) only
+while something holds the move, such as a running session or a broken card; Flow names it. After
+the move the file stays in the project but Parley no longer updates it: do not read it as the
+current list and do not edit it.
 
 The same tools work in both cases. With tasks in the database, writing needs the running Parley
 host: if a call says the tasks change only through the Parley host, ask the human to restart your

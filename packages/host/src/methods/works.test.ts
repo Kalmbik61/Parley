@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { addRoom, addSession, createGuestStore, createWork, readMap, readWorksIndex, registerPreparedGuestSession, transitionSession, updateMap, workPaths } from '@parley/core';
-import { COMPACT_WORKS_FEATURE, ROOMS_MAIL_FEATURE } from '@parley/protocol';
+import { COMPACT_WORKS_FEATURE, FLOW_TASKS_FEATURE, ROOMS_MAIL_FEATURE } from '@parley/protocol';
 import { connectRaw, hello, holdDatabase, removeHome, tempHome, waitConnected } from '../../test/helpers.js';
 import type { RawMessage, TestClient } from '../../test/helpers.js';
 import { startHost } from '../host.js';
@@ -102,6 +102,21 @@ describe('works.create / works.delete', () => {
     );
     expect((await readMap(dir, workId)).work.title).toBe('Авторизация');
 
+    client.close();
+  });
+
+  it('works.create переводит задачи проекта в базу до ответа: первый запуск уже не держит перевод', async () => {
+    const { home, token } = await boot();
+    const dir = await project();
+    await mkdir(path.join(dir, '.parley'));
+    await writeFile(path.join(dir, '.parley', 'backlog.md'), '- [ ] One <!-- b-001 -->\n');
+    const client = connectRaw(hostPaths(home).socket);
+    await waitConnected(client.socket);
+    await hello(client, token, { client: 'desktop', features: [FLOW_TASKS_FEATURE] });
+    client.send({ id: 1, method: 'works.create', params: { projectPath: dir, title: 'Новая', goal: '' } });
+    expect(await reply(client, 1)).toMatchObject({ result: { workId: 'w-0001' } });
+    client.send({ id: 2, method: 'tasks.list', params: { projectPath: dir } });
+    expect(await reply(client, 2)).toMatchObject({ result: { tasks: [{ number: 'b-001', title: 'One' }] } });
     client.close();
   });
 

@@ -6,6 +6,7 @@ import { closeWorkDb, workDb } from '@parley/core';
 import type { BacklogSnapshot, ConsentMethodResults, DispatchView, EventData, EventName, ParleyAgentsMethodResults, Result } from '@parley/protocol';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { expectReviewInView } from './review-visibility.js';
+import { addTask } from './add-task.js';
 import { stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
 import { makeTempHome, makeTempProject } from './tmp.js';
@@ -377,6 +378,9 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await row(timerName).getByRole('button', { name: 'Run now', exact: true }).click();
     await expect(window.locator('[data-run-now-form]')).toHaveCount(0);
     await window.getByRole('button', { name: 'Open board', exact: true }).click({ timeout: 40_000 });
+    // Flow открывает панель задачи запуска; она закрывается, и дальше проверки идут по доске.
+    await window.locator('[data-task-panel]').press('Escape', { timeout: 20_000 });
+    await window.locator('[data-flow-section="board"]').click({ timeout: 20_000 });
     const run = await waitForDispatch(dispatch => dispatch.trigger === 'schedule' && dispatch.runRef !== null);
     expect(run).toMatchObject({ provider: 'claude', model, workProjectPath: project, workId: saved.workId, worktree: true });
     expect((await historyOf(timerId)).dispatches).toEqual([
@@ -419,9 +423,8 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await sendToStub('STUB_MCP get_map {"field":"title"}');
     await expect.poll(async () => (await toolsOf(ref.sessionId, 'get_map')).at(-1), { timeout: 30_000 })
       .toMatchObject({ isError: false, text: expect.stringContaining(savedTitle) });
-    const card = (column: string, id: string) => window.locator(`section[aria-label="${column}"] [data-board-card="${id}"]`);
+    const card = (column: string, id: string) => window.locator(`section[data-flow-column][aria-label="${column}"] article[data-task="${id}"]`);
     await expect(card('In progress', run.cardId)).toContainText(task, { timeout: 20_000 });
-    await window.getByRole('dialog', { name: task }).press('Escape');
 
     const review = window.getByRole('region', { name: 'Review', exact: true });
     await review.getByRole('button', { name: 'Review column actions' }).click();
@@ -435,15 +438,20 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(form).toHaveCount(0);
     const chip = review.getByRole('button', { name: `${agent} starts here`, exact: true });
     await chip.scrollIntoViewIfNeeded();
-    await expect(chip).toBeInViewport({ ratio: 1 });
+    // Не 1: у чипа в колонке Flow дробные координаты.
+    await expect(chip).toBeInViewport({ ratio: 0.99 });
 
     // Другая карточка того же стаба: явный ход человека должен запустить правило.
-    const added = await call<BacklogSnapshot>(window, 'backlog.add', { projectPath: project, title: manualTitle });
-    const manualId = added.items.find(item => item.title === manualTitle)?.id;
-    if (manualId == null) throw new Error('Manual card has no id');
-    await call(window, 'backlog.take', { projectPath: project, id: manualId, version: added.version, target: ref });
-    await card('In progress', manualId).getByRole('button', { name: 'Card actions' }).click();
-    await window.getByRole('menuitem', { name: 'Move to Review', exact: true }).click();
+    const take = async (title: string): Promise<string> => {
+      const id = await addTask(window, project, title);
+      const { version } = await call<BacklogSnapshot>(window, 'backlog.get', { projectPath: project });
+      await call(window, 'backlog.take', { projectPath: project, id, version, commandId: `take-${id}`, target: ref });
+      return id;
+    };
+    const manualId = await take(manualTitle);
+    await card('In progress', manualId).click({ button: 'right' });
+    await window.locator('[data-card-action="status"]').click();
+    await window.locator('[data-status="review"]').click();
     await expect(card('Review', manualId)).toBeVisible({ timeout: 20_000 });
     const reviewed = await waitForDispatch(dispatch =>
       dispatch.trigger === 'rule:review' && dispatch.cardId === manualId && dispatch.state === 'running', 210_000);
@@ -455,10 +463,7 @@ test.describe('Расписания агентов Parley в окне 800×500 (
 
     // Две явные сдачи через MCP одной сессии: вторая меняет последний отчёт, но не результат первого тикета.
     const secondTitle = 'Check the deployment notes';
-    const second = await call<BacklogSnapshot>(window, 'backlog.add', { projectPath: project, title: secondTitle });
-    const secondId = second.items.find(item => item.title === secondTitle)?.id;
-    if (secondId == null) throw new Error('Second submission card has no id');
-    await call(window, 'backlog.take', { projectPath: project, id: secondId, version: second.version, target: ref });
+    const secondId = await take(secondTitle);
 
     const submit = async (cardId: string, summary: string, artifact: string): Promise<void> => {
       const report = { status: 'done', summary, artifacts: [{ kind: 'doc', path: artifact }], backlog: [cardId] };
@@ -478,8 +483,9 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     const reviewAt = snapshot.items.find(item => item.id === run.cardId)?.review;
     if (reviewAt === undefined) throw new Error('The first submission has no Review timestamp');
     const reviewCard = card('Review', run.cardId);
-    const start = reviewCard.getByRole('button', { name: `Start ${agent}`, exact: true });
-    await expect(start).toBeEnabled({ timeout: 20_000 });
+    await reviewCard.click({ button: 'right' });
+    await expect(window.getByRole('menuitem', { name: `Start ${agent}`, exact: true })).toBeEnabled({ timeout: 20_000 });
+    await window.keyboard.press('Escape');
     expect((await requests.jsonValue()).filter(request => request.sessionId === ref.sessionId)).toEqual([]);
     expect((await dispatches()).filter(dispatch => dispatch.trigger === 'rule:review').map(dispatch => dispatch.cardId))
       .toEqual([manualId]);
@@ -492,12 +498,12 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await expect(secondCard).toContainText(secondSummary);
     await expect(secondCard).not.toContainText('Checked the release notes.');
     const manualCard = card('Review', manualId);
-    const manualView = manualCard.getByRole('button', { name: 'View result', exact: true });
+    const manualView = manualCard.getByRole('button', { name: manualTitle, exact: true });
     await expect(manualView).toBeVisible();
     await expect(manualCard).not.toContainText('Checked the release notes.');
     await expect(manualCard).not.toContainText(secondSummary);
     await manualView.click();
-    const manualTicket = window.getByRole('dialog', { name: manualTitle });
+    const manualTicket = window.locator('[data-task-panel]');
     const manualResult = manualTicket.locator('[data-board-review-result]');
     await expect(manualResult.getByRole('heading', { name: 'Work result', exact: true })).toBeVisible();
     await expect(manualResult.getByRole('heading', { name: submitted })).toHaveCount(0);
@@ -506,16 +512,17 @@ test.describe('Расписания агентов Parley в окне 800×500 (
     await manualTicket.press('Escape');
     await expect(manualTicket).toHaveCount(0);
 
-    const viewResult = reviewCard.getByRole('button', { name: 'View result', exact: true });
-    const previewBody = reviewCard.getByText(summary, { exact: true });
-    await expect(reviewCard.getByText(submitted)).toBeVisible();
+    const viewResult = reviewCard.getByRole('button', { name: task, exact: true });
+    const previewBody = reviewCard.getByText(submitted);
+    await expect(previewBody).toBeVisible();
+    await expect(reviewCard).toContainText('Checked the release notes.');
     await expect(reviewCard).not.toContainText(secondSummary);
     await viewResult.evaluate(element => element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }));
     await expectReviewInView(viewResult);
     await expectReviewInView(previewBody);
     await snapBoth(electronApp, window, 'board-review-preview', auditShots);
     await viewResult.click();
-    const ticket = window.getByRole('dialog', { name: task });
+    const ticket = window.locator('[data-task-panel]');
     const result = ticket.locator('[data-board-review-result]');
     await expect(result.getByRole('heading', { name: 'Work result', exact: true })).toBeVisible();
     await expect(result.getByRole('heading', { name: submitted })).toBeVisible();

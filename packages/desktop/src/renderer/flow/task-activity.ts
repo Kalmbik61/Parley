@@ -16,15 +16,21 @@ function sharedPaths(projectPath: string): string[] {
 }
 
 export function taskCard(task: FlowTask, projectPath: string): BoardCard {
+  // Карточку «Входящих» шлют в любой проект: по признаку собираются цели и идёт переезд перед `take`.
+  const inbox = projectPath === useBoardStore.getState().inboxPath;
+  // После сдачи запуск закрыт, и владельца у задачи нет: кто сдал (его отчёт и изменения), помнит снимок доски.
+  const taken = task.taken ?? (task.column === 'review'
+    ? useBoardStore.getState().slots.get(projectPath)?.snapshot?.items.find(item => item.id === task.number)?.taken
+    : undefined);
   return {
     project: {
-      key: projectPath, projectPath, paths: sharedPaths(projectPath), title: folderName(projectPath), inbox: false, live: true,
-      // Действия прежней доски с этой карточкой не зовутся: снимок им был бы нужен только для версии записи.
+      key: projectPath, projectPath, paths: sharedPaths(projectPath), title: folderName(projectPath), inbox, live: true,
+      // Снимок пустой: версию записи действия над карточкой берут из стора доски.
       snapshot: { projectPath, sharedProjectPath: projectPath, version: '', items: [] } as unknown as BoardCard['project']['snapshot'],
     },
     item: {
       id: task.number, title: task.title, details: task.description, checked: task.column === 'done', section: task.section,
-      ...(task.taken === undefined ? {} : { taken: task.taken }),
+      ...(taken === undefined || taken === null ? {} : { taken }),
       ...(task.column === 'review' && task.submittedAt ? { review: task.submittedAt } : {}),
     },
     state: task.column,

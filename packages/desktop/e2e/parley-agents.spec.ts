@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { proposeAgent } from '@parley/core';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { addTask } from './add-task.js';
 import { stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
 import { makeTempHome, makeTempProject } from './tmp.js';
@@ -438,7 +439,7 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     const runTask = 'Prepare the release checklist';
     const backlogTask = 'Review the upgrade notes';
     const { workId } = await call<{ workId: string }>(window, 'works.create', { projectPath: project, title: 'Release preparation', goal: '' });
-    await call(window, 'backlog.add', { projectPath: project, title: backlogTask });
+    await addTask(window, project, backlogTask);
     const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
     await expect(workCard).toHaveCount(1, { timeout: 20_000 });
     await workCard.locator('[data-work-title]').first().click();
@@ -454,14 +455,16 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await run.getByLabel('Task', { exact: true }).fill(runTask);
     await run.getByRole('button', { name: 'Run now', exact: true }).click();
     await window.getByRole('button', { name: 'Open board', exact: true }).click({ timeout: 20_000 });
+    // Flow открывается на Overview, проверки идут по доске.
+    await window.locator('[data-flow-section="board"]').click({ timeout: 20_000 });
 
-    const running = window.locator('section[aria-label="In progress"] [data-board-card]').filter({ hasText: runTask });
-    await expect(running.locator('[data-board-agent]')).toContainText('Release helper', { timeout: 30_000 });
-    await expect(running.locator('[data-board-agent]')).toContainText('Claude · Works in a session');
-    await expect(running.locator('[data-board-dispatch="running"]')).toBeVisible({ timeout: 30_000 });
+    const running = window.locator('section[data-flow-column][aria-label="In progress"] article[data-task]').filter({ hasText: runTask });
+    await expect(running).toContainText('Release helper · Claude', { timeout: 30_000 });
+    await expect(running.locator('[data-task-run="running"]')).toBeVisible({ timeout: 30_000 });
 
-    const backlog = window.locator('section[aria-label="Backlog"] [data-board-card]').filter({ hasText: backlogTask });
-    await backlog.getByRole('button', { name: 'Assign an agent', exact: true }).click();
+    const backlog = window.locator('section[data-flow-column][aria-label="Backlog"] article[data-task]').filter({ hasText: backlogTask });
+    await backlog.click({ button: 'right' });
+    await window.locator('[data-card-action="assign"]').click();
     const delegate = window.getByRole('dialog', { name: 'Delegate the card' });
     const choice = delegate.getByRole('group', { name: 'Your agents' }).getByRole('button', { name: /Release helper/ });
     await choice.click({ timeout: 20_000 });
@@ -472,16 +475,16 @@ test.describe('вкладка Agents в окне 800×500 (сквозная пр
     await expect(delegate).toHaveCount(0, { timeout: 20_000 });
 
     const countdown = /^Starts in \d+:\d{2}$/;
-    await expect(backlog.locator('[data-board-dispatch="waiting"]')).toHaveText(countdown, { timeout: 20_000 });
-    await expect(backlog.locator('[data-board-agent]')).toContainText('Release helper');
+    await expect(backlog.locator('[data-task-run="waiting"]')).toHaveText(countdown, { timeout: 20_000 });
+    await expect(backlog).toContainText('Release helper');
+    await expect(backlog.getByRole('progressbar')).toBeVisible();
     await running.scrollIntoViewIfNeeded();
     await snapAudit(electronApp, window, 'session-agent-board');
 
     await backlog.getByRole('button', { name: backlogTask, exact: true }).click();
-    const panel = window.getByRole('dialog', { name: backlogTask });
-    await expect(panel.locator('[data-board-agent]')).toContainText('Release helper');
-    await expect(panel.locator('[data-board-dispatch="waiting"]')).toHaveText(countdown);
-    await expect(panel.getByRole('progressbar')).toBeVisible();
+    const panel = window.locator('[data-task-panel]');
+    await expect(panel).toContainText('Release helper · Claude · Works in a session');
+    await expect(panel.locator('[data-panel-state]')).toHaveText(countdown);
     await snapAudit(electronApp, window, 'session-agent-card-panel');
   });
 

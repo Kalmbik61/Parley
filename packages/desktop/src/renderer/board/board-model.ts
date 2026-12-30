@@ -1,6 +1,6 @@
 /**
- * Модель доски: чистые функции над снимками бэклогов. Колонки, сортировка, склейка worktree с основной
- * копией и разбор `taken` — здесь; стор и подписки — в `board-store.ts`.
+ * Модель доски: чистые функции над снимками бэклогов. Склейка worktree с основной копией, поиск карточки и разбор
+ * `taken` — здесь; стор и подписки — в `board-store.ts`.
  */
 import type { Room, WindowWorkEntry, WorkSession } from '@parley/core';
 import { backlogState, parseTaken, type TakenRef } from '@parley/core/board-card';
@@ -18,12 +18,9 @@ export interface BoardProject {
 }
 /** `stored` — задача из базы (доска Flow), а не строка файла бэклога. */
 export interface BoardCard { project: BoardProject; item: BacklogRow; state: BacklogState; index: number; stored?: boolean }
-export interface BoardColumns { backlog: BoardCard[]; inProgress: BoardCard[]; review: BoardCard[]; done: BoardCard[]; olderDone: BoardCard[] }
 export type TakenTarget =
   | { kind: 'session'; entry: WindowWorkEntry; session: WorkSession }
   | { kind: 'room'; entry: WindowWorkEntry; room: Room };
-
-const DONE_DAYS = 14;
 
 /** Различные пути проектов работ, кроме архивных. */
 export function boardProjectPaths(entries: readonly WindowWorkEntry[]): string[] {
@@ -64,57 +61,6 @@ export function boardProjects(slots: ReadonlyMap<string, BoardSlot>, inboxPath: 
   result.sort(byTitle);
   if (inbox) result.push(inbox);
   return result;
-}
-
-export function filterProjects(projects: readonly BoardProject[], filter: BoardFilter): BoardProject[] {
-  if (filter.kind === 'all') return [...projects];
-  if (filter.kind === 'inbox') return projects.filter(project => project.inbox);
-  return projects.filter(project => !project.inbox && (project.key === filter.path || project.paths.includes(filter.path)));
-}
-
-/** Граница Done: сегодня минус 13 дней, `YYYY-MM-DD`. */
-function doneCutoff(today: string): string {
-  const [year, month, day] = today.split('-').map(Number);
-  const date = new Date(Date.UTC(year ?? 1970, (month ?? 1) - 1, day ?? 1));
-  date.setUTCDate(date.getUTCDate() - (DONE_DAYS - 1));
-  return date.toISOString().slice(0, 10);
-}
-
-const compareCreated = (a: BoardCard, b: BoardCard): number => {
-  const left = a.item.created;
-  const right = b.item.created;
-  if (left !== undefined && right !== undefined && left !== right) return left < right ? 1 : -1;
-  if (left !== undefined && right === undefined) return -1;
-  if (left === undefined && right !== undefined) return 1;
-  const titles = byTitle(a.project, b.project);
-  return titles !== 0 ? titles : a.index - b.index;
-};
-
-export function boardColumns(projects: readonly BoardProject[], filter: BoardFilter, today: string): BoardColumns {
-  const columns: BoardColumns = { backlog: [], inProgress: [], review: [], done: [], olderDone: [] };
-  const cutoff = doneCutoff(today);
-  for (const project of filterProjects(projects, filter)) {
-    project.snapshot.items.forEach((item, index) => {
-      const state = item.state ?? backlogState(item, { review: item.review });
-      const card: BoardCard = { project, item, state, index };
-      if (state === 'backlog') columns.backlog.push(card);
-      else if (state === 'in-progress') columns.inProgress.push(card);
-      else if (state === 'review') columns.review.push(card);
-      else if (item.done !== undefined && item.done.slice(0, 10) >= cutoff) columns.done.push(card);
-      else columns.olderDone.push(card);
-    });
-  }
-  columns.backlog.sort(compareCreated);
-  columns.inProgress.sort(compareCreated);
-  columns.review.sort(compareCreated);
-  const byDone = (a: BoardCard, b: BoardCard): number => {
-    const left = a.item.done ?? '';
-    const right = b.item.done ?? '';
-    return left !== right ? (left < right ? 1 : -1) : compareCreated(a, b);
-  };
-  columns.done.sort(byDone);
-  columns.olderDone.sort(byDone);
-  return columns;
 }
 
 /** Review всех проектов, без фильтра. */

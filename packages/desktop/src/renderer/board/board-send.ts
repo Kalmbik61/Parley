@@ -13,7 +13,6 @@ import { roomLiveLead } from '../lib/room-lead.js';
 import { sessionRowLabel } from '../lib/participant.js';
 import { folderName } from '../sidebar/sort.js';
 import { workKey } from '../../shared/work-keys.js';
-import { useUiStore } from '../store/ui.js';
 import { ensureId, transferCard } from './board-actions.js';
 import { cardKey } from './board-model.js';
 import type { BoardCard, BoardProject } from './board-model.js';
@@ -22,7 +21,7 @@ import type { BoardBridge } from './board-store.js';
 
 /**
  * Работа нового сеанса: первая активная работа проекта в порядке его путей; у «Входящих» — работа активной вкладки.
- * Общее правило «New session…» и «Delegate…».
+ * Общее правило «Delegate…» и «Run now».
  */
 export function dialogWorkOf(project: BoardProject, entries: readonly WindowWorkEntry[], activeKey: string | null): WindowWorkEntry | null {
   if (project.inbox) return entries.find(entry => entry.map.work.status === 'active' && workKey(entry.projectPath, entry.map.work.id) === activeKey) ?? null;
@@ -61,8 +60,6 @@ export function liveTargets(project: BoardProject, entries: readonly WindowWorkE
 export function cardText(card: BoardCard, id: string): string {
   return boardCardMessage({ id, title: card.item.title, details: card.item.details, project: folderName(card.project.key) });
 }
-
-const itemTextOf = (card: BoardCard): string => [card.item.title, card.item.details].filter(Boolean).join('\n\n');
 
 /** Свежая карточка из стора: ищется по номеру, без номера — по месту и заголовку. `null` — пропала или не в Backlog. */
 function freshBacklogCard(card: BoardCard): BoardCard | null {
@@ -174,27 +171,4 @@ export function scheduleSend(bridge: BoardBridge, card: BoardCard, target: SendT
       },
     },
   });
-}
-
-/**
- * New session… / New room…: карточка получает номер (из «Входящих» сначала переезжает в проект работы) и уходит
- * в диалог письмом. `entry` — работа диалога; диалог показывает только работы с этим путём.
- */
-export async function openCardInDialog(bridge: BoardBridge, card: BoardCard, entry: WindowWorkEntry, kind: 'session' | 'room'): Promise<void> {
-  const fresh = freshBacklogCard(card);
-  if (fresh === null) {
-    toast(S.board.changed);
-    return;
-  }
-  const projectPath = entry.projectPath;
-  try {
-    const { id, version } = fresh.project.inbox ? await transferCard(bridge, fresh, projectPath) : await ensureId(bridge, fresh);
-    const sent = withTargetProject(fresh, projectPath);
-    useUiStore.getState().openNewSessionDialog({ projectPath, workId: entry.map.work.id }, {
-      room: kind === 'room',
-      backlog: { projectPath, id, version, task: cardText(sent, id), itemText: itemTextOf(fresh) },
-    });
-  } catch (error) {
-    await failed(bridge, fresh, error);
-  }
 }

@@ -3,13 +3,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addSession, closeWorkDb, transitionSession, workDb } from '@parley/core';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
+import { addTask } from './add-task.js';
 import { stopApp } from './stop-app.js';
 import { stopHost } from './stop-host.js';
 import { readStoredMapE2E, replaceStoredMapE2E, withoutLettersE2E } from './stored-map.js';
 import { makeTempHome, makeTempProject } from './tmp.js';
 
 /**
- * Диспетчер доски, этап 1, глазами человека в окне 800×500 (спека 2026-12-07, «Что видит человек»; план, задача 1.11).
+ * Диспетчер доски, этап 1, глазами человека во Flow в окне 800×500 (спека 2026-12-07, «Что видит человек»; план, задача 1.11).
  *
  * Настоящий хост и настоящий диспетчер, вместо `claude` — `stub-echo-agent.mjs`. Ускорителя тика нет и в продукт его никто не
  * добавлял: тик диспетчера — раз в 60 с (`BOARD_TICK_MS`), поэтому каждое ожидание тика — до 90 с, а тест главного пути — 420 с.
@@ -102,23 +103,49 @@ test.describe('Диспетчер доски, этап 1, окно 800×500 (с�
   /** Работа и одна карточка Backlog; номер карточки берётся из ответа хоста. */
   async function seed(window: Page): Promise<{ workId: string; cardId: string }> {
     const { workId } = await call<{ workId: string }>(window, 'works.create', { projectPath: project, title: 'e2e-board-dispatch', goal: '' });
-    const snapshot = await call<{ items: Array<{ id: string | null; title: string }> }>(window, 'backlog.add', { projectPath: project, title: CARD_TITLE });
-    const card = snapshot.items.find((item) => item.title === CARD_TITLE);
-    // Карточка без номера получает его перед Delegate (`ensureId`): ждём, что номер уже есть, иначе берём b-001 после первого действия.
-    return { workId, cardId: card?.id ?? 'b-001' };
+    return { workId, cardId: await addTask(window, project, CARD_TITLE) };
+  }
+
+  /** Flow открывается на Overview; проект из файлов он к этому моменту переводит в базу сам. */
+  async function showBoard(window: Page): Promise<void> {
+    await window.locator('[data-sidebar-nav]').getByRole('button', { name: /^Flow/ }).click();
+    await window.locator('[data-flow-section="board"]').click({ timeout: 20_000 });
   }
 
   async function openBoard(window: Page, workId: string): Promise<Locator> {
     const workCard = window.locator(`[data-work-key="${project} ${workId}"]:not([role="tab"])`);
     await expect(workCard).toHaveCount(1, { timeout: 20_000 });
-    await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
-    const card = window.locator('[data-board-card]').filter({ hasText: CARD_TITLE });
+    await showBoard(window);
+    const card = window.locator('article[data-task]').filter({ hasText: CARD_TITLE });
     await expect(card).toBeVisible({ timeout: 20_000 });
     return card;
   }
 
+  const column = (window: Page, title: string): Locator => window.locator(`section[data-flow-column][aria-label="${title}"]`);
+
+  /** Меню задачи — правой кнопкой по карточке; рисуется порталом вне неё. */
+  async function menu(window: Page, card: Locator): Promise<Locator> {
+    await card.click({ button: 'right' });
+    const opened = window.getByRole('menu');
+    await expect(opened).toBeVisible();
+    return opened;
+  }
+
+  async function pick(window: Page, card: Locator, action: string): Promise<void> {
+    await (await menu(window, card)).locator(`[data-card-action="${action}"]`).click();
+  }
+
+  /** Какие пункты есть и каких нет; меню после проверки закрыто. */
+  async function expectMenu(window: Page, card: Locator, present: string[], absent: string[] = []): Promise<void> {
+    const opened = await menu(window, card);
+    for (const action of present) await expect(opened.locator(`[data-card-action="${action}"]`)).toBeVisible();
+    for (const action of absent) await expect(opened.locator(`[data-card-action="${action}"]`)).toHaveCount(0);
+    await window.keyboard.press('Escape');
+    await expect(opened).toHaveCount(0);
+  }
+
   async function delegate(window: Page, card: Locator, shotApp: ElectronApplication | null = null): Promise<void> {
-    await card.locator('[data-card-action="delegate"]').click();
+    await pick(window, card, 'assign');
     const form = window.getByRole('dialog');
     await expect(form.locator('[data-delegate-field="role"]')).toHaveValue('builtin:executor', { timeout: 20_000 });
     await expect(form.locator('[data-delegate-field="provider"]')).toHaveValue('claude', { timeout: 20_000 });
@@ -133,29 +160,27 @@ test.describe('Диспетчер доски, этап 1, окно 800×500 (с�
     const { electronApp, window } = await launch();
     const { workId } = await seed(window);
     const card = await openBoard(window, workId);
-    const line = card.locator('[data-board-dispatch]');
+    const line = card.locator('[data-task-run="waiting"]');
 
-    // 1–2. Delegate…: форма, отсчёт, кнопки Start now и Cancel вместо «Send to…».
-    await expect(card.locator('[data-card-action="send-to"]')).toBeVisible();
+    // 1–2. Assign: форма, отсчёт, в меню Start now и Cancel вместо «Send to…».
+    await expectMenu(window, card, ['send', 'assign']);
     await delegate(window, card, electronApp);
-    await expect(line).toContainText(/^Starts in [12]:\d\d · Executor · Claude$/, { timeout: 20_000 });
-    await expect(card.locator('[data-card-action="dispatch-start-now"]')).toBeVisible();
-    await expect(card.locator('[data-card-action="send-to"]')).toHaveCount(0);
+    await expect(line).toContainText(/Starts in [12]:\d\d · Executor · Claude/, { timeout: 20_000 });
+    await expectMenu(window, card, ['dispatch-start-now', 'dispatch-cancel'], ['send', 'assign']);
     await snapBoth(electronApp, window, 'countdown');
 
     // Cancel: строки нет, «Send to…» вернулась, сессия не создана.
-    await card.locator('[data-card-action="dispatch-cancel"]').click();
-    await expect(card.locator('[data-board-dispatch]')).toHaveCount(0, { timeout: 20_000 });
-    await expect(card.locator('[data-card-action="send-to"]')).toBeVisible();
+    await pick(window, card, 'dispatch-cancel');
+    await expect(card.locator('[data-task-run]')).toHaveCount(0, { timeout: 20_000 });
+    await expectMenu(window, card, ['send', 'assign']);
     const afterCancel = await call<{ entries: Array<{ map: { sessions: unknown[] } }> }>(window, 'works.list', {});
     expect(afterCancel.entries.flatMap((entry) => entry.map.sessions)).toHaveLength(0);
 
-    // 3. Delegate… снова, Start now: карточка в In progress, `From the board · attempt 1 of 3`, сессия слева.
+    // 3. Assign снова, Start now: задача в In progress, `From the board · attempt 1 of 3`, сессия слева.
     await delegate(window, card);
-    await card.locator('[data-card-action="dispatch-start-now"]').click();
-    const running = window.locator('[data-board-card]').filter({ hasText: CARD_TITLE });
-    await expect(running.locator('[data-board-dispatch="running"]')).toHaveText('From the board · attempt 1 of 3', { timeout: TICK_WAIT_MS });
-    await expect(window.locator('section[aria-label="In progress"]').locator('[data-board-card]')).toHaveCount(1);
+    await pick(window, card, 'dispatch-start-now');
+    await expect(card.locator('[data-task-run="running"]')).toContainText('From the board · attempt 1 of 3', { timeout: TICK_WAIT_MS });
+    await expect(column(window, 'In progress').locator('article[data-task]')).toHaveCount(1);
     await expect(window.getByText(/b-\d+ · Executor · bd\d+-1/).first()).toBeVisible({ timeout: 20_000 });
 
     const list = await call<{ entries: Array<{ projectPath: string; map: { work: { id: string }; sessions: Array<{ id: string; label: string }> } }> }>(window, 'works.list', {});
@@ -163,44 +188,43 @@ test.describe('Диспетчер доски, этап 1, окно 800×500 (с�
     const session = entry.map.sessions.find((item) => /Executor/.test(item.label))!;
     expect(session.label).toMatch(/^b-\d+ · Executor · bd\d+-1$/);
 
-    // 6. Итог `failed` записан через ядро: за тик карточка в In progress с `Waits for you: …`, кнопки Keep waiting и Back to backlog.
+    // 6. Итог `failed` записан через ядро: за тик задача в In progress с `Waits for you: …`, в меню Keep waiting.
     const map = readStoredMapE2E(home, project, workId);
     const stored = map.sessions.find((item) => item.id === session.id)!;
     stored.result = 'failed';
     stored.resultAt = new Date().toISOString();
     stored.summary = 'tests do not build';
     replaceStoredMapE2E(home, project, workId, withoutLettersE2E(map));
-    const waiting = window.locator('[data-board-card]').filter({ hasText: CARD_TITLE }).locator('[data-board-dispatch="needs-you"]');
-    await expect(waiting).toHaveText(/^Waits for you: the session reported failed: tests do not build/, { timeout: TICK_WAIT_MS });
-    await expect(window.locator('section[aria-label="In progress"]').locator('[data-board-card]')).toHaveCount(1);
-    const progressCard = window.locator('section[aria-label="In progress"] [data-board-card]');
-    await expect(progressCard.locator('[data-card-action="dispatch-keep-waiting"]')).toBeVisible();
-    await expect(progressCard.locator('[data-card-action="back-visible"]')).toBeVisible();
+    await expect(card.locator('[data-task-run="needs-you"]')).toContainText('Waits for you: the session reported failed: tests do not build', { timeout: TICK_WAIT_MS });
+    await expect(column(window, 'In progress').locator('article[data-task]')).toHaveCount(1);
+    await expectMenu(window, card, ['dispatch-keep-waiting', 'status']);
     // Колонка In progress вторая, и при 800×500 она частью за правым краем доски: прокручиваем её в поле зрения для снимка.
-    await progressCard.scrollIntoViewIfNeeded();
+    await card.scrollIntoViewIfNeeded();
     await snapBoth(electronApp, window, 'needs-you');
 
-    // 7. Сессию закрыли действием окна: за тик карточка вернулась в Backlog с `Failed: …`, Start again и Clear.
+    // 7. Сессию закрыли действием окна: за тик задача вернулась в Backlog с `Failed: …`, Start again и Clear.
     await call(window, 'sessions.close', { ref: { projectPath: entry.projectPath, workId, sessionId: session.id } });
-    const backlog = window.locator('section[aria-label="Backlog"] [data-board-card]');
-    await expect(backlog.locator('[data-board-dispatch="failed"]')).toHaveText(
+    const backlog = column(window, 'Backlog').locator('article[data-task]');
+    await expect(backlog.locator('[data-task-run="failed"]').first()).toContainText(
       'Failed: the session was closed before it handed in the card · attempt 1 of 3', { timeout: TICK_WAIT_MS });
     await expect(backlog.locator('[data-card-action="dispatch-start-again"]')).toBeEnabled();
-    await expect(backlog.locator('[data-card-action="dispatch-clear"]')).toBeVisible();
-    // Доска была прокручена вправо для снимка needs-you: карточка Backlog возвращается в поле зрения целиком, от левого края.
-    await window.locator('section[aria-label="Backlog"]').scrollIntoViewIfNeeded();
+    await expectMenu(window, backlog, ['dispatch-clear']);
+    // Доска была прокручена вправо для снимка needs-you: задача Backlog возвращается в поле зрения целиком, от левого края.
+    await column(window, 'Backlog').scrollIntoViewIfNeeded();
     await backlog.scrollIntoViewIfNeeded();
     await snapBoth(electronApp, window, 'failed');
 
     // Start again: отсчёт снова.
     await backlog.locator('[data-card-action="dispatch-start-again"]').click();
-    await expect(backlog.locator('[data-board-dispatch="waiting"]')).toContainText(/^Starts in [12]:\d\d · Executor · Claude$/, { timeout: 20_000 });
+    await expect(backlog.locator('[data-task-run="waiting"]')).toContainText(/Starts in [12]:\d\d · Executor · Claude/, { timeout: 20_000 });
   });
 
   test('бюджет работы полон: Start now — карточка остаётся в Backlog с `Waits:`, сессия не создана', async () => {
     test.setTimeout(240_000);
     const { window } = await launch();
     const { workId } = await seed(window);
+    // Сперва Flow переводит проект в базу: при живых сессиях он остался бы в файлах.
+    const card = await openBoard(window, workId);
     // Занято workConcurrent слотов: активные сессии без процесса, как в `budget.test.ts`.
     const map = readStoredMapE2E(home, project, workId);
     for (let index = 0; index < WORK_CONCURRENT; index += 1) {
@@ -208,11 +232,10 @@ test.describe('Диспетчер доски, этап 1, окно 800×500 (с�
       transitionSession(map, filler.id, 'active');
     }
     replaceStoredMapE2E(home, project, workId, withoutLettersE2E(map));
-    const card = await openBoard(window, workId);
     await delegate(window, card);
-    await card.locator('[data-card-action="dispatch-start-now"]').click();
-    await expect(card.locator('[data-board-dispatch="waiting"]')).toContainText('Waits: the workspace launch budget is full', { timeout: TICK_WAIT_MS });
-    await expect(window.locator('section[aria-label="In progress"] [data-board-card]')).toHaveCount(0);
+    await pick(window, card, 'dispatch-start-now');
+    await expect(card.locator('[data-task-run="waiting"]')).toContainText('Waits: the workspace launch budget is full', { timeout: TICK_WAIT_MS });
+    await expect(column(window, 'In progress').locator('article[data-task]')).toHaveCount(0);
     const list = await call<{ entries: Array<{ map: { work: { id: string }; sessions: Array<{ label: string }> } }> }>(window, 'works.list', {});
     const sessions = list.entries.find((item) => item.map.work.id === workId)!.map.sessions;
     expect(sessions).toHaveLength(WORK_CONCURRENT);
@@ -242,10 +265,10 @@ test.describe('Диспетчер доски, этап 1, окно 800×500 (с�
 
     const second = await launch();
     const card = await openBoard(second.window, workId);
-    await expect(card.locator('[data-board-dispatch="expired"]')).toHaveText(
+    await expect(card.locator('[data-task-run="expired"]').first()).toContainText(
       'Not started: Parley was closed or the Mac was asleep when it was due', { timeout: TICK_WAIT_MS });
     await expect(card.locator('[data-card-action="dispatch-start-again"]')).toBeVisible();
-    await expect(card.locator('[data-card-action="dispatch-clear"]')).toBeVisible();
+    await expectMenu(second.window, card, ['dispatch-clear']);
     const list = await call<{ entries: Array<{ map: { work: { id: string }; sessions: unknown[] } }> }>(second.window, 'works.list', {});
     expect(list.entries.find((item) => item.map.work.id === workId)!.map.sessions).toHaveLength(0);
   });
@@ -258,7 +281,7 @@ test.describe('Диспетчер доски, этап 1, окно 800×500 (с�
     const card = await openBoard(window, workId);
 
     // 1. Delegate… → Recipe → builtin:debug; состав, строка про free и discussion, чекбокса worktree нет.
-    await card.locator('[data-card-action="delegate"]').click();
+    await pick(window, card, 'assign');
     const form = window.getByRole('dialog');
     await expect(form.locator('[data-delegate-field="role"]')).toHaveValue('builtin:executor', { timeout: 20_000 });
     await form.locator('[data-delegate-mode="recipe"]').click();
@@ -273,12 +296,12 @@ test.describe('Диспетчер доски, этап 1, окно 800×500 (с�
     await snapBoth(electronApp, window, 'recipe-form');
     await form.locator('[data-card-action="delegate-go"]').click();
     await expect(form).toHaveCount(0, { timeout: 20_000 });
-    await expect(card.locator('[data-board-dispatch]')).toContainText(new RegExp(`^Starts in [12]:\\d\\d · ${recipeName} · Claude$`), { timeout: 20_000 });
+    await expect(card.locator('[data-task-run="waiting"]')).toContainText(new RegExp(`Starts in [12]:\\d\\d · ${recipeName} · Claude`), { timeout: 20_000 });
 
     // 2. Start now: карточка в In progress, цель — комната, `From the board · attempt 1 of 3`.
-    await card.locator('[data-card-action="dispatch-start-now"]').click();
-    const running = window.locator('section[aria-label="In progress"] [data-board-card]');
-    await expect(running.locator('[data-board-dispatch="running"]')).toHaveText('From the board · attempt 1 of 3', { timeout: TICK_WAIT_MS });
+    await pick(window, card, 'dispatch-start-now');
+    const running = column(window, 'In progress').locator('article[data-task]');
+    await expect(running.locator('[data-task-run="running"]')).toContainText('From the board · attempt 1 of 3', { timeout: TICK_WAIT_MS });
     const stored = readStoredMapE2E(home, project, workId);
     expect(stored.rooms).toHaveLength(1);
     const room = stored.rooms[0]!;
@@ -296,8 +319,8 @@ test.describe('Диспетчер доски, этап 1, окно 800×500 (с�
     await window.getByText(room.title).first().click();
     await expect(window.getByText(/^Started from board card b-\d+ with recipe /)).toBeVisible({ timeout: 20_000 });
     await expect(window.getByRole('button', { name: recipeName, exact: true })).toHaveAttribute('title', `Recipe: ${recipeName} · started from a board card`);
-    await window.locator('[data-sidebar-nav]').getByRole('button', { name: 'Flow', exact: true }).click();
-    const runningCard = window.locator('section[aria-label="In progress"] [data-board-card]');
+    await showBoard(window);
+    const runningCard = column(window, 'In progress').locator('article[data-task]');
     await expect(runningCard).toBeVisible();
     await runningCard.scrollIntoViewIfNeeded();
     await snapBoth(electronApp, window, 'recipe-running');
@@ -307,15 +330,15 @@ test.describe('Диспетчер доски, этап 1, окно 800×500 (с�
     const target = withDecision.rooms.find((item) => item.id === room.id)!;
     target.proposal = { id: 'p-01', kind: 'decision', from: target.lead ?? withDecision.sessions[0]!.id, text: 'Ship it?', rev: 0, at: new Date().toISOString() };
     replaceStoredMapE2E(home, project, workId, withoutLettersE2E(withDecision));
-    await expect(runningCard.locator('[data-board-dispatch="running"]')).toHaveText("Waits for you: the room's decision", { timeout: 20_000 });
+    await expect(runningCard.locator('[data-task-run="running"]')).toContainText("Waits for you: the room's decision", { timeout: 20_000 });
 
     // 4. Комната в архив действием окна (`rooms.archive`, сессии остаются): за тик карточка в Backlog с `Failed: the room was archived`.
     await call(window, 'rooms.archive', { projectPath: project, workId, roomId: room.id, stopSessions: false });
-    const backlog = window.locator('section[aria-label="Backlog"] [data-board-card]');
-    await expect(backlog.locator('[data-board-dispatch="failed"]')).toHaveText('Failed: the room was archived', { timeout: TICK_WAIT_MS });
+    const backlog = column(window, 'Backlog').locator('article[data-task]');
+    await expect(backlog.locator('[data-task-run="failed"]').first()).toContainText('Failed: the room was archived', { timeout: TICK_WAIT_MS });
     await expect(backlog.locator('[data-card-action="dispatch-start-again"]')).toBeEnabled();
-    await expect(backlog.locator('[data-card-action="dispatch-clear"]')).toBeVisible();
-    await window.locator('section[aria-label="Backlog"]').scrollIntoViewIfNeeded();
+    await expectMenu(window, backlog, ['dispatch-clear']);
+    await column(window, 'Backlog').scrollIntoViewIfNeeded();
     await backlog.scrollIntoViewIfNeeded();
     await snapBoth(electronApp, window, 'recipe-failed');
     const after = readStoredMapE2E(home, project, workId);

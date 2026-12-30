@@ -173,6 +173,8 @@ test.describe('Агент own под общей песочницей (сквоз
     await expect(run.locator('[data-run-own-copy]')).toHaveText('Works in a separate copy of the project');
     await start.click();
     await window.getByRole('button', { name: 'Open board', exact: true }).click({ timeout: 20_000 });
+    // Flow открывается на Overview, проверки идут по доске.
+    await window.locator('[data-flow-section="board"]').click({ timeout: 20_000 });
     let row: DispatchView | undefined;
     await expect.poll(async () => {
       row = (await call<DispatchView[]>(window, 'board.dispatch.list', { projectPath: project })).find(item => item.trigger === 'run');
@@ -198,7 +200,7 @@ test.describe('Агент own под общей песочницей (сквоз
     await writeFile(path.join(copy, '.parley-tmp', 'stub-gate'), 'done');
 
     const branch = `agent/${row.cardId}-1`;
-    const card = window.locator(`section[aria-label="Review"] [data-board-card="${row.cardId}"]`);
+    const card = window.locator(`section[data-flow-column][aria-label="Review"] article[data-task="${row.cardId}"]`);
     await expect(card).toBeVisible({ timeout: 60_000 });
     await expect(card.locator('[data-board-branch-name]')).toHaveText(branch, { timeout: 30_000 });
     await expect(card.locator('[data-board-branch="branch"]')).toContainText('1 file changed');
@@ -217,8 +219,8 @@ test.describe('Агент own под общей песочницей (сквоз
     const row = await runFromForm(window, 'Write a note that will fail');
     await writeFile(path.join(await copyOf(workDir), '.parley-tmp', 'stub-gate'), 'fail');
 
-    const card = window.locator(`section[aria-label="Backlog"] [data-board-card="${row.cardId}"]`);
-    const line = card.locator('[data-board-dispatch="failed"]');
+    const card = window.locator(`section[data-flow-column][aria-label="Backlog"] article[data-task="${row.cardId}"]`);
+    const line = card.locator('[data-task-run="failed"]');
     await expect(line).toHaveText(`Failed: the agent CLI stopped with exit code 3 before it handed in the work: ${CLI_LINE} · attempt 1 of 3`, { timeout: 60_000 });
     await expect(line.locator('[title]')).toHaveAttribute('title', /request 42/);
     await expect(line.locator('b')).toHaveCount(0);
@@ -235,8 +237,9 @@ test.describe('Агент own под общей песочницей (сквоз
     await expect.poll(async () => (await call<DispatchView[]>(russian, 'board.dispatch.list', { projectPath: project }).catch(() => []))[0]?.detail, { timeout: 30_000 })
       .toBe(`CLI агента вышел с кодом 3, не сдав работу: ${CLI_LINE}`);
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: 800, height: 500 }));
-    const russianCard = russian.locator(`[data-board-card="${row.cardId}"]`);
-    await expect(russianCard.locator('[data-board-dispatch="failed"]')).toContainText('Сбой: CLI агента вышел с кодом 3', { timeout: 30_000 });
+    await russian.locator('[data-flow-section="board"]').click({ timeout: 30_000 });
+    const russianCard = russian.locator(`article[data-task="${row.cardId}"]`);
+    await expect(russianCard.locator('[data-task-run="failed"]')).toContainText('Сбой: CLI агента вышел с кодом 3', { timeout: 30_000 });
     await snap(russian, 'failed-card-ru', russianCard);
   });
 });

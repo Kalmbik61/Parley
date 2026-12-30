@@ -1,3 +1,4 @@
+import type { TaskTransitions } from '../backlog/task-transition.js';
 import { hostText } from '../host-text.js';
 import {
   createWork,
@@ -66,10 +67,14 @@ export function worksMailState(works: WorksService): AnyHandler {
   };
 }
 
-export const worksCreate: Handler<'works.create'> = async (params) => {
-  const map = await createWork(params.projectPath, { title: params.title, goal: params.goal });
-  return { workId: map.work.id };
-};
+/** Задачи проекта уходят в базу до ответа: первый запуск займёт карточку, и перевод ждал бы его конца. */
+export function createWorksCreate(transitions?: Pick<TaskTransitions, 'moveToDb'>): Handler<'works.create'> {
+  return async (params) => {
+    const map = await createWork(params.projectPath, { title: params.title, goal: params.goal });
+    await transitions?.moveToDb([params.projectPath]);
+    return { workId: map.work.id };
+  };
+}
 
 export function createWorksDelete(history?: Pick<HistoryService, 'removeWork'>): Handler<'works.delete'> {
   return async (params) => {

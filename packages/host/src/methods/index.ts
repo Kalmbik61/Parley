@@ -117,7 +117,7 @@ import { settingsGet, settingsSet } from './settings.js';
 import { createSwarmsCreate, swarmsCancel, swarmsSeen } from './swarms.js';
 import { createWakeHandlers } from './wake.js';
 import { createWorktreesHandlers } from './worktrees.js';
-import { worksCreate, createWorksDelete, worksList, worksMailState, worksSync, worksRename, worksSetCloseFinished, worksSetStatus } from './works.js';
+import { createWorksCreate, createWorksDelete, worksList, worksMailState, worksSync, worksRename, worksSetCloseFinished, worksSetStatus } from './works.js';
 
 export interface MethodDeps {
   mcpOAuth?: McpOAuthService;
@@ -383,7 +383,7 @@ export function createHostHandlers(deps: MethodDeps): HostHandlers {
     'context.messages': contextMessages as AnyHandler,
     'context.letter': contextLetter as AnyHandler,
     'context.text': contextText as AnyHandler,
-    'works.create': worksCreate as AnyHandler,
+    'works.create': createWorksCreate(deps.taskTransitions) as AnyHandler,
     'works.delete': createWorksDelete(deps.history) as AnyHandler,
     'works.rename': worksRename as AnyHandler,
     'works.setStatus': worksSetStatus as AnyHandler,

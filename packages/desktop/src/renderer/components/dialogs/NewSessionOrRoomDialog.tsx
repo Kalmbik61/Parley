@@ -90,7 +90,6 @@ import {
   teamStartFits,
   type ResourceLimits,
 } from '@parley/core/resource-policy';
-import type { BacklogMethodParams } from '@parley/protocol';
 import type { ParleyBridge } from '../../../shared/bridge.js';
 import { providerName, S } from '../../../shared/strings.js';
 import { useLayoutStore } from '../../layout/store.js';
@@ -98,13 +97,11 @@ import { cn } from '../../lib/cn.js';
 import { openWhenListed } from '../../lib/open-when-listed.js';
 import { workTitleText } from '../../lib/participant.js';
 import { workKey } from '../../lib/tree-order.js';
-import type { BacklogTakeContext } from '../../store/ui.js';
 import { useUiStore } from '../../store/ui.js';
 import { useWorksStore, listedWorks } from '../../store/works.js';
 import { Button } from '../../ui/button.js';
 import { Checkbox } from '../../ui/checkbox.js';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '../../ui/dialog.js';
-import { Textarea } from '../../ui/textarea.js';
 import { Input } from '../../ui/input.js';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select.js';
 import { Switch } from '../../ui/switch.js';
@@ -134,8 +131,6 @@ export interface NewSessionOrRoomDialogProps {
   work: { projectPath: string; workId: string } | null;
   /** «New room»: диалог открывается сразу с двумя агентами. */
   room: boolean;
-  backlog?: BacklogTakeContext | null;
-  onCreated?(target: BacklogMethodParams<'backlog.take'>['target']): Promise<void>;
   onOpenChange: (open: boolean) => void;
 }
 
@@ -149,7 +144,7 @@ function projectName(projectPath: string): string {
 
 const keyOf = (entry: WindowWorkEntry): string => workKey(entry.projectPath, entry.map.work.id);
 
-export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = null, onCreated, onOpenChange }: NewSessionOrRoomDialogProps): JSX.Element {
+export function NewSessionOrRoomDialog({ open, bridge, work, room, onOpenChange }: NewSessionOrRoomDialogProps): JSX.Element {
   const preset = useUiStore((state) => state.dialogs.newSession.preset);
   const entries = useWorksStore((state) => state.entries);
   const activeWorkKey = useLayoutStore((state) => state.activeWorkKey);
@@ -161,8 +156,6 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
    */
   const [workChoice, setWorkChoice] = useState<string | null>(null);
   const [name, setName] = useState('');
-  const [task, setTask] = useState('');
-  const [createdTarget, setCreatedTarget] = useState<BacklogMethodParams<'backlog.take'>['target'] | null>(null);
   const { agents, setAgents, replaceAgents, resetAgents, updateAgent, addAgent, removeAgent } = useAgentRows(room ? 2 : 1, 1);
   const [leadKey, setLeadKey] = useState(1);
   /** «Put them in a room»: при двух агентах и больше включён по умолчанию; выключен — отдельные сессии без комнаты. */
@@ -207,7 +200,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
   // открытого): форма начинается заново, и запуск прежней, если он ещё идёт, больше не нужен.
   useEffect(() => {
     if (launchRef.current !== null) launchRef.current.cancelled = true;
-  }, [open, room, work, backlog, preset]);
+  }, [open, room, work, preset]);
 
   // Каждое открытие — с чистой формой и составом по умолчанию: один агент, а «New room» — два. Сброс — до отрисовки
   // (`useLayoutEffect`): в `useEffect` он шёл после неё, и диалог успевал показаться с названием и агентами прошлого открытия.
@@ -219,7 +212,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
     }
     setLeadKey(1);
     setInRoom(true);
-    setName(''); setTask(backlog?.task ?? ''); setCreatedTarget(null);
+    setName('');
     setWorkChoice(work === null ? null : workKey(work.projectPath, work.workId));
     setWorktree(false);
     setLean(false);
@@ -231,7 +224,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
     setError(null);
     setBusy(false);
     setProviderCard(null);
-  }, [open, room, work, backlog, preset]);
+  }, [open, room, work, preset]);
 
   const { providers, providersLoading, providersError, providersRef, providersReady, reloadProviders, defaultId } = useDialogProviders(open, bridge, setAgents);
 
@@ -260,7 +253,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
 
   // Работа диалога: выбор человека или та, для которой открыли, иначе активная, иначе первая из активных (не активной,
   // `done` и архивной работе новая сессия не нужна — в списке их нет).
-  const activeWorks = listedWorks(entries).filter((entry) => entry.map.work.status === 'active' && (!backlog || entry.projectPath === backlog.projectPath));
+  const activeWorks = listedWorks(entries).filter((entry) => entry.map.work.status === 'active');
   const has = (key: string | null): key is string => key !== null && activeWorks.some((entry) => keyOf(entry) === key);
   const firstKey = activeWorks[0] === undefined ? null : keyOf(activeWorks[0]);
   const selectedKey = has(workChoice) ? workChoice : has(activeWorkKey) ? activeWorkKey : firstKey;
@@ -312,7 +305,7 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
   /** После первой попытки кнопка называется «Retry»: повторяются только не запущенные. */
   const retrying = Object.keys(results).length > 0;
   /** Общие поля и состав заперты, как только хоть одна сессия запущена: она уже принадлежит этой работе. */
-  const groupLocked = busy || anyStarted || createdTarget !== null;
+  const groupLocked = busy || anyStarted;
 
   const allWorktree = agents.every((row) => wantsWorktree(row, worktree));
 
@@ -374,14 +367,6 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
   const submit = async (): Promise<void> => {
     // Второй клик по «Retry» или «Create room» приходит уже на выключенную кнопку: `busy` включается до него.
     if (busy) return;
-    if (createdTarget !== null) {
-      setBusy(true); setError(null);
-      const retry = { cancelled: false }; launchRef.current = retry;
-      try { await onCreated?.(createdTarget); if (!retry.cancelled) finish(); }
-      catch { if (!retry.cancelled) setError(S.backlog.markFailed); }
-      finally { if (launchRef.current === retry) launchRef.current = null; if (!retry.cancelled) setBusy(false); }
-      return;
-    }
     if (!providersReady.current) return;
     if (selected === null) {
       setError(S.dialogs.newSession.selectWorkRequired);
@@ -414,11 +399,10 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
         worktreeAvailable,
         // Одиночная сессия несёт название из поля; остальные — пустой ярлык, хост даст им имя по номеру.
         label: multi ? '' : name.trim(),
-        task: backlog ? task : '',
+        task: '',
         // Участники комнаты — по настройке (хост её не отдал — решает сам), сессии без комнаты — только с галочкой.
         // Скрытый чекбокс (leanAgents === null) не отправляет прежнюю галочку.
         lean: roomMode ? roomLean : lean && leanAgents !== null ? true : null,
-        logFailures: !backlog,
         isCancelled: () => launch.cancelled,
         pinProvider: (key, provider) => updateAgent(key, { provider }),
         reportResults: setResults,
@@ -440,11 +424,6 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
       if (!roomMode) {
         // Открывается вкладка первой из созданных сессий.
         openWhenListed(target.projectPath, target.workId, { kind: 'session', sessionId: sessionIds[0] ?? '' }, pendingRef.current);
-        if (backlog) {
-          const createdSession = { ...target, sessionId: sessionIds[0] ?? '' }; setCreatedTarget(createdSession);
-          try { await onCreated?.(createdSession); } catch { if (!launch.cancelled) setError(S.backlog.markFailed); return; }
-          if (launch.cancelled) return;
-        }
         finish();
         return;
       }
@@ -458,7 +437,6 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
         lead: leadResult?.status === 'started' ? leadResult.sessionId : (sessionIds[0] ?? ''),
         mode,
         recipeId,
-        logFailures: !backlog,
         isCancelled: () => launch.cancelled,
       });
       if (created.kind === 'stopped') return;
@@ -467,11 +445,6 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
         return;
       }
       openWhenListed(target.projectPath, target.workId, { kind: 'room', roomId: created.roomId }, pendingRef.current);
-      if (backlog) {
-        const createdRoomTarget = { ...target, roomId: created.roomId }; setCreatedTarget(createdRoomTarget);
-        try { await onCreated?.(createdRoomTarget); } catch { if (!launch.cancelled) setError(S.backlog.markFailed); return; }
-        if (launch.cancelled) return;
-      }
       finish();
     } finally {
       if (launchRef.current === launch) launchRef.current = null;
@@ -587,8 +560,6 @@ export function NewSessionOrRoomDialog({ open, bridge, work, room, backlog = nul
             ) : null}
           </div>
 
-          {backlog && <label>{S.backlog.task}<Textarea aria-label={S.backlog.task} value={task} disabled={groupLocked}
-            onChange={event => setTask(event.target.value)} /></label>}
           <AgentRowsEditor
             guestLayout={!multi}
             agents={agents}

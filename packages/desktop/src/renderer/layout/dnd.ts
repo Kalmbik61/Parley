@@ -83,27 +83,9 @@ export type DropTargetData = { workKey: string } & (
   | ComposerTarget // поле ввода комнаты или Chat
 );
 
-/** Доска общая для работ: бросок принимается только от проекта с активным правилом. */
-export interface BoardRuleDropData {
-  kind: 'board-rule';
-  projectPaths: readonly string[];
-}
-
 /** Колонка доски задач (`flow/FlowDrag`). */
 const isFlowColumn = (data: unknown): data is { kind: 'flow-column'; projectPath: string } =>
   typeof data === 'object' && data !== null && (data as { kind?: unknown }).kind === 'flow-column';
-
-function isBoardRuleTarget(data: unknown): data is BoardRuleDropData {
-  return typeof data === 'object' && data !== null && 'kind' in data && data.kind === 'board-rule'
-    && 'projectPaths' in data && Array.isArray(data.projectPaths);
-}
-
-export function boardRuleCardFromDragEnd(event: DragEndEvent, targetId: string): Extract<DragItem, { kind: 'card' }> | null {
-  if (event.over?.id !== targetId) return null;
-  const data: unknown = event.over.data.current;
-  const item = dragItemOf(event.active.data.current);
-  return item?.kind === 'card' && isBoardRuleTarget(data) && data.projectPaths.includes(item.projectPath) ? item : null;
-}
 
 /**
  * Id для @dnd-kit — с ключом работы: у трёх работ LRU droppable смонтированы
@@ -255,26 +237,19 @@ export function layoutCollision(
     const isCard = item?.kind === 'card';
     const takesSidebar = item?.kind === 'session' || isCard;
 
-    const hits: { container: DroppableContainer; data: DropTargetData | BoardRuleDropData; area: number }[] = [];
+    const hits: { container: DroppableContainer; data: DropTargetData; area: number }[] = [];
     for (const container of droppableContainers) {
       if (container.disabled) continue;
       const data: unknown = container.data.current;
       if (isFlowColumn(data)) {
         const rect = droppableRects.get(container.id);
         if (item?.kind === 'card' && item.flow !== undefined && data.projectPath === item.projectPath && rect !== undefined && contains(rect, point)) {
-          hits.push({ container, data: data as unknown as BoardRuleDropData, area: rect.width * rect.height });
+          hits.push({ container, data: data as unknown as DropTargetData, area: rect.width * rect.height });
         }
         continue;
       }
       // Карточка задачи вне Backlog уже кем-то занята или сделана: ей некуда, кроме колонок доски.
       if (item?.kind === 'card' && item.flow !== undefined && item.flow.column !== 'backlog') continue;
-      if (isBoardRuleTarget(data)) {
-        const rect = droppableRects.get(container.id);
-        if (isCard && data.projectPaths.includes(item.projectPath) && rect !== undefined && contains(rect, point)) {
-          hits.push({ container, data, area: rect.width * rect.height });
-        }
-        continue;
-      }
       if (activeWorkKey === null || !isDropTarget(data)) continue;
       const sidebarRow = data.kind === 'session-row' || data.kind === 'room-row';
       // Строки сайдбара карточки доски — любой работы; остальное — только активной.
