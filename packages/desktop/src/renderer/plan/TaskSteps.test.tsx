@@ -14,6 +14,7 @@ import { createFakeBridge } from '../test-utils/fake-bridge.js';
 import { makeActivity, makeSession, makeWork } from '../test-utils/work-fixtures.js';
 import { PlanPanel } from './PlanPanel.js';
 import { PlanToggle } from './PlanToggle.js';
+import { parallelRuns } from './TaskSteps.js';
 
 vi.mock('../lib/feed-view.js', async (original) => ({
   ...(await original<typeof import('../lib/feed-view.js')>()),
@@ -105,7 +106,8 @@ describe('план с заданиями', () => {
     expect(text('5')).toContain('Subscription limit');
     expect(text('6')).toContain('Handed in, S01 is checking');
     expect(text('7')).toContain('Queued');
-    expect(text('8')).toContain('starting…');
+    expect(text('8')).toContain('Starting…');
+    expect(within(row('8')).getByText(', starting…')).toBeTruthy();
     expect(text('9')).toContain('Session stopped. The changes stayed in the project folder.');
     expect(text('10')).toContain('This session is doing it');
     expect(text('12')).toContain('This session will do it.Waits for11');
@@ -122,6 +124,12 @@ describe('план с заданиями', () => {
     publish('s-01', { plan: planOf([item('1', { status: 'completed' }), item('2'), item('3', { after: ['1'] }), item('4', { after: ['3'] })]) });
     rerender(panelOf());
     expect(within(panel()).queryByText('Can run at the same time')).toBeNull();
+  });
+
+  it('50 шагов, где каждый ждёт всех предыдущих, — по одной ветке и без зависания', () => {
+    const items = Array.from({ length: 50 }, (_, index) => item(String(index + 1), { after: Array.from({ length: index }, (__, dep) => String(dep + 1)) }));
+    const runs = parallelRuns(items.map((step) => ({ item: step, state: 'blocked', executor: null, pendingAfter: [], reason: null })));
+    expect(runs).toHaveLength(50);
   });
 
   it('номера в «Ждёт» и отрезки полосы переходят к шагу и подсвечивают его', () => {

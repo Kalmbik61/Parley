@@ -284,6 +284,7 @@ const en = {
       queued: 'queued',
       queuedLine: 'Queued',
       launching: 'starting…',
+      launchingLine: 'Starting…',
       waiting: 'waiting for your answer',
       waitingLine: 'Waiting for your answer',
       stopped: 'stopped',
@@ -1560,7 +1561,7 @@ const ru = {
     you: 'Нужны вы', needsYou: 'нужны вы',
     state: {
       done: 'сделано', failed: 'не вышло', submitted: (tag) => `сдан, проверяет ${tag}`,
-      queued: 'в очереди', queuedLine: 'В очереди', launching: 'запускается…',
+      queued: 'в очереди', queuedLine: 'В очереди', launching: 'запускается…', launchingLine: 'Запускается…',
       waiting: 'ждёт вашего ответа', waitingLine: 'Ждёт вашего ответа', stopped: 'остановлен', working: 'в работе',
       own: 'делает эта сессия', ownLine: 'Делает эта сессия', blocked: 'ждёт другие шаги', ready: 'можно запускать',
       planned: 'сделает эта сессия',

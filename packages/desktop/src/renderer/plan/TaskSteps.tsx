@@ -119,12 +119,16 @@ export function TaskBar({ steps, hostId, onJump }: { steps: PlanSteps['steps']; 
 
 /** Соседние шаги, которые не ждут друг друга ни прямо, ни через другие, — одна ветка. */
 export function parallelRuns(steps: PlanSteps['steps']): PlanSteps['steps'][] {
-  const after = new Map(steps.map(({ item }) => [item.id, item.after ?? []]));
-  const needs = (from: string | null, id: string | null): boolean => (after.get(from) ?? []).some((a) => a === id || needs(a, id));
+  // Ссылаются только вверх по списку, поэтому предки каждого шага собираются за один проход: обход по цепочкам
+  // удваивал бы время с каждым шагом.
+  const ancestors = new Map<string | null, Set<string>>();
+  for (const { item } of steps) {
+    ancestors.set(item.id, new Set((item.after ?? []).flatMap((dep) => [dep, ...(ancestors.get(dep) ?? [])])));
+  }
   const runs: PlanSteps['steps'][] = [];
   for (const step of steps) {
     const last = runs[runs.length - 1];
-    if (last !== undefined && last.every((other) => !needs(step.item.id, other.item.id))) last.push(step);
+    if (last !== undefined && last.every((other) => !ancestors.get(step.item.id)!.has(other.item.id!))) last.push(step);
     else runs.push([step]);
   }
   return runs;
@@ -273,7 +277,7 @@ function TaskStep({ step, all, live, hostRef, hostWorking, branch, first, last, 
         <div className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere] empty:hidden">
           {state === 'own' ? <p className="text-foreground">{S.planPanel.state.ownLine}</p> : null}
           {state === 'queued' ? <p>{S.planPanel.state.queuedLine}</p> : null}
-          {state === 'launching' ? <p>{S.planPanel.state.launching}</p> : null}
+          {state === 'launching' ? <p>{S.planPanel.state.launchingLine}</p> : null}
           {state === 'waiting' ? <p className="text-accent-800">{S.planPanel.state.waitingLine}</p> : null}
           {state === 'failed' && reason !== null ? <p className="text-accent-800">{reason}</p> : null}
           {state === 'stopped' ? <p className="text-accent-800">{S.planPanel.stoppedLine(copy)}</p> : null}
