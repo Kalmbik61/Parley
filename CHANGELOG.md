@@ -6,6 +6,18 @@ All notable changes to Parley are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- **Hand parts of a session plan to other sessions.** An agent in a session you started can give
+  plan steps a task, the steps they wait for and a suggested agent. The panel shows where each step
+  stands: waiting for other steps, ready, in progress, waiting for your answer, handed in and being
+  checked, done, failed or stopped.
+- **Launch a step from the plan.** Pick the agent, model and effort, choose whether it gets its own
+  copy of the project, adjust the task and start it. A step that still waits for other steps cannot
+  be launched, and a failed or stopped one can be launched again. From the step you can open its
+  session, also after it has finished and closed, or stop it. What you typed in the launch form
+  stays there while you look elsewhere in the window.
+
 ### Changed
 
 - **The session plan now sits beside its chat.** A button in the chat toolbar shows the progress of
