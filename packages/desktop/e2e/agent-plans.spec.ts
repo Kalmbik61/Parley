@@ -1,4 +1,4 @@
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -97,6 +97,7 @@ test('план из журнала доходит до карточки комн
         PARLEY_SKIP_VERSION_PROBE: '1', // Personal plans remain usable without Chat support.
         PARLEY_CLAUDE_PROJECTS_DIR: claudeRoot,
         PARLEY_CODEX_SESSIONS_DIR: codexRoot,
+        QWEN_HOME: path.join(home, 'qwen'), // Иначе хост читает настоящую историю Qwen.
         PARLEY_CLAUDE_BIN: path.resolve(dirname, 'stub-echo-agent.mjs'),
         PARLEY_CODEX_BIN: path.resolve(dirname, 'stub-codex-agent.mjs'),
         PARLEY_TERMINAL_RENDERER: 'dom',
@@ -177,6 +178,13 @@ test('план из журнала доходит до карточки комн
       },
     ];
     replaceStoredMapE2E(home, project, workId, withoutLettersE2E(map));
+    // Запись, сделанную до построения индекса, хост не увидит: первый проход по файлам уже прошёл, а слежки ещё нет.
+    await expect
+      .poll(() => readFile(path.join(home, 'host', 'host.log'), 'utf8').catch(() => ''), {
+        timeout: 60_000,
+        message: 'хост не построил индекс журналов Claude и Codex за 60 с',
+      })
+      .toContain('индекс логов провайдера построен');
     const claudeFile = path.join(claudeRoot, '-fixture', `${nativeIds[0]}.jsonl`);
     await writeFile(claudeFile, claudePlan(nativeIds[0]!, project));
     await writeFile(
@@ -218,8 +226,12 @@ test('план из журнала доходит до карточки комн
     await expect(card).toContainText('Ledger step 2', { timeout: 30_000 });
     await expect(card.getByRole('button', { name: '1/3', exact: true })).toBeVisible();
     // Codex в фикстуре простаивает: строки с названием шага у его карточки нет, оно видно в подсказке хода плана.
-    await window.locator(`[data-participant="${members[2]}"]`).getByRole('button', { name: '0/1', exact: true }).hover();
-    await expect(window.getByText('Codex ledger check', { exact: true }).first()).toBeVisible();
+    // Пока карточки выше получают свои планы, кнопка уезжает из-под неподвижного курсора и подсказка не открывается: наводим заново.
+    await expect(async () => {
+      await window.mouse.move(0, 0);
+      await window.locator(`[data-participant="${members[2]}"]`).getByRole('button', { name: '0/1', exact: true }).hover();
+      await expect(window.getByText('Codex ledger check', { exact: true }).first()).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 20_000 });
     await window.mouse.move(0, 0);
     await card.getByRole('button', { name: '1/3', exact: true }).hover();
     await expect(window.getByText(description, { exact: true }).first()).toBeVisible();
