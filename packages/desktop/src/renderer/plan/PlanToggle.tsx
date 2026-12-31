@@ -30,7 +30,7 @@ export function PlanToggle({ workKey, sessionRef }: { workKey: string; sessionRe
       className="shrink-0 gap-1"
     >
       <ListChecks className="size-3.5" aria-hidden="true" />
-      {summary === null ? null : <span className="font-mono text-[11px] tabular-nums">{`${summary.done}/${summary.total}`}</span>}
+      {summary === null ? null : <span data-plan-count className="font-mono text-[11px] tabular-nums">{`${summary.done}/${summary.total}`}</span>}
     </Toggle>
   );
 }

@@ -172,6 +172,7 @@ describe('PlanPanel — пустое состояние', () => {
     renderHost();
     fireEvent.click(toggle());
     expect(within(panel()).getByText('No plan yet')).toBeTruthy();
+    expect(panel().textContent).not.toContain('You can also ask');
     expect(within(panel()).queryByRole('button', { name: 'Ask for a plan' })).toBeNull();
   });
 });
@@ -230,6 +231,18 @@ describe('PlanPanel — место рядом с видом', () => {
     const focusable = target().closest<HTMLElement>('[tabindex], button, a[href], textarea, input');
     if (focusable === null) (document.activeElement as HTMLElement | null)?.blur();
     else focusable.focus();
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(screen.queryByTestId('plan-panel')).toBeNull();
+  });
+
+  it('узкий → широкий: фокус с пропавшей «Back to chat» переходит на тело панели, Escape закрывает', () => {
+    setUp({ items: steps(1, 2) });
+    renderHost();
+    setViewWidth(500);
+    fireEvent.click(toggle());
+    expect(document.activeElement).toBe(within(panel()).getByRole('button', { name: 'Back to chat' }));
+    setViewWidth(1200);
+    expect(panel().contains(document.activeElement)).toBe(true);
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     expect(screen.queryByTestId('plan-panel')).toBeNull();
   });

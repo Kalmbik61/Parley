@@ -99,7 +99,7 @@ export function KimiConfigMenu({ bridge, sessionRef, disabledReason }: {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild disabled={busy}>
-        <Button type="button" size="xs" variant="outline" className="min-w-0 max-w-[40%] shrink"
+        <Button type="button" size="xs" variant="outline" className="min-w-0 max-w-[40cqw] shrink"
           aria-label={S.chat.kimi.settings(label)} title={label}>
           <span className="min-w-0 truncate">{label}</span>
           <ChevronDown className="size-3 shrink-0" aria-hidden="true" />

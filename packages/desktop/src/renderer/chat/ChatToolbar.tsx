@@ -16,10 +16,12 @@ import { useFeedUnavailableReason } from '../lib/feed-view.js';
  * сессии, как в строке сайдбара (`sessionRowLabel`); длинный обрезается многоточием с полным текстом в подсказке и
  * занимает только свободное место между соседями: где осмысленному куску места нет, плашки нет (ярлык виден во вкладке).
  *
- * Узкий вид (рядом с панелью плана или браузера остаётся от 240 px): сегмент слева и группа действий справа видны всегда,
- * уступает только середина — сначала расход и плашка, затем чипы, последними режим и модель. Пороги — контейнерные запросы
- * к шапке (`@container/toolbar`); чип, которому не хватило ширины, уходит на невидимую вторую строку целиком. Исключение —
- * кнопка работающих агентов: она остаётся значком.
+ * Шапка вида уже 640 px (рядом с панелью плана или браузера остаётся от 240): сегмент слева и группа действий справа не
+ * сжимаются, чипы уходят по списку `display: none` (контейнерные запросы к `@container/toolbar`), а значит и из порядка Tab.
+ * Уже 640 — расход, плашка, ветка, статус CLI; уже 480 — роль, рой, контекст, модель, настройки; уже 340 — режим. Кнопка
+ * работающих агентов и чип процессов остаются всегда (из них останавливают работу): уже 800 — значком с числом. Если они
+ * не помещаются вместе с краями, сжимаются подписи краёв, последней уходит «поделиться». То, что всё же не влезло,
+ * обрезается внутри середины и на правые кнопки не ложится.
  *
  * Левее подписи, после чипа роли, — чип ветки сессии (`BranchChip`): у worktree её ветка, у клона ветка клона, у сессии в
  * папке проекта — живая ветка проекта (`useWorksStore().branches`). Значок красится слотом базы, как в сайдбаре
@@ -47,6 +49,7 @@ import { workKey as keyOf } from '../lib/tree-order.js';
 import { updateTab, findTab } from '../layout/tree.js';
 import { PanelToggle } from '../browser/panel/PanelToggle.js';
 import { PlanToggle } from '../plan/PlanToggle.js';
+import { cn } from '../lib/cn.js';
 import { Button } from '../ui/button.js';
 import {
   DropdownMenu,
@@ -61,6 +64,7 @@ import { ToggleGroup, ToggleGroupItem } from '../ui/toggle-group.js';
 import { MicButton } from '../voice/MicButton.js';
 import { SessionProcessesChip } from './SessionProcessesChip.js';
 import { SessionUsageChip } from './SessionUsageChip.js';
+import { COMPACT_CHIP } from './compact-chip.js';
 import { ShareButton } from './ShareButton.js';
 
 /** Высота тулбара: на столько поверхность терминала опускается под ним. */
@@ -171,9 +175,15 @@ export interface ChatToolbarProps {
   compactingInComposer?: boolean;
 }
 
-/** В самой узкой шапке у сегмента остаются значки: текст нулевого кегля не виден, но читается вслух. */
-const ITEM = 'h-6 whitespace-nowrap px-2.5 text-xs @max-[270px]/toolbar:gap-0 @max-[270px]/toolbar:px-2 @max-[270px]/toolbar:text-[0px]';
-const SEGMENT_ICON = 'hidden size-3.5 @max-[270px]/toolbar:block';
+/**
+ * Пороги — ширина содержимого шапки, то есть ширина вида минус поля 16 px. У сегмента остаются значки (текст нулевого
+ * кегля не виден, но читается вслух): в самой узкой шапке, а при чипах агентов или процессов — раньше.
+ */
+const ITEM = 'h-6 whitespace-nowrap px-2.5 text-xs @max-[270px]/toolbar:gap-0 @max-[270px]/toolbar:px-2 @max-[270px]/toolbar:text-[0px] group-has-[[data-work-chip]]/bar:@max-[404px]/toolbar:gap-0 group-has-[[data-work-chip]]/bar:@max-[404px]/toolbar:px-2 group-has-[[data-work-chip]]/bar:@max-[404px]/toolbar:text-[0px]';
+const SEGMENT_ICON = 'hidden size-3.5 @max-[270px]/toolbar:block group-has-[[data-work-chip]]/bar:@max-[404px]/toolbar:block';
+/** Обёртки чипов: уже этих ширин вида их нет ни на экране, ни в порядке Tab. */
+const BELOW_640 = 'contents @max-[624px]/toolbar:hidden';
+const BELOW_480 = 'contents @max-[464px]/toolbar:hidden';
 /** Причина неактивных пунктов раздела — строкой под его заголовком. */
 const REASON = 'px-2 pb-1 text-xs text-muted-foreground';
 
@@ -195,14 +205,15 @@ function ChoiceMenu({ menu }: { menu: ChoiceMenuProps }): JSX.Element {
           data-testid="chat-model"
           aria-label={S.chat.choice.label}
           title={effort === null ? menu.modelLabel : `${menu.modelLabel} · ${effort}`}
-          className="min-w-0 max-w-[40cqw] shrink-[20] overflow-hidden @min-[640px]/toolbar:@max-[900px]/toolbar:max-w-[26cqw] @max-[480px]/toolbar:hidden"
+          className="min-w-0 max-w-[40cqw] shrink justify-start overflow-hidden"
         >
-          {/* Длинная модель обрезается многоточием, уровень виден всегда: он короткий, и его меняют чаще. */}
+          {/* Длинная модель обрезается многоточием, уровень виден целиком: он короткий, и его меняют чаще. Ужимается он только рядом
+          с чипами агентов и процессов в шапке уже 800 px. */}
           <span data-testid="chat-model-label" className="min-w-0 truncate">
             {menu.modelLabel}
           </span>
           {effort === null ? null : (
-            <span data-testid="chat-effort-label" className="shrink-0">
+            <span data-testid="chat-effort-label" className="shrink-0 group-has-[[data-work-chip]]/bar:@max-[784px]/toolbar:min-w-0 group-has-[[data-work-chip]]/bar:@max-[784px]/toolbar:shrink group-has-[[data-work-chip]]/bar:@max-[784px]/toolbar:truncate">
               · {effort}
             </span>
           )}
@@ -315,7 +326,7 @@ export function ChatToolbar({ workKey, tabId, view, available, terminalLabel, pr
   return (
     <div
       data-testid="chat-toolbar"
-      className="@container/toolbar flex min-w-0 shrink-0 items-center gap-2 border-b border-border px-2"
+      className="group/bar @container/toolbar flex min-w-0 shrink-0 items-center gap-2 border-b border-border px-2"
       style={{ height: TAB_TOOLBAR_PX }}
     >
       {/* `title` — на обёртке: у выключенных кнопок нет событий указателя, подсказка не всплыла бы. */}
@@ -340,51 +351,56 @@ export function ChatToolbar({ workKey, tabId, view, available, terminalLabel, pr
       </span>
       {/* Середина — единственное, что сжимается. Обрезка только по горизонтали: крылья плашки выходят на пиксель вниз. */}
       <div className="-mx-1 flex min-w-0 flex-1 items-center gap-2 self-stretch overflow-x-clip px-1">
-        <div className="-mx-1 flex h-9 min-w-0 flex-1 flex-wrap content-start items-center gap-2 self-start overflow-clip px-1">
-          {/* Пустой первый элемент строки: без него первый чип не переносится и виден обрезком. Даёт и высоту строки. */}
-          <span aria-hidden="true" className="-mr-2 h-9 w-0" />
-          <span className="contents @max-[480px]/toolbar:hidden">
-            {session && entry ? <RoleChip cwd={session.worktree?.path ?? entry.projectPath} role={session.role} sessionRef={{ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }} /> : null}
-            {session && entry ? renderBranchChip(session, entry.map.sessions, projectBranch) : null}
-          </span>
-          {/* Крылья плашки не сжимаются: без обрезки они ложились бы на соседние кнопки. */}
-          <div className="@container/plate flex min-w-0 flex-1 items-start justify-center self-start overflow-hidden">
-            {/* Крылья занимают 96 px: у́же 11rem от названия остался бы обрубок в одну букву. */}
-            <div data-testid="chat-toolbar-plate" className="flex min-w-0 items-start @max-[11rem]/plate:hidden" style={{ height: PLATE_H }}>
-              <TitleWing />
-              <span
-                data-testid="chat-toolbar-title"
-                title={title ?? undefined}
-                className="min-w-0 truncate bg-(--session-title-fill) px-2 pb-[9px] pt-[7px] font-sans text-[20px] font-semibold leading-none text-(--session-title-ink)"
-              >
-                {title}
-              </span>
-              <TitleWing mirrored />
-            </div>
+        <span className={BELOW_480}>
+          {session && entry ? <RoleChip cwd={session.worktree?.path ?? entry.projectPath} role={session.role} sessionRef={{ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }} /> : null}
+        </span>
+        <span className={BELOW_640}>{session && entry ? renderBranchChip(session, entry.map.sessions, projectBranch) : null}</span>
+        {/* Крылья плашки не сжимаются: без обрезки они ложились бы на соседние кнопки. Сама обёртка остаётся распоркой. */}
+        <div className="@container/plate flex min-w-0 flex-1 items-start justify-center self-start overflow-hidden">
+          {/* Крылья занимают 96 px: у́же 11rem от названия остался бы обрубок в одну букву. */}
+          <div data-testid="chat-toolbar-plate" className="flex min-w-0 items-start @max-[11rem]/plate:hidden @max-[624px]/toolbar:hidden" style={{ height: PLATE_H }}>
+            <TitleWing />
+            <span
+              data-testid="chat-toolbar-title"
+              title={title ?? undefined}
+              className="min-w-0 truncate bg-(--session-title-fill) px-2 pb-[9px] pt-[7px] font-sans text-[20px] font-semibold leading-none text-(--session-title-ink)"
+            >
+              {title}
+            </span>
+            <TitleWing mirrored />
           </div>
+        </div>
+        <span className={BELOW_480}>
           {inSwarm === null || entry === undefined ? null : <SwarmChip swarm={inSwarm.swarm} member={inSwarm.member} projectPath={entry.projectPath} workId={entry.map.work.id} />}
+        </span>
+        <span className={BELOW_640}>
           {cliStatus === null ? null : (
             <span title={cliStatus} className="max-w-[24ch] truncate text-xs text-muted-foreground">{cliStatus}</span>
           )}
-          {metrics === null ? null : (
-            // Расход уходит первым: в тесной строке он встаёт последним и переносится раньше прочих чипов.
-            <span className="flex shrink-0 @max-[900px]/toolbar:order-last @max-[640px]/toolbar:hidden">
-              <SessionUsageChip metrics={metrics} />
-            </span>
-          )}
-          {contextChip}
-          {processes === undefined ? null : <SessionProcessesChip bridge={processes.bridge} sessionRef={processes.sessionRef} active={processes.active} />}
-        </div>
-        {/* Работающих агентов не прячем: клик ведёт к ним. В тесной шапке от подписи остаётся значок (текст читается вслух). */}
+          {metrics === null ? null : <SessionUsageChip metrics={metrics} />}
+        </span>
+        <span className={BELOW_480}>{contextChip}</span>
         {agents === undefined ? null : (
-          <Button type="button" size="xs" variant="outline" data-testid="chat-agents-running" title={S.chat.agent.running(agents.running)} onClick={agents.onShow} className="shrink-0 @max-[640px]/toolbar:gap-0 @max-[640px]/toolbar:text-[0px]">
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            data-testid="chat-agents-running"
+            data-work-chip
+            data-count={agents.running}
+            aria-label={S.chat.agent.running(agents.running)}
+            title={S.chat.agent.running(agents.running)}
+            onClick={agents.onShow}
+            className={cn('shrink-0', COMPACT_CHIP)}
+          >
             <LoaderCircle className="size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
             {S.chat.agent.running(agents.running)}
           </Button>
         )}
-        <span className="contents @max-[480px]/toolbar:hidden">{sessionConfig}</span>
+        {processes === undefined ? null : <SessionProcessesChip bridge={processes.bridge} sessionRef={processes.sessionRef} active={processes.active} />}
+        <span className={BELOW_480}>{sessionConfig}</span>
         {modeMenu === undefined && modeLabelText !== null ? (
-          <span data-testid="chat-mode" title={S.chat.mode.label} className="min-w-0 truncate text-xs text-muted-foreground @max-[340px]/toolbar:hidden">
+          <span data-testid="chat-mode" title={S.chat.mode.label} className="shrink-0 text-xs text-muted-foreground @max-[624px]/toolbar:min-w-0 @max-[624px]/toolbar:shrink @max-[624px]/toolbar:truncate @max-[324px]/toolbar:hidden">
             {modeLabelText}
           </span>
         ) : null}
@@ -398,7 +414,7 @@ export function ChatToolbar({ workKey, tabId, view, available, terminalLabel, pr
                 data-testid="chat-mode"
                 aria-label={S.chat.mode.label}
                 title={S.chat.mode.label}
-                className="min-w-0 shrink @min-[480px]/toolbar:shrink-0 @max-[340px]/toolbar:hidden"
+                className="shrink-0 @max-[784px]/toolbar:min-w-0 @max-[784px]/toolbar:shrink @max-[324px]/toolbar:hidden"
               >
                 <span className="min-w-0 truncate">{modeLabel(modeMenu.mode)}</span>
                 <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
@@ -421,17 +437,19 @@ export function ChatToolbar({ workKey, tabId, view, available, terminalLabel, pr
             </DropdownMenuContent>
           </DropdownMenu>
         )}
-        {choiceMenu === undefined ? (
-          model === null ? null : (
-            <span data-testid="chat-model" title={S.chat.model} className="min-w-0 max-w-[40cqw] shrink-[20] truncate text-xs text-muted-foreground @max-[480px]/toolbar:hidden">
-              {model}
-            </span>
-          )
-        ) : (
-          <ChoiceMenu menu={choiceMenu} />
-        )}
+        <span className={BELOW_480}>
+          {choiceMenu === undefined ? (
+            model === null ? null : (
+              <span data-testid="chat-model" title={S.chat.model} className="min-w-0 max-w-[40cqw] truncate text-xs text-muted-foreground">
+                {model}
+              </span>
+            )
+          ) : (
+            <ChoiceMenu menu={choiceMenu} />
+          )}
+        </span>
       </div>
-      <div className="flex shrink-0 items-center gap-2 @max-[270px]/toolbar:gap-1">
+      <div className="flex shrink-0 items-center gap-2 @max-[270px]/toolbar:gap-1 group-has-[[data-work-chip]]/bar:@max-[344px]/toolbar:[&_[data-plan-count]]:hidden group-has-[[data-work-chip]]/bar:@max-[244px]/toolbar:[&_[data-share]]:hidden">
         {micTargetId === undefined ? null : <MicButton targetId={micTargetId} size="sm" />}
         {session === undefined || entry === undefined ? null : <ShareButton sessionRef={{ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }} />}
         {session === undefined || entry === undefined ? null : <PlanToggle workKey={workKey} sessionRef={{ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }} />}

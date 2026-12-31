@@ -55,9 +55,14 @@ function PlanPanelBody({ workKey, narrow, onClose, onAsked, entry, session }: Pl
   const links = roomPlanLinks(entry, session.id);
   const backRef = useRef<HTMLButtonElement>(null);
 
-  // Узкий вид стал `inert`: фокус, бывший в нём, переходит в панель.
+  const bodyRef = useRef<HTMLDivElement>(null);
+  // Читается при рендере, пока кнопка ещё в документе: в широком виде она исчезнет вместе с фокусом.
+  const backHadFocus = backRef.current !== null && document.activeElement === backRef.current;
+
+  // Узкий вид стал `inert`: фокус, бывший в нём, переходит в панель. Обратно — с пропавшей кнопки на тело панели.
   useEffect(() => {
     if (narrow) backRef.current?.focus();
+    else if (backHadFocus) bodyRef.current?.focus();
   }, [narrow]);
 
   const ask = (): void => {
@@ -97,12 +102,12 @@ function PlanPanelBody({ workKey, narrow, onClose, onAsked, entry, session }: Pl
           </Button>
         )}
       </div>
-      <div tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto outline-none">
+      <div ref={bodyRef} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto outline-none">
         {plan === null || plan.items.length === 0 ? (
           <div className="flex flex-col items-center gap-2 px-7 py-11 text-center">
             <ListChecks className="size-6 text-muted-foreground" aria-hidden="true" />
             <h2 className="text-sm font-semibold">{S.planPanel.emptyTitle}</h2>
-            <p className="text-sm text-muted-foreground">{S.planPanel.emptyText}</p>
+            <p className="text-sm text-muted-foreground">{canAsk ? `${S.planPanel.emptyText} ${S.planPanel.askHint}` : S.planPanel.emptyText}</p>
             {plan?.explanation ? <p className="whitespace-pre-wrap text-sm text-muted-foreground">{plan.explanation}</p> : null}
             {plan?.partial ? <p className="text-xs text-muted-foreground">{S.planPanel.incomplete}</p> : null}
             <PlanRoomLinks links={links} onOpenRoom={openRoom} />

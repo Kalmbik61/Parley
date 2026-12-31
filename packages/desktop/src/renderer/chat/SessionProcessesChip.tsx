@@ -8,7 +8,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import { Square } from 'lucide-react';
+import { Activity, Square } from 'lucide-react';
 import { toast } from 'sonner';
 import { refKey } from '@parley/protocol';
 import type { SessionProcess, SessionRef } from '@parley/protocol';
@@ -18,6 +18,8 @@ import { Button } from '../ui/button.js';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover.js';
 import { useSessionProcesses } from '../terminal/use-session-processes.js';
 import { useHostSupports } from '../lib/capabilities.js';
+import { cn } from '../lib/cn.js';
+import { COMPACT_CHIP } from './compact-chip.js';
 
 export interface SessionProcessesChipProps {
   bridge: ParleyBridge;
@@ -65,7 +67,8 @@ export function SessionProcessesChip({ bridge, sessionRef, active }: SessionProc
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button type="button" size="xs" variant="outline" data-testid="chat-processes" aria-label={S.chat.processes.chipLabel(count)} className="shrink-0">
+        <Button type="button" size="xs" variant="outline" data-testid="chat-processes" data-work-chip data-count={count} aria-label={S.chat.processes.chipLabel(count)} className={cn('shrink-0', COMPACT_CHIP)}>
+          <Activity className="hidden size-3 @max-[784px]/toolbar:block" aria-hidden="true" />
           {S.chat.processes.chip(count)}
         </Button>
       </PopoverTrigger>
