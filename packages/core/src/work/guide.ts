@@ -61,6 +61,17 @@ This works for every provider, including code mode, without a native planning to
 It updates your card and the plan panel of your chat, without sending messages or waking the feature lead.
 These personal steps do not authorize work or accept assignments. publish_agent_plan is for your
 personal steps; it does not replace plan_progress, plan_update, plan_submit or plan_verify.
+
+Plan with tasks: only a session the human started can publish one (not one created by another
+session, a recipe, a swarm or Parley); the others publish plain plans. Its steps with a task run
+as child sessions through \`create_session(provider, planStep)\`; the answer to a publish and
+get_map {session} of your own id show each step's session. The one-in-progress limit counts only
+steps without an executor, and a step with a busy executor cannot be removed. A queued start waits
+for a free slot: do not start the step again. To ask for rework, message the executor; the step
+stays submitted until its next report. A failed or stopped step can be started again: the previous
+executor is closed, its worktree and changes stay. If you work in your own worktree, every step
+gets its own copy from your branch.
+
 A room lead's own \`report\` sends the finished result to the room owner by itself.
 Room leads consolidate milestone evidence for the owner. Beyond it, message the owner only when a milestone is ready,
 a blocker requires intervention, agreements change or another room depends on the result.
@@ -199,10 +210,11 @@ brief and the human in the window. Artifacts are result files; the path is alway
 to the project root; the contents are not copied into the map, only the path and the kind
 ("plan", "report", "patch").
 
-\`create_session(provider, label, task, role?, agent?, worktree?, model?, effort?)\` creates
+\`create_session(provider, label, task, role?, agent?, worktree?, model?, effort?, planStep?)\` creates
 and launches a normal peer session (\`parent: null\`) in your current workspace only.
 It requires an active host agent channel (desktop sessions). Choose a provider id from
-\`get_map {field: "providers"}\`; provider, label and task are required. Workspace and room creation budgets
+\`get_map {field: "providers"}\`; provider, label and task are required (with planStep, a step
+of your plan with tasks, only provider; topic \`plans\`). Workspace and room creation budgets
 and launch limits apply. No room membership or ownership is inherited: the room lead may
 invite the new session with \`add_to_room\`. Native provider subagents remain available
 within the assigned task and permissions, separately from these Parley sessions.

@@ -456,6 +456,12 @@ describe('the plans topic: assignments, checkpoints and amendments', () => {
     expect(text).toContain('does not change the status and does not verify');
   });
 
+  it('plans with tasks: who may publish one and how create_session starts a step', () => {
+    expect(guideTopic('plans')).toContain('only a session the human started can publish one');
+    expect(guideTopic('plans')).toContain('`create_session(provider, planStep)`');
+    expect(guideTopic('tools')).toContain('effort?, planStep?)`');
+  });
+
   it('personal publish_agent_plan steps stay separate from plan checkpoints', () => {
     const text = plans();
     expect(text).toContain('publish_agent_plan is for your personal steps');

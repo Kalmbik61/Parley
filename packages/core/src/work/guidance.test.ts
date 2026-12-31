@@ -310,7 +310,7 @@ describe('подробный гид', () => {
 
   it('сохраняет сведения о ролях сессий', () => {
     expect(GUIDE).toContain(
-      'create_session(provider, label, task, role?, agent?, worktree?, model?, effort?)',
+      'create_session(provider, label, task, role?, agent?, worktree?, model?, effort?, planStep?)',
     );
     expect(GUIDE).toContain('.claude/agents/');
     expect(GUIDE).toContain('parent: null');

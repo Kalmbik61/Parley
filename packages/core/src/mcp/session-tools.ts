@@ -29,7 +29,7 @@ export const CREATE_SESSION_TOOL: Tool = {
  */
 export const PLAN_STEP_SESSION_TOOL: Tool = {
   ...CREATE_SESSION_TOOL,
-  description: `${CREATE_SESSION_TOOL.description} With planStep, label and task come from that step of your plan.`,
+  description: `${CREATE_SESSION_TOOL.description} To start a step of your published plan, pass provider and planStep: label and task come from the step, yours override them. The step needs a task, every step in its after completed and no session busy with it. The step's executor suggestion is not applied: pass provider, model and effort yourself. Set worktree if another executor already works in the project folder.`,
   inputSchema: {
     ...CREATE_SESSION_TOOL.inputSchema,
     properties: {

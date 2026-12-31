@@ -5,6 +5,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { AGENT_PLAN_TOOL, TASK_PLAN_TOOL } from './agent-plan-tool.js';
+import { PLAN_STEP_SESSION_TOOL } from './session-tools.js';
 import { createParleyServer, createToolRunner } from './tools.js';
 
 const TOKEN = 'ab'.repeat(32);
@@ -188,6 +189,13 @@ describe('request_agent_switch MCP', () => {
     const result = await callSwitch(await connect());
     expect(result.isError).toBe(true);
     expect(result.text).toContain('host connection');
+  });
+
+  it('planStep: the description says how to start a step and is not cut off', () => {
+    const text = PLAN_STEP_SESSION_TOOL.description!;
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(2048);
+    expect(text).toContain('pass provider and planStep');
+    expect(text).toContain('executor suggestion is not applied');
   });
 
   it('planStep: only the step number is required, and it reaches the host as is', async () => {

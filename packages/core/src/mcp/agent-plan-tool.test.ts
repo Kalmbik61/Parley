@@ -6,6 +6,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { addSession, transitionSession } from '../work/map.js';
 import { createWork, readStoredMap, updateMap, workPaths, workVersion } from '../work/store.js';
+import { TASK_PLAN_TOOL } from './agent-plan-tool.js';
 import { createParleyServer } from './tools.js';
 
 let root: string;
@@ -218,4 +219,14 @@ it('a human session gets the wider schema and reads its own plan back', async ()
   expect(cut.length).toBeLessThan(48 * 1024);
   expect(JSON.parse(cut).session.agentPlanFull).toContain('agentPlan');
   expect(JSON.parse(await read(client, { session: 's-01', field: 'agentPlan', maxBytes: 262144 })).text).toContain('x'.repeat(4096));
+});
+
+// Claude Code обрезает описание инструмента на 2 КБ: всё дальше агент не увидит.
+it('the wider description says when to give a task, how to brief, start and close, and is not cut off', () => {
+  const text = TASK_PLAN_TOOL.description!;
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(2048);
+  for (const phrase of [
+    'at least two parts can go to other sessions', 'does not see this conversation', 'only real dependencies',
+    'No step starts by itself', 'show the plan and let them choose', 'only then mark the step completed', 'without tasks',
+  ]) expect(text).toContain(phrase);
 });
