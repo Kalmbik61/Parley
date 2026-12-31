@@ -1,4 +1,5 @@
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
+import { PLAN_STEP_ID_MAX } from '../agent-plan.js';
 import type { AgentChannel } from '../work/mcp-config.js';
 
 export const CREATE_SESSION_TOOL: Tool = {
@@ -22,6 +23,23 @@ export const CREATE_SESSION_TOOL: Tool = {
   },
 };
 
+/**
+ * Вариант для сессии, которой доступен план с заданиями: `planStep` запускает шаг. Без него `label` и `task` по-прежнему
+ * обязательны — это проверяют `createSession` и хост, а не схема.
+ */
+export const PLAN_STEP_SESSION_TOOL: Tool = {
+  ...CREATE_SESSION_TOOL,
+  description: `${CREATE_SESSION_TOOL.description} With planStep, label and task come from that step of your plan.`,
+  inputSchema: {
+    ...CREATE_SESSION_TOOL.inputSchema,
+    properties: {
+      ...CREATE_SESSION_TOOL.inputSchema.properties,
+      planStep: { type: 'integer', minimum: 1, maximum: PLAN_STEP_ID_MAX, description: 'Step number of your published plan.' },
+    },
+    required: ['provider'],
+  },
+};
+
 export const SESSION_CREATION_UNAVAILABLE = 'Creating sessions requires an identified Parley session with a host connection. Restart this session from an updated Parley app.';
 const CHECK_MAP = 'Check get_map before retrying: the host may already have created the session.';
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -41,6 +59,10 @@ export const queuedNotes = (result: Record<string, unknown>): Array<{ type: 'tex
 
 /** The host derives the workspace from the token; the model cannot select a different scope. */
 export async function createSession(agent: AgentChannel, args: Record<string, unknown>, signal: AbortSignal): Promise<CallToolResult> {
+  if (args['planStep'] === undefined) {
+    const missing = ['label', 'task'].find((key) => typeof args[key] !== 'string' || !args[key].trim());
+    if (missing !== undefined) return error(`bad_request: ${missing} must be a nonempty string.`);
+  }
   let response: Response;
   try {
     response = await fetch(new URL('/agent/sessions', agent.url), {
@@ -69,6 +91,10 @@ export async function createSession(agent: AgentChannel, args: Record<string, un
     return { content: [{ type: 'text', text: JSON.stringify(body.result) }, ...queuedNotes(body.result), { type: 'text', text: REPORT_ARRIVES }] };
   }
   if (isRecord(body) && body.ok === false && isRecord(body.error) && typeof body.error.code === 'string' && typeof body.error.message === 'string') {
+    // Хост до `planStep` не знает поля и отвечает так: без подсказки агент счёл бы ошибкой свой вызов.
+    if (args['planStep'] !== undefined && body.error.message === 'Unknown session argument.') {
+      return error("Parley's host does not support planStep yet. Restart the Parley app, then this session.");
+    }
     return error(`${body.error.code}: ${body.error.message}`);
   }
   return error(`Parley's host sent an unreadable answer. ${CHECK_MAP}`);

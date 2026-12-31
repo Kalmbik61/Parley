@@ -1,6 +1,8 @@
 /** Запуск шага плана (спека плана 2026-12-31, 5.1–5.4): настоящий сервис сессий, подставной агент. */
 
 import { execFile } from 'node:child_process';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -27,6 +29,7 @@ import { METHODS, type SessionRef } from '@parley/protocol';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { ActivityService } from '../activity/activity-service.js';
+import { createSessionEndpoint } from '../agent/session-endpoint.js';
 import type { HostContext } from '../context.js';
 import { createSessionHandlers } from '../methods/sessions.js';
 import { createPtyManager, type PtyManager } from '../pty/pty-manager.js';
@@ -262,5 +265,89 @@ describe('sessions.launchPlanStep', () => {
     });
     await expect(launch('1')).rejects.toThrow('spawn refused');
     expect(row('s-02').lifecycle).toBe('pending');
+  });
+});
+
+describe('create_session with planStep: the tool, the /agent/sessions route and the service', () => {
+  let server: Server;
+  let url = '';
+  let service: SessionsService;
+
+  beforeEach(async () => {
+    service = sessions;
+    const endpoint = createSessionEndpoint({
+      authenticate: () => ({ projectPath: project, workId, sessionId: 's-01' }),
+      create: (input) => service.create(input),
+    });
+    server = createServer((req, res) => endpoint.handle(req, res));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/agent/browser`;
+  });
+  afterEach(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); });
+
+  async function createByAgent(args: Record<string, unknown>): Promise<{ error: boolean; text: string }> {
+    const parley = createParleyServer({
+      projectPath: project, workId, workDir: workPaths(project, workId).dir, sessionId: 's-01', channel: false,
+      agent: { url, token: 'ab'.repeat(32) },
+    });
+    const client = new Client({ name: 'test', version: '0' });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([client.connect(a), parley.connect(b)]);
+    const tool = (await client.listTools()).tools.find((row) => row.name === 'create_session')!;
+    expect(tool.inputSchema.properties).toHaveProperty('planStep');
+    const result = await client.callTool({ name: 'create_session', arguments: args });
+    await client.close();
+    return { error: result.isError === true, text: (result.content as { text: string }[])[0]!.text };
+  }
+
+  it('takes the name and the brief from the step; explicit ones win; agent limits are spent', async () => {
+    expect((await createByAgent({ provider: 'claude', planStep: 1 })).error).toBe(false);
+    expect(row('s-02')).toMatchObject({ label: 'Step 1', task: 'brief 1', createdBy: 's-01', origin: 'agent', planStep: { plan: STARTED, step: '1' } });
+    await createByAgent({ provider: 'claude', planStep: 2, label: 'Mine', task: 'My brief' });
+    expect(row('s-03')).toMatchObject({ label: 'Mine', task: 'My brief', planStep: { step: '2' } });
+    expect(map().resources?.spawned).toBe(2);
+  });
+
+  it('refuses a taken step naming the session, and a launch over the agent limit', async () => {
+    await saveConfig({ workNewSessions: 1 });
+    await launch('1');
+    expect(await createByAgent({ provider: 'claude', planStep: 1 })).toEqual({
+      error: true, text: expect.stringMatching(/^conflict: .*Step 1 .*s-02/),
+    });
+    await createByAgent({ provider: 'claude', planStep: 2 });
+    await change((current) => { setResult(current, 's-03', 'failed'); });
+    expect((await createByAgent({ provider: 'claude', planStep: 2 })).text).toContain('limit');
+    expect(map().sessions).toHaveLength(3);
+  });
+
+  it('passes the window refusals to the agent as text', async () => {
+    for (const [planStep, message] of [
+      [3, 'conflict: Step 3 waits for steps 1, 2.'], [4, 'Step 4 has no task'], [5, 'Step 5 is already done'], [9, 'has no step 9'],
+    ] as const) {
+      const refused = await createByAgent({ provider: 'claude', planStep });
+      expect(refused).toMatchObject({ error: true, text: expect.stringContaining(message) });
+    }
+    expect(map().sessions).toHaveLength(1);
+  });
+
+  it('waits in the machine queue and holds the step meanwhile', async () => {
+    service = createSessionsService(host(), works(), pty, activity(), {
+      capacity: { admit: async () => ({ kind: 'queue', reason: 'machine-limit', live: 2, limit: 2 }), settle: () => {}, pump: () => {} },
+    });
+    const queued = await createByAgent({ provider: 'claude', planStep: 1 });
+    expect(queued.text).toContain('"queued":"machine-limit"');
+    expect(row('s-02')).toMatchObject({ lifecycle: 'pending', planStep: { step: '1' } });
+    await expect(launch('1')).rejects.toMatchObject({ data: { session: 's-02' } });
+  });
+
+  it('the human and the agent launching one step at once create one session', async () => {
+    const [human, agent] = await Promise.all([launch('1').then(() => true, () => false), createByAgent({ provider: 'claude', planStep: 1 })]);
+    expect([human, !agent.error].filter(Boolean)).toHaveLength(1);
+    expect(map().sessions).toHaveLength(2);
+  });
+
+  it('refuses without planStep as before', async () => {
+    expect(await createByAgent({ provider: 'claude', task: 't' })).toEqual({ error: true, text: 'bad_request: label must be a nonempty string.' });
+    expect(map().sessions).toHaveLength(1);
   });
 });

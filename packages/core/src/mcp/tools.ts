@@ -1,5 +1,5 @@
 import { realpath, stat } from 'node:fs/promises';
-import { AGENT_PLAN_TOOL, TASK_PLAN_TOOL, publishAgentPlan } from './agent-plan-tool.js';
+import { AGENT_PLAN_TOOL, TASK_PLAN_TOOL, offersTaskPlan, publishAgentPlan } from './agent-plan-tool.js';
 import { homedir } from 'node:os';
 import { isTrustedGuest } from '../work/guest-session.js';
 import { claudeProjectRoots } from '../discover.js';
@@ -97,7 +97,7 @@ import { FLOW_TOOLS, flowTool, isFlowTool, mayUseFlowTools } from './flow-tools.
 import { TEAM_TASK_TOOL, teamTaskTool } from './team-task-tool.js';
 import { PLAN_DRAFT_SCHEMA, PLAN_TOOLS, isPlanTool, planTool } from './plan-tools.js';
 import { PLAN_TASKS_TOOL, planTasks } from './plan-tasks.js';
-import { AGENT_SWITCH_UNAVAILABLE, CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, SESSION_CREATION_UNAVAILABLE, createSession, requestAgentSwitch } from './session-tools.js';
+import { AGENT_SWITCH_UNAVAILABLE, CREATE_SESSION_TOOL, PLAN_STEP_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, SESSION_CREATION_UNAVAILABLE, createSession, requestAgentSwitch } from './session-tools.js';
 import { CREATE_SWARM_TOOL, SWARM_ADD_TOOL, SWARM_UNAVAILABLE, createSwarm, swarmAdd } from './swarm-tools.js';
 import { RECIPE_START_UNAVAILABLE, START_RECIPE_TOOL, startRecipe } from './recipe-tools.js';
 import { fetchProviderRows } from './provider-rows.js';
@@ -893,8 +893,8 @@ function packetTarget(map: WorkMap, sessionId: string, roomId: string | undefine
  * Инструменты, которые сервер добавляет к каталогу `ToolRunner.list` при канале агента: браузер окна и создание сессий.
  * Один источник для `ListTools` и для имён в пакете состояния, чтобы пакет не разошёлся со списком сервера.
  */
-function agentChannelTools(browser: readonly Tool[], sessionAgent: boolean, recipeHidden = false): Tool[] {
-  return [...browser, ...(sessionAgent ? [CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, CREATE_SWARM_TOOL, SWARM_ADD_TOOL, ...(recipeHidden ? [] : [START_RECIPE_TOOL])] : [])];
+function agentChannelTools(browser: readonly Tool[], sessionAgent: boolean, recipeHidden = false, taskPlan = false): Tool[] {
+  return [...browser, ...(sessionAgent ? [taskPlan ? PLAN_STEP_SESSION_TOOL : CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, CREATE_SWARM_TOOL, SWARM_ADD_TOOL, ...(recipeHidden ? [] : [START_RECIPE_TOOL])] : [])];
 }
 
 /** Инструменты канала агента, кроме браузера: их исполняет хост по токену сессии. */
@@ -2687,7 +2687,7 @@ export function createParleyServer(context: McpContext, runner?: ToolRunner): Se
     const listed = await tools.list();
     // Пустой список и одни инструменты узкого профиля не дают доступа к каналу. У исполнителя может быть свой каталог.
     const channelAllowed = !ownProfile && listed.some((tool) => !ownToolAllowed(tool.name));
-    return { tools: [...listed, ...(channelAllowed ? agentChannelTools(browser?.tools ?? [], sessionAgent !== undefined, context.recipeTool === 'off') : [])] };
+    return { tools: [...listed, ...(channelAllowed ? agentChannelTools(browser?.tools ?? [], sessionAgent !== undefined, context.recipeTool === 'off', offersTaskPlan(listed)) : [])] };
   });
   server.setRequestHandler(
     CallToolRequestSchema,

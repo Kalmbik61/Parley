@@ -80,4 +80,14 @@ describe('agent session endpoint', () => {
     }
     expect(create).not.toHaveBeenCalled();
   });
+  it('planStep: the caller is the plan owner, label and task are optional', async () => {
+    const { post, create } = await setup();
+    expect(JSON.parse((await post({ provider: 'codex', planStep: 4 })).body)).toMatchObject({ ok: true });
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ label: '', task: '', planStep: { owner: 's-01', step: '4' } }));
+    create.mockClear();
+    for (const extra of [{ planStep: 0 }, { planStep: 1000 }, { planStep: '4' }, { planStep: 1.5 }, { planStep: { owner: 's-02', step: '4' } }, { planStep: 4, label: ' ' }, { planStep: 4, provider: undefined }]) {
+      expect(JSON.parse((await post({ provider: 'codex', ...extra })).body)).toMatchObject({ ok: false });
+    }
+    expect(create).not.toHaveBeenCalled();
+  });
 });

@@ -66,6 +66,10 @@ export const TASK_PLAN_TOOL: Tool = {
   },
 };
 
+/** Отдал ли каталог этой сессии расширенную схему плана — то же право, что у `planStep`, без второго чтения карты. */
+export const offersTaskPlan = (listed: readonly Tool[]): boolean => listed.some((tool) =>
+  tool.name === AGENT_PLAN_TOOL.name && 'task' in ((tool.inputSchema.properties?.['steps'] as typeof STEPS).items.properties));
+
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
