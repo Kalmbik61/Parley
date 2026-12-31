@@ -73,12 +73,14 @@ executor is closed, its worktree and changes stay. If you work in your own workt
 gets its own copy from your branch. When two or more executors will run at once, including steps
 you start back to back, pass worktree: true to each.
 
-Running the plan includes a local commit for each accepted step, never a push; say so when you
-show the plan. After an executor reports done, check the result, bring its changes into your
+Running the plan includes a local commit for each accepted step, never a push. Before the first
+launch tell the human in one or two sentences what the steps are and that each accepted step is
+committed locally, also when they asked you to run it all; then do not wait for a reply. After an executor reports done, check the result, bring its changes into your
 branch and commit them, also when it worked in the project folder; only then mark the step
 completed and close the executor: completing opens dependent steps, whose copies start from the
 last commit. Do not tell executors to leave work uncommitted. If the human asked for no commits,
-run the steps one at a time in the project folder.
+run the steps one at a time in the project folder. Before you start a step of your own, mark the
+steps it waits for completed.
 
 A room lead's own \`report\` sends the finished result to the room owner by itself.
 Room leads consolidate milestone evidence for the owner. Beyond it, message the owner only when a milestone is ready,
