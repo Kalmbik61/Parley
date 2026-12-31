@@ -1365,3 +1365,43 @@ describe('панели браузера хозяев в раскладке (эт
     expect(closeTab(layout, tab.id).panels).toBe(layout.panels);
   });
 });
+
+describe('панели плана в раскладке', () => {
+  const base: WorkLayout = openTab(emptyLayout(), freshTab(), 'active');
+  const read = (extra: Record<string, unknown>): WorkLayout => parseWorkLayout({ ...JSON.parse(JSON.stringify(base)), ...extra }) as WorkLayout;
+
+  it('раскладка без поля читается как раньше; панели переживают запись и чтение', () => {
+    expect('planPanels' in read({})).toBe(false);
+    const layout: WorkLayout = { ...base, planPanels: { 's-01': { open: true, width: 480 }, 's-02': { open: false, width: 320 } } };
+    expect(read({ planPanels: layout.planPanels })).toEqual(layout);
+  });
+
+  it('мусорная запись отбрасывается, раскладка цела; ширина не меньше 320', () => {
+    for (const bad of [5, 'x', null, [], { 's-01': 5 }, { 's-01': { width: 400 } }, { '': { open: true, width: 400 } }]) {
+      expect(read({ planPanels: bad }), JSON.stringify(bad)).toEqual(base);
+    }
+    expect(read({ planPanels: { 's-01': { open: true, width: 100, extra: 1 }, 's-02': { open: false, width: 'x' }, 's-03': null } }).planPanels).toEqual({
+      's-01': { open: true, width: PANEL_LIMITS.minWidth },
+      's-02': { open: false, width: PANEL_LIMITS.defaultWidth },
+    });
+  });
+
+  it('в файле открыты обе панели сессии — открытым остаётся браузер', () => {
+    const panels = { 'session:s-01': { open: true, width: 480, pages: [{ id: 'bp-000001', url: '' }], active: 'bp-000001' } };
+    const parsed = read({ panels, planPanels: { 's-01': { open: true, width: 500 } } });
+    expect(parsed.panels).toEqual(panels);
+    expect(parsed.planPanels).toEqual({ 's-01': { open: false, width: 500 } });
+  });
+
+  it('переживает разбиение групп, перенос и закрытие вкладок', () => {
+    const planPanels = { 's-01': { open: true, width: 480 } };
+    const second = freshTab();
+    const two = openTab({ ...base, planPanels }, second, 'active');
+    const split = moveTab(two, second.id, { groupId: two.activeGroupId, edge: 'right' }).layout;
+    expect(groups(split)).toHaveLength(2);
+    expect(split.planPanels).toBe(planPanels);
+    expect(moveTab(split, second.id, { groupId: two.activeGroupId, index: 0 }).layout.planPanels).toBe(planPanels);
+    expect(closeTab(split, second.id).planPanels).toBe(planPanels);
+    expect(pruneLayout(split, () => false).planPanels).toBe(planPanels);
+  });
+});
