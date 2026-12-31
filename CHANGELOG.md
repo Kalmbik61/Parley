@@ -19,7 +19,8 @@ All notable changes to Parley are documented in this file.
   stays there while you look elsewhere in the window.
 - **Let the agent run the plan.** By default the agent shows you the plan and waits for you. If you
   ask it to carry the work through on its own, it starts the steps that are ready itself, and they
-  appear in the panel like the ones you launch.
+  appear in the panel like the ones you launch. It commits each step it accepts locally and never
+  pushes; you can ask it not to commit.
 
 ### Changed
 
