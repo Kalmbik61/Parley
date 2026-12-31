@@ -17,6 +17,9 @@ All notable changes to Parley are documented in this file.
   be launched, and a failed or stopped one can be launched again. From the step you can open its
   session, also after it has finished and closed, or stop it. What you typed in the launch form
   stays there while you look elsewhere in the window.
+- **Let the agent run the plan.** By default the agent shows you the plan and waits for you. If you
+  ask it to carry the work through on its own, it starts the steps that are ready itself, and they
+  appear in the panel like the ones you launch.
 
 ### Changed
 
