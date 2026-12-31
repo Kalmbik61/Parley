@@ -41,6 +41,21 @@ export function recipeToolHidden(session: Pick<WorkSession, 'role' | 'origin' | 
   );
 }
 
+/**
+ * План с заданиями — только сессии, которую начал человек (не агент, не рецепт, не рой). Роль не проверяется: исполнителей
+ * раздаёт верхний уровень, кем бы он ни был.
+ */
+export function mayPublishTaskPlan(map: WorkMap, sessionId: string): boolean {
+  const session = map.sessions.find((candidate) => candidate.id === sessionId);
+  return (
+    session !== undefined &&
+    session.origin === undefined &&
+    !session.createdBy &&
+    session.recipeStart === undefined &&
+    swarmOfSession(map, sessionId) === null
+  );
+}
+
 const ORIGIN_TEXT: Record<string, string> = {
   agent: 'another session',
   swarm: 'a swarm',

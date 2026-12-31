@@ -1560,6 +1560,30 @@ describe('removeSession', () => {
     expect(parsed.sessions[1]).not.toHaveProperty('createdBy');
   });
 
+  it('мусор в полях плана с заданиями и в planStep отбрасывается, карта читается', () => {
+    const map = emptyMap();
+    addSession(map, { provider: 'claude', label: 'хозяин', task: 't' });
+    addSession(map, { provider: 'claude', label: 'исполнитель', task: 't' });
+    const raw = JSON.parse(JSON.stringify(map)) as { sessions: Array<Record<string, unknown>> };
+    const row = { id: '1', subject: 'a', description: null, activeForm: null, status: 'pending' };
+    raw.sessions[0]!['agentPlan'] = {
+      items: [
+        { ...row, task: 5, after: ['x'], executor: 'codex' },
+        { ...row, id: '2', task: 'brief', after: ['1'], executor: { provider: 'codex', model: 7, extra: 1 } },
+      ],
+      explanation: null, updatedAt: '2026-10-01T10:00:00.000Z', partial: false, startedAt: 'вчера',
+    };
+    raw.sessions[1]!['planStep'] = { plan: '2026-10-01T10:00:00.000Z', step: 2 };
+
+    const parsed = parseMap(JSON.stringify(raw), 'map.json');
+    expect(parsed.sessions[0]!.agentPlan).not.toHaveProperty('startedAt');
+    expect(parsed.sessions[0]!.agentPlan!.items).toEqual([
+      row,
+      { ...row, id: '2', task: 'brief', after: ['1'], executor: { provider: 'codex' } },
+    ]);
+    expect(parsed.sessions[1]).not.toHaveProperty('planStep');
+  });
+
   it('24: удаление несуществующего id — ошибка, карта не меняется', () => {
     const map = tree();
 

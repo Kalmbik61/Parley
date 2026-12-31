@@ -8,7 +8,7 @@ const session = (over: Record<string, unknown>) => ({
   history: [{ event: 'pending', at: '2026-10-01T10:00:00Z' }, { event: 'active', at: '2026-10-01T10:05:00Z' }],
   startedAt: '2026-10-01T10:00:00Z', endedAt: null, pid: null, startedAtProcess: null, launchedBy: null,
   providerSessionId: null, metrics: { x: 1 }, summary: 'SECRET SUMMARY', summarySource: null, artifacts: [],
-  worktree: null, role: { source: 'builtin', name: 'executor' }, model: 'sonnet', agentPlan: { steps: [] },
+  worktree: null, role: { source: 'builtin', name: 'executor' }, model: 'sonnet', agentPlan: { steps: [], startedAt: 'x' }, planStep: { plan: 'x', step: '1' },
   ...over,
 });
 
@@ -56,7 +56,7 @@ const fixture = {
   ],
 } as unknown as WorksSnapshot;
 
-const FORBIDDEN = ['task', 'summary', 'history', 'metrics', 'agentPlan', 'plans', 'planEffects', 'resources', 'branches', 'plan', 'env', 'argv', 'autonomous', 'log'];
+const FORBIDDEN = ['planStep', 'after', 'executor', 'task', 'summary', 'history', 'metrics', 'agentPlan', 'plans', 'planEffects', 'resources', 'branches', 'plan', 'env', 'argv', 'autonomous', 'log'];
 const keys = (v: unknown, out: string[] = []): string[] => {
   if (Array.isArray(v)) v.forEach((x) => keys(x, out));
   else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { out.push(k); keys(x, out); }

@@ -2,8 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   applyPlanCall,
   capPlan,
+  isExecutorBusy,
+  isPublishedAgentPlan,
+  latestAgentPlan,
+  planStepLaunchRefusal,
+  planSteps,
   planSummary,
+  type AgentPlanItem,
   type AgentPlanState,
+  type PlanStepSession,
   type PlanCall,
 } from './agent-plan.js';
 
@@ -186,4 +193,95 @@ it('uses the newest confirmed source and keeps explicit clearing', () => {
   expect(isPublishedAgentPlan(published)).toBe(true);
   expect(isPublishedAgentPlan({ ...published, items: [{}] })).toBe(false);
   expect(isPublishedAgentPlan({ ...published, updatedAt: 'bad' })).toBe(false);
+});
+
+const STARTED = '2026-10-18T09:00:00.000Z';
+const item = (id: string, extra: Partial<AgentPlanItem> = {}): AgentPlanItem =>
+  ({ id, subject: `step ${id}`, description: null, activeForm: null, status: 'pending', ...extra });
+const tasked = (items: AgentPlanItem[]): AgentPlanState =>
+  ({ items, explanation: null, updatedAt: AT, partial: false, startedAt: STARTED });
+const executor = (extra: Partial<PlanStepSession> = {}, id = 's-02'): PlanStepSession => ({
+  id, createdBy: 's-01', planStep: { plan: STARTED, step: '1' }, lifecycle: 'active', result: null, summary: null, ...extra,
+});
+
+describe('planSteps', () => {
+  const need = { kind: 'approval' } as unknown as NonNullable<PlanStepSession['stuck']>;
+  const queued = { reason: 'limit' } as unknown as NonNullable<PlanStepSession['queued']>;
+  const autoSleep = { reason: 'idle' } as unknown as NonNullable<PlanStepSession['autoSleep']>;
+
+  it.each<[string, Partial<PlanStepSession>, string, boolean]>([
+    ['failed', { result: 'failed', lifecycle: 'sleeping' }, 'failed', false],
+    ['reported done', { result: 'done' }, 'submitted', true],
+    ['closed after done', { result: 'done', lifecycle: 'closed' }, 'submitted', false],
+    ['pending', { lifecycle: 'pending' }, 'launching', true],
+    ['queued', { lifecycle: 'pending', queued }, 'queued', true],
+    ['stuck', { stuck: need }, 'waiting', true],
+    ['closed without result', { lifecycle: 'closed' }, 'stopped', false],
+    ['put to sleep by the human', { lifecycle: 'sleeping' }, 'stopped', false],
+    ['fell asleep by itself', { lifecycle: 'sleeping', autoSleep }, 'working', true],
+    ['active', {}, 'working', true],
+  ])('executor %s', (_name, extra, state, busy) => {
+    const [step] = planSteps(tasked([item('1', { task: 'do' })]), 's-01', [executor(extra)]);
+    expect(step).toMatchObject({ state, executor: { id: 's-02' } });
+    expect(isExecutorBusy(step!)).toBe(busy);
+    expect(planStepLaunchRefusal(step!)).toBe(busy ? 'busy' : null);
+  });
+
+  it('completed wins, live waiting and the first report line are reported', () => {
+    const sessions = [executor({ result: 'failed', summary: '\n  Tests are red\nmore' })];
+    expect(planSteps(tasked([item('1', { task: 'do' })]), 's-01', sessions)[0]!.reason).toBe('Tests are red');
+    const [done] = planSteps(tasked([item('1', { task: 'do', status: 'completed' })]), 's-01', sessions);
+    expect(done).toMatchObject({ state: 'done', reason: null });
+    expect(planStepLaunchRefusal(done!)).toBe('done');
+    expect(planSteps(tasked([item('1')]), 's-01', [executor()], new Set(['s-02']))[0]!.state).toBe('waiting');
+  });
+
+  it('steps without an executor: own, blocked, ready, planned', () => {
+    const steps = planSteps(tasked([
+      item('1', { status: 'in_progress' }),
+      item('2', { task: 'do', after: ['1'] }),
+      item('3', { task: 'do' }),
+      item('4'),
+    ]), 's-01', []);
+    expect(steps.map((step) => step.state)).toEqual(['own', 'blocked', 'ready', 'planned']);
+    expect(steps.map((step) => step.pendingAfter)).toEqual([[], ['1'], [], []]);
+    expect(steps.map(planStepLaunchRefusal)).toEqual(['no-task', 'waiting-after', null, 'no-task']);
+  });
+
+  it('takes the last session of this host and this plan', () => {
+    const sessions = [
+      executor({}, 's-02'),
+      executor({}, 's-03'),
+      executor({ createdBy: 's-09' }, 's-04'),
+      executor({ planStep: { plan: AT, step: '1' } }, 's-05'),
+    ];
+    expect(planSteps(tasked([item('1')]), 's-01', sessions)[0]!.executor?.id).toBe('s-03');
+  });
+});
+
+describe('published plan with tasks', () => {
+  const plan = tasked([item('7', { task: 'brief', after: ['3'], executor: { provider: 'codex' }, status: 'in_progress' })]);
+  const native = { ...capPlan(state(['pending'])), updatedAt: '2026-10-19T10:00:00.000Z' };
+
+  it('is not replaced by a newer native list while steps are open', () => {
+    expect(latestAgentPlan(plan, native)!.startedAt).toBe(STARTED);
+    expect(latestAgentPlan(tasked([item('1', { task: 'brief', status: 'completed' })]), native)).toBe(native);
+    expect(latestAgentPlan(state(['pending']), native)).toBe(native);
+  });
+
+  it('keeps the new fields in the capped copy and passes the 0.50.0 map check', () => {
+    const capped = capPlan(plan);
+    expect(capped.startedAt).toBe(STARTED);
+    expect(capped.summary.current).toEqual(plan.items[0]);
+    expect(capped.items).toEqual(plan.items);
+    // Копия условий проверки 0.50.0: лишние поля она не смотрит.
+    const old = (value: AgentPlanState): boolean =>
+      value.items.length <= 50 && value.partial === false && Number.isFinite(Date.parse(value.updatedAt)) &&
+      (value.explanation === null || value.explanation.length <= 4096) &&
+      value.items.every((row) => typeof row.id === 'string' && typeof row.subject === 'string' && row.subject.trim().length > 0 &&
+        row.subject.length <= 512 && ['pending', 'in_progress', 'completed'].includes(row.status) && row.activeForm === null &&
+        (row.description === null || row.description.length <= 4096));
+    expect(old(plan)).toBe(true);
+    expect(isPublishedAgentPlan(plan)).toBe(true);
+  });
 });

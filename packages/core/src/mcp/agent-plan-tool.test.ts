@@ -84,3 +84,138 @@ it.each([null, 'missing', 'closed', 'archived'])('refuses a caller without an op
   const client = await connect(condition === null || condition === 'missing' ? condition : 's-01');
   expect((await client.callTool({ name: 'publish_agent_plan', arguments: { steps } })).isError).toBe(true);
 });
+
+const publish = async (client: Client, list: unknown[]) => {
+  const result = await client.callTool({ name: 'publish_agent_plan', arguments: { steps: list } });
+  return { error: result.isError === true, text: (result.content as { text: string }[])[0]!.text };
+};
+const stored = (id = 's-01') => readStoredMap(project, workId).sessions.find(s => s.id === id)!.agentPlan!;
+const planned = [
+  { id: 3, step: 'Schema', status: 'pending', task: 'Write the schema', description: 'Tables', executor: { provider: 'codex', model: 'm1' } },
+  { id: 7, step: 'Screen', status: 'pending', task: 'Build the screen', after: [3] },
+];
+const bare = (rows: typeof planned) => rows.map(({ id, step, status }) => ({ id, step, status }));
+
+async function addExecutor(step: string): Promise<string> {
+  let id = '';
+  await updateMap(project, workId, map => {
+    const session = addSession(map, { provider: 'codex', label: 'executor', task: 'brief', createdBy: 's-01' });
+    session.planStep = { plan: map.sessions.find(s => s.id === 's-01')!.agentPlan!.startedAt!, step };
+    id = session.id;
+  });
+  return id;
+}
+
+it('keeps omitted fields on a status update and removes them with empty values', async () => {
+  const client = await connect();
+  expect((await publish(client, planned)).error).toBe(false);
+  const first = stored();
+  expect(first.items[1]).toMatchObject({ id: '7', after: ['3'] });
+  await publish(client, bare(planned).map(row => ({ ...row, status: row.id === 3 ? 'completed' : 'pending' })));
+  expect(stored().startedAt).toBe(first.startedAt);
+  expect(stored().items).toEqual([{ ...first.items[0], status: 'completed' }, first.items[1]]);
+  await publish(client, [
+    { id: 3, step: 'Schema', status: 'completed', description: '', executor: {} },
+    { id: 7, step: 'Screen', status: 'pending', after: [] },
+  ]);
+  expect(stored().items[0]).toEqual({ id: '3', subject: 'Schema', status: 'completed', description: null, activeForm: null, task: 'Write the schema' });
+  expect(stored().items[1]!.after).toBeUndefined();
+});
+
+it('stores a plain plan exactly as before', async () => {
+  const client = await connect();
+  await publish(client, steps);
+  expect(Object.keys(stored()).sort()).toEqual(['explanation', 'items', 'partial', 'updatedAt']);
+  expect(stored().items[1]).toEqual({ id: '2', subject: 'Verify', status: 'pending', description: null, activeForm: null });
+});
+
+it('inserting a step keeps the numbers and their executors', async () => {
+  const client = await connect();
+  await publish(client, planned);
+  const executorId = await addExecutor('7');
+  const answer = await publish(client, [planned[0], { id: 9, step: 'Migration', status: 'in_progress' }, ...bare([planned[1]!])]);
+  expect(JSON.parse(answer.text).steps).toEqual([
+    { id: 3, status: 'pending' }, { id: 9, status: 'in_progress' }, { id: 7, status: 'pending', session: executorId },
+  ]);
+  // Шаг с исполнителем в счёт «не больше одного in_progress» не идёт.
+  expect((await publish(client, [
+    { id: 3, step: 'Schema', status: 'pending' }, { id: 9, step: 'Migration', status: 'in_progress' }, { id: 7, step: 'Screen', status: 'in_progress' },
+  ])).error).toBe(false);
+});
+
+it.each<[string, unknown[], RegExp]>([
+  ['repeated number', [planned[0], { ...planned[1], id: 3, after: [] }], /repeated/],
+  ['missing number', [planned[0], { step: 'Screen', status: 'pending' }], /needs its id/],
+  ['update without numbers', [{ step: 'Schema', status: 'completed' }], /id of every step/],
+  ['step below', [{ ...planned[0], after: [7] }, planned[1]], /listed above/],
+  ['itself', [planned[0], { ...planned[1], after: [7] }], /listed above/],
+  ['removing a busy step', [planned[0]], /Step 7 cannot be removed: session s-03/],
+  ['clearing with a busy step', [], /cannot be removed/],
+])('refuses: %s', async (_name, list, message) => {
+  const client = await connect();
+  await publish(client, planned);
+  await addExecutor('7');
+  const before = workVersion(project, workId);
+  const answer = await publish(client, list);
+  expect(answer).toMatchObject({ error: true, text: expect.stringMatching(message) });
+  expect(workVersion(project, workId)).toBe(before);
+});
+
+it('a new plan after a finished one does not inherit executors or briefs', async () => {
+  const client = await connect();
+  await publish(client, planned);
+  await addExecutor('3');
+  const first = stored().startedAt;
+  await publish(client, bare(planned).map(row => ({ ...row, status: 'completed' })));
+  expect(stored().startedAt).toBe(first);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const answer = await publish(client, [{ id: 3, step: 'Next', status: 'pending', task: 'Other' }]);
+  expect(JSON.parse(answer.text).steps).toEqual([{ id: 3, status: 'pending' }]);
+  expect(stored().startedAt).not.toBe(first);
+  expect(stored().items[0]!.executor).toBeUndefined();
+});
+
+const foreign: Record<string, (map: Parameters<Parameters<typeof updateMap>[2]>[0]) => void> = {
+  origin: map => { map.sessions[0]!.origin = 'agent'; },
+  createdBy: map => { map.sessions[0]!.createdBy = 's-02'; },
+  recipeStart: map => { map.sessions[0]!.recipeStart = { key: 'k', row: 0, at: new Date().toISOString() }; },
+  swarm: map => {
+    map.swarms = [{
+      id: 'sw-01', tag: 'Research', creator: { kind: 'human' }, objective: 'o', queen: 's-02', status: 'running',
+      createdAt: new Date().toISOString(), endedAt: null,
+      members: [{ sessionId: 's-02', role: 'queen' }, { sessionId: 's-01', role: 'drone' }],
+    }] as unknown as typeof map.swarms;
+  },
+};
+
+it.each(Object.keys(foreign))('a session with %s gets the old schema and a refusal', async kind => {
+  await updateMap(project, workId, foreign[kind]!);
+  const client = await connect();
+  const tool = (await client.listTools()).tools.find(t => t.name === 'publish_agent_plan')!;
+  expect(JSON.stringify(tool)).not.toContain('"task"');
+  for (const list of [planned, [{ id: 1, step: 'A', status: 'pending' }]])
+    expect(await publish(client, list)).toMatchObject({ error: true, text: expect.stringMatching(/only for a session the human started/) });
+  expect((await publish(client, steps)).error).toBe(false);
+});
+
+it('a human session gets the wider schema and reads its own plan back', async () => {
+  const client = await connect();
+  const tool = (await client.listTools()).tools.find(t => t.name === 'publish_agent_plan')!;
+  expect(JSON.stringify(tool)).toContain('"task"');
+  await publish(client, planned);
+  const executorId = await addExecutor('7');
+  const read = async (from: Client, args: Record<string, unknown>) =>
+    ((await from.callTool({ name: 'get_map', arguments: args })).content as { text: string }[])[0]!.text;
+  const own = JSON.parse(await read(client, { session: 's-01' })).session;
+  expect(own.agentPlan.items[1]).toMatchObject({ id: '7', task: 'Build the screen', session: executorId });
+  const other = await connect('s-02');
+  expect(JSON.parse(await read(other, { session: 's-01' })).session.agentPlan).toBeUndefined();
+  expect(await read(other, { session: 's-01', field: 'agentPlan' })).toContain('only for your own session');
+
+  await publish(client, Array.from({ length: 50 }, (_, i) => ({ id: i + 1, step: 'S', status: 'pending', task: 'x'.repeat(4096) })));
+  await updateMap(project, workId, map => { map.sessions.find(s => s.id === executorId)!.lifecycle = 'closed'; });
+  const cut = await read(client, { session: 's-01' });
+  expect(cut.length).toBeLessThan(48 * 1024);
+  expect(JSON.parse(cut).session.agentPlanFull).toContain('agentPlan');
+  expect(JSON.parse(await read(client, { session: 's-01', field: 'agentPlan', maxBytes: 262144 })).text).toContain('x'.repeat(4096));
+});

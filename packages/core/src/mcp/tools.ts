@@ -1,5 +1,5 @@
 import { realpath, stat } from 'node:fs/promises';
-import { AGENT_PLAN_TOOL, publishAgentPlan } from './agent-plan-tool.js';
+import { AGENT_PLAN_TOOL, TASK_PLAN_TOOL, publishAgentPlan } from './agent-plan-tool.js';
 import { homedir } from 'node:os';
 import { isTrustedGuest } from '../work/guest-session.js';
 import { claudeProjectRoots } from '../discover.js';
@@ -51,8 +51,12 @@ import {
   mapOverview,
   topologyListPage,
   TOPOLOGY_FIELDS,
+  capStrings,
+  viewBytes,
   type TopologyField,
 } from '../work/context-pages.js';
+import { planSteps } from '../agent-plan.js';
+import { mayPublishTaskPlan } from '../recipes/start-rules.js';
 import { heldWarning, settleDelayMs } from '../work/delivery.js';
 import { guide, GUIDE_TOPICS, guideTopic } from '../work/guide.js';
 import { mapLetterTx, storeLetterReader, storeLetterReads, unreadLetters, writeLetters, type LetterReads } from '../work/letter-store.js';
@@ -564,7 +568,7 @@ export const TOOLS: Tool[] = [
         room: { type: 'string' },
         field: {
           type: 'string',
-          enum: ['goal', 'title', 'task', 'summary', 'history', 'artifacts', 'contextFrom', 'messages', 'message', 'summaries', 'archive', 'providers', ...TOPOLOGY_FIELDS, 'plan', 'packet'],
+          enum: ['goal', 'title', 'task', 'summary', 'history', 'artifacts', 'contextFrom', 'messages', 'message', 'summaries', 'archive', 'providers', ...TOPOLOGY_FIELDS, 'plan', 'packet', 'agentPlan'],
           description: 'task…contextFrom: with session; messages: room pages (no room: direct); message: by id; archive: other workspaces.',
         },
         id: { type: 'string' },
@@ -950,7 +954,9 @@ async function mapPage(context: McpContext, map: WorkMap, args: Record<string, u
       if (sessionId !== undefined) {
         const session = requireSession(map, sessionId);
         const entry = mapTopology({ ...map, sessions: [session], rooms: [], plans: [] }, context.sessionId, letters).sessions[0];
-        return { session: { ...entry, artifacts: session.artifacts.slice(0, 20), history: session.history.slice(-20) } };
+        // Личный план — только свой: агент читает номера и задания обратно, чтобы обновить их.
+        const own = session.id === context.sessionId && session.agentPlan !== undefined ? ownPlanDetail(map, session) : {};
+        return { session: { ...entry, artifacts: session.artifacts.slice(0, 20), history: session.history.slice(-20), ...own } };
       }
       if (roomId !== undefined) {
         const room = requireRoom(map, roomId);
@@ -1015,6 +1021,10 @@ async function mapPage(context: McpContext, map: WorkMap, args: Record<string, u
     // Остальные поля — поля одной сессии.
     if (sessionId === undefined) throw new Error(`field ${field} needs the session argument`);
     const session = requireSession(map, sessionId);
+    if (field === 'agentPlan') {
+      if (sessionId !== context.sessionId) throw new Error('field agentPlan is only for your own session');
+      return { session: sessionId, field, format: 'json', ...textPage(JSON.stringify(session.agentPlan ?? null), cursorRaw, maxBytes) };
+    }
     if (field === 'task') return { session: sessionId, field, ...textPage(session.task, cursorRaw, maxBytes) };
     if (field === 'summary') return { session: sessionId, field, ...textPage(session.summary ?? '', cursorRaw, maxBytes) };
     if (field === 'contextFrom') return { session: sessionId, field, contextFrom: session.contextFrom };
@@ -1032,6 +1042,22 @@ async function mapPage(context: McpContext, map: WorkMap, args: Record<string, u
     if (error instanceof PageError) throw new Error(`${error.code}: ${error.message}`);
     throw error;
   }
+}
+
+/** Больше этого план в детали сессии не отдаётся целыми строками: полный текст — страницами `field: "agentPlan"`. */
+const OWN_PLAN_MAX_BYTES = 32 * 1024;
+const OWN_PLAN_TEXT_MAX = 256;
+
+/** Свой план в `get_map {session}`: номера, статусы, задания и сессии исполнителей шагов. */
+function ownPlanDetail(map: WorkMap, session: WorkSession): Record<string, unknown> {
+  const plan = session.agentPlan!;
+  const steps = planSteps(plan, session.id, map.sessions);
+  const full = { ...plan, items: steps.map(({ item, executor }) => (executor === null ? item : { ...item, session: executor.id })) };
+  if (viewBytes(full) <= OWN_PLAN_MAX_BYTES) return { agentPlan: full };
+  return {
+    agentPlan: capStrings(full, OWN_PLAN_TEXT_MAX, 'agentPlan', []),
+    agentPlanFull: `Texts are cut: get_map {session: "${session.id}", field: "agentPlan"}`,
+  };
 }
 
 /** Резюме в странице `summaries`: длинное сокращается с полным размером — целиком оно читается полем summary. */
@@ -2564,7 +2590,9 @@ export function createToolRunner(context: McpContext): ToolRunner {
       if (context.toolProfile === 'own' || (caller !== undefined && isOwnSession(caller))) {
         return TOOLS.filter((tool) => ownToolAllowed(tool.name));
       }
-      return [...TOOLS, ...(mayUseFlowTools(caller) ? FLOW_TOOLS : []), ...(navigator ? [await navigator.list()] : [])];
+      const taskPlan = caller !== undefined && mayPublishTaskPlan(await readMap(context.projectPath, context.workId), caller.id);
+      const tools = taskPlan ? TOOLS.map((tool) => (tool === AGENT_PLAN_TOOL ? TASK_PLAN_TOOL : tool)) : TOOLS;
+      return [...tools, ...(mayUseFlowTools(caller) ? FLOW_TOOLS : []), ...(navigator ? [await navigator.list()] : [])];
     },
     async call(name, args, meta, signal, callId): Promise<CallToolResult> {
       try {
