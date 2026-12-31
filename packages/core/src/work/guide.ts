@@ -71,7 +71,8 @@ for a free slot: do not start the step again. To ask for rework, message the exe
 stays submitted until its next report. A failed or stopped step can be started again: the previous
 executor is closed, its worktree and changes stay. If you work in your own worktree, every step
 gets its own copy from your branch. When two or more executors will run at once, including steps
-you start back to back, pass worktree: true to each.
+you start back to back, pass worktree: true to each (git projects only; not when the human asked
+for no commits).
 
 Running the plan includes a local commit for each accepted step, never a push. Before the first
 launch tell the human in one or two sentences what the steps are and that each accepted step is
@@ -79,8 +80,8 @@ committed locally. If they asked you to run it all, say this too, but do not wai
 otherwise wait for their choice. After an executor reports done, check the result, bring its changes into your
 branch and commit them, also when it worked in the project folder; only then mark the step
 completed and close the executor: completing opens dependent steps, whose copies start from the
-last commit. Do not tell executors to leave work uncommitted. If the human asked for no commits,
-run the steps one at a time in the project folder. Before you start a step of your own, mark the
+last commit. Do not tell executors to leave work uncommitted. If the human asked for no commits
+or the project has no git, run the steps one at a time in the project folder, without worktree. Before you start a step of your own, mark the
 steps it waits for completed.
 
 A room lead's own \`report\` sends the finished result to the room owner by itself.

@@ -231,7 +231,7 @@ it('the wider description says when to give a task, how to brief, start and clos
   for (const phrase of [
     'at least two parts can go to other sessions', 'does not see this conversation', 'only real dependencies',
     'No step starts by itself', 'show the plan and let them choose', 'only then mark the step completed', 'without tasks',
-    'a local commit for each accepted step, never a push', 'Before the first launch tell the human', 'If they asked you to run it all, say this too, but do not wait for a reply; otherwise wait for their choice', 'mark the steps it waits for completed', 'also when it worked in the project folder', 'Do not tell executors to leave work uncommitted', 'If the human asked for no commits',
+    'a local commit for each accepted step, never a push', 'Before the first launch tell the human', 'If they asked you to run it all, say this too, but do not wait for a reply; otherwise wait for their choice', 'mark the steps it waits for completed', 'also when it worked in the project folder', 'Do not tell executors to leave work uncommitted', 'If the human asked for no commits or the project has no git, run the steps one at a time in the project folder, without worktree',
   ]) expect(text).toContain(phrase);
 });
 
