@@ -207,16 +207,19 @@ function ChoiceMenu({ menu }: { menu: ChoiceMenuProps }): JSX.Element {
           title={effort === null ? menu.modelLabel : `${menu.modelLabel} · ${effort}`}
           className="min-w-0 max-w-[40cqw] shrink justify-start overflow-hidden"
         >
-          {/* Длинная модель обрезается многоточием, уровень виден целиком: он короткий, и его меняют чаще. Ужимается он только рядом
-          с чипами агентов и процессов в шапке уже 800 px. */}
-          <span data-testid="chat-model-label" className="min-w-0 truncate">
-            {menu.modelLabel}
-          </span>
-          {effort === null ? null : (
-            <span data-testid="chat-effort-label" className="shrink-0 group-has-[[data-work-chip]]/bar:@max-[784px]/toolbar:min-w-0 group-has-[[data-work-chip]]/bar:@max-[784px]/toolbar:shrink group-has-[[data-work-chip]]/bar:@max-[784px]/toolbar:truncate">
-              · {effort}
+          {/* Уровень короткий, и его меняют чаще: место сначала ему, не влез и он — многоточие. Модели нужно хотя бы 12ch (или всё её
+          имя), иначе она переносится на вторую, скрытую строку целиком, а не сжимается до буквы. `order` и `row-reverse` —
+          чтобы переносилась она, а не уровень, при прежнем порядке текста. */}
+          <span className="flex h-4 min-w-0 flex-row-reverse flex-wrap justify-end gap-x-1 overflow-hidden">
+            <span data-testid="chat-model-label" className={cn('min-w-0 truncate', effort !== null && 'order-2 max-w-max grow basis-[12ch]')}>
+              {menu.modelLabel}
             </span>
-          )}
+            {effort === null ? null : (
+              <span data-testid="chat-effort-label" className="order-1 min-w-0 truncate">
+                · {effort}
+              </span>
+            )}
+          </span>
           <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
