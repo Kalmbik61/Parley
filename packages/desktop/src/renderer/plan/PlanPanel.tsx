@@ -3,10 +3,10 @@
  * поверхностей. Сверху полоска с названием и крестиком (в узком виде — «К чату»), ниже заголовок с ходом и шаги.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, CheckCircle2, Circle, ListChecks, LoaderCircle, X } from 'lucide-react';
 import type { WindowWorkEntry, WorkSession } from '@parley/core';
-import { planSummary, type AgentPlan, type AgentPlanItem } from '@parley/core/agent-plan';
+import { latestAgentPlan, planSummary, type AgentPlan, type AgentPlanItem } from '@parley/core/agent-plan';
 import { refKey, type SessionRef } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { sessionWorks } from '../attention/derive.js';
@@ -19,11 +19,14 @@ import { useLayoutStore } from '../layout/store.js';
 import { openTab, updateTab } from '../layout/tree.js';
 import { useFeedAvailability } from '../lib/feed-view.js';
 import { sessionRowLabel } from '../lib/participant.js';
+import { openPlanInChat } from './open-plan.js';
 import { workKey as workKeyOf } from '../lib/tree-order.js';
 import { useActivityStore } from '../store/activity.js';
 import { useWorksStore } from '../store/works.js';
 import { Button } from '../ui/button.js';
 import { roomPlanLinks } from './plan-links.js';
+import { TaskBar, taskCounts, TaskSteps } from './TaskSteps.js';
+import { usePlanSteps } from './use-plan-steps.js';
 
 export interface PlanPanelProps {
   workKey: string;
@@ -54,8 +57,24 @@ function PlanPanelBody({ workKey, narrow, onClose, onAsked, entry, session }: Pl
   const working = sessionWorks(session, activity?.activity ?? null);
   const links = roomPlanLinks(entry, session.id);
   const backRef = useRef<HTMLButtonElement>(null);
-
+  const tasks = usePlanSteps(entry, session.id, plan);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const [marked, setMarked] = useState<string | null>(null);
+  const unmark = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => () => clearTimeout(unmark.current), []);
+
+  const mark = (id: string | null): void => {
+    clearTimeout(unmark.current);
+    setMarked(id);
+  };
+  const jump = (id: string): void => {
+    const row = bodyRef.current?.querySelector<HTMLElement>(`[data-step="${id}"]`);
+    if (row == null) return;
+    row.scrollIntoView?.({ block: 'nearest' });
+    mark(id);
+    unmark.current = setTimeout(() => setMarked(null), 1100);
+  };
+
   // Читается при рендере, пока кнопка ещё в документе: в широком виде она исчезнет вместе с фокусом.
   const backHadFocus = backRef.current !== null && document.activeElement === backRef.current;
 
@@ -83,7 +102,9 @@ function PlanPanelBody({ workKey, narrow, onClose, onAsked, entry, session }: Pl
       aria-label={S.planPanel.title}
       className="flex h-full min-h-0 w-full flex-col bg-sheet"
       onKeyDown={(event) => {
-        if (event.key === 'Escape') onClose();
+        // Escape, закрывший вложенный диалог или меню, панель не трогает: тот уже отменил действие по умолчанию,
+        // а его портал всплывает сюда по дереву React, не по DOM.
+        if (event.key === 'Escape' && !event.defaultPrevented && event.currentTarget.contains(event.target as Node)) onClose();
       }}
     >
       {/* `tabIndex={-1}` у полоски и тела: щелчок по тексту оставляет фокус в панели, и Escape её закрывает. */}
@@ -103,6 +124,7 @@ function PlanPanelBody({ workKey, narrow, onClose, onAsked, entry, session }: Pl
         )}
       </div>
       <div ref={bodyRef} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto outline-none">
+        <StepOfPlanLink entry={entry} session={session} />
         {plan === null || plan.items.length === 0 ? (
           <div className="flex flex-col items-center gap-2 px-7 py-11 text-center">
             <ListChecks className="size-6 text-muted-foreground" aria-hidden="true" />
@@ -122,14 +144,31 @@ function PlanPanelBody({ workKey, narrow, onClose, onAsked, entry, session }: Pl
             <PlanHead
               title={sessionRowLabel(session.id, session.label)}
               plan={plan}
+              bar={tasks === null ? <SimpleBar plan={plan} /> : <TaskBar steps={tasks.steps} hostId={session.id} onJump={jump} />}
+              counts={tasks === null ? simpleCounts(plan) : taskCounts(tasks.steps)}
               unfinished={!working && session.result === 'done'}
             >
               <PlanRoomLinks links={links} onOpenRoom={openRoom} />
             </PlanHead>
-            <div className="px-4 py-2">
-              <PlanSteps items={plan.items} working={working} />
-              {plan.omitted > 0 ? <p className="text-xs text-muted-foreground">{S.planPanel.more(plan.omitted)}</p> : null}
-            </div>
+            {tasks === null ? (
+              <div className="px-4 py-2">
+                <PlanSteps items={plan.items} working={working} />
+                {plan.omitted > 0 ? <p className="text-xs text-muted-foreground">{S.planPanel.more(plan.omitted)}</p> : null}
+              </div>
+            ) : (
+              <div className="px-2.5 pb-5 pt-2">
+                <TaskSteps
+                  // Новый план той же сессии нумеруется с 1: раскрытое прежнего ему не достаётся.
+                  key={`${key}:${plan.startedAt}`}
+                  {...tasks}
+                  hostRef={sessionRef}
+                  hostWorking={working}
+                  marked={marked}
+                  onMark={mark}
+                  onJump={jump}
+                />
+              </div>
+            )}
           </>
         )}
       </div>
@@ -137,15 +176,54 @@ function PlanPanelBody({ workKey, narrow, onClose, onAsked, entry, session }: Pl
   );
 }
 
-/** Заголовок плана: название, полоса по шагам и счётчики. У неполного плана точных чисел нет — их не показываем. */
-function PlanHead({ title, plan, unfinished, children }: { title: string; plan: AgentPlan; unfinished: boolean; children: React.ReactNode }): JSX.Element {
+/** «Это шаг 5 в плане S01»: пока хозяин жив и его план тот же. */
+function StepOfPlanLink({ entry, session }: { entry: WindowWorkEntry; session: WorkSession }): JSX.Element | null {
+  const link = session.planStep;
+  const host = link === undefined ? undefined : entry.map.sessions.find((item) => item.id === session.createdBy && item.lifecycle !== 'closed');
+  const ref = { projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: host?.id ?? '' };
+  const native = useActivityStore((state) => (host === undefined ? null : state.byRef[refKey(ref)]?.metrics?.plan));
+  if (link === undefined || host === undefined || latestAgentPlan(host.agentPlan, native)?.startedAt !== link.plan) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => openPlanInChat(ref)}
+      className="flex w-full items-center gap-1.5 border-b border-border px-4 py-2 text-left text-xs text-primary [overflow-wrap:anywhere] hover:underline"
+    >
+      <ArrowLeft className="size-3.5 shrink-0" aria-hidden="true" />
+      <span className="min-w-0">{S.planPanel.stepOf(link.step, sessionRowLabel(host.id, host.label))}</span>
+    </button>
+  );
+}
+
+type Counts = readonly (readonly [name: string, count: number, alarm: boolean])[];
+
+function simpleCounts(plan: AgentPlan): Counts {
   const { done, total } = planSummary(plan);
   const running = plan.items.filter((item) => item.status === 'in_progress').length;
-  const counts = [
-    [S.planPanel.done, done],
-    [S.planPanel.running, running],
-    [S.planPanel.ahead, total - done - running],
-  ] as const;
+  return [
+    [S.planPanel.done, done, false],
+    [S.planPanel.running, running, false],
+    [S.planPanel.ahead, total - done - running, false],
+  ];
+}
+
+function SimpleBar({ plan }: { plan: AgentPlan }): JSX.Element {
+  return (
+    <div className="flex gap-[3px]" aria-hidden="true">
+      {plan.items.map((item, index) => (
+        <span
+          key={item.id ?? index}
+          data-step-state={item.status}
+          className={`h-1.5 min-w-0 flex-1 rounded-sm ${item.status === 'completed' ? 'bg-status-success' : item.status === 'in_progress' ? 'bg-accent-500' : 'bg-foreground/15'}`}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** Заголовок плана: название, полоса по шагам и счётчики. У неполного плана точных чисел нет — их не показываем. */
+function PlanHead({ title, plan, bar, counts, unfinished, children }: { title: string; plan: AgentPlan; bar: ReactNode; counts: Counts; unfinished: boolean; children: ReactNode }): JSX.Element {
+  const { done, total } = planSummary(plan);
   return (
     <div className="flex flex-col gap-2 border-b border-border px-4 py-3">
       <h2 className="break-words text-base font-semibold leading-snug">{title}</h2>
@@ -153,20 +231,12 @@ function PlanHead({ title, plan, unfinished, children }: { title: string; plan: 
         <p className="text-xs text-muted-foreground">{S.planPanel.incomplete}</p>
       ) : (
         <>
-          <div className="flex gap-[3px]" aria-hidden="true">
-            {plan.items.map((item, index) => (
-              <span
-                key={item.id ?? index}
-                data-step-state={item.status}
-                className={`h-1.5 min-w-0 flex-1 rounded-sm ${item.status === 'completed' ? 'bg-status-success' : item.status === 'in_progress' ? 'bg-accent-500' : 'bg-foreground/15'}`}
-              />
-            ))}
-          </div>
+          {bar}
           <div className="flex flex-wrap gap-x-3.5 text-xs tabular-nums text-muted-foreground">
-            {counts.map(([name, count], index) =>
+            {counts.map(([name, count, alarm], index) =>
               index > 0 && count === 0 ? null : (
-                <span key={name}>
-                  {name} <b className="font-semibold text-foreground">{count}</b>
+                <span key={name} className={alarm ? 'text-accent-700' : undefined}>
+                  {name} <b className={`font-semibold${alarm ? '' : ' text-foreground'}`}>{count}</b>
                 </span>
               ),
             )}
