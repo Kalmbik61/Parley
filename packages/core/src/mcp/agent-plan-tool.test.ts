@@ -253,3 +253,22 @@ it('an executor of a human-launched step gets no plan with tasks and no recipes 
     message: `origin: ${executorId} was created for a step of another session's plan; only a session the human started may start a recipe. Ask the human.`,
   });
 });
+
+it('refuses the number of a removed step that had an executor and names a free one', async () => {
+  const client = await connect();
+  await publish(client, planned);
+  const executorId = await addExecutor('7');
+  await updateMap(project, workId, map => { map.sessions.find(s => s.id === executorId)!.result = 'failed'; });
+  await publish(client, [planned[0]]);
+  const before = workVersion(project, workId);
+  expect(await publish(client, [planned[0], { id: 7, step: 'Other', status: 'pending', task: 'Other' }])).toEqual({
+    error: true,
+    text: `Step id 7 belonged to a removed step that session ${executorId} worked on: give the new step an unused id, for example 1`,
+  });
+  expect(workVersion(project, workId)).toBe(before);
+  expect((await publish(client, [planned[0], { id: 1, step: 'Other', status: 'pending', task: 'Other' }])).error).toBe(false);
+  // Новый план — новые номера: прежние исполнители к нему не относятся.
+  await publish(client, []);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  expect((await publish(client, planned)).error).toBe(false);
+});

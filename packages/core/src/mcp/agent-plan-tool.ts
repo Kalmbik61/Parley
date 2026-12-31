@@ -8,10 +8,12 @@ import {
   planSteps,
   type AgentPlanExecutor,
   type AgentPlanItem,
+  type AgentPlanState,
   type AgentPlanStatus,
 } from '../agent-plan.js';
 import { mayPublishTaskPlan } from '../recipes/start-rules.js';
 import { updateMap } from '../work/store.js';
+import type { WorkMap } from '../work/types.js';
 import type { McpContext } from './context.js';
 
 export const AGENT_PLAN_TOOL: Tool = {
@@ -41,7 +43,7 @@ const EXECUTOR_KEYS = ['provider', 'model', 'effort'] as const;
 /** Расширенный вариант для сессии, которую начал человек (`tools/list`); право проверяет запись, а не эта схема. */
 export const TASK_PLAN_TOOL: Tool = {
   ...AGENT_PLAN_TOOL,
-  description: `${AGENT_PLAN_TOOL.description} Give steps a task when the human asks or at least two parts can go to other sessions; small edits and your own steps get none. A task is a self-contained brief, as its executor does not see this conversation: goal, files, expected result, how to check, and the branch or path if the work is not in the project folder. Such a plan gives every step a permanent id; after lists only real dependencies (earlier ids); executor is a suggestion. Resend the full list: omitted task, after, executor and description of a known id are kept; "", [] or {} removes. Start a new plan only after clearing or finishing the previous one. No step starts by itself: the human starts it in the plan panel, or you with create_session planStep. Unless the human asked you to run it all, show the plan and let them choose; if they did, start ready steps yourself. After an executor reports done, check the result, bring the changes over and commit them, only then mark the step completed and close the executor: completing opens dependent steps, whose copies start from the last commit. A step's executor keeps its own plan without tasks.`,
+  description: `${AGENT_PLAN_TOOL.description} Give steps a task when the human asks or at least two parts can go to other sessions; small edits and your own steps get none. A task is a self-contained brief, as its executor does not see this conversation: goal, files, expected result, how to check, and the branch or path if the work is not in the project folder. Such a plan gives every step a permanent id (never reuse a removed one); after lists only real dependencies (earlier ids); executor is a suggestion. Resend the full list: omitted task, after, executor and description of a known id are kept; "", [] or {} removes. Start a new plan only after clearing or finishing the previous one. No step starts by itself: the human starts it in the plan panel, or you with create_session planStep. Unless the human asked you to run it all, show the plan and let them choose; if they did, start ready steps yourself. After an executor reports done, check the result, bring the changes over and commit them, only then mark the step completed and close the executor: completing opens dependent steps, whose copies start from the last commit. A step's executor keeps its own plan without tasks.`,
   inputSchema: {
     ...AGENT_PLAN_TOOL.inputSchema,
     properties: {
@@ -156,6 +158,20 @@ function checkTaskPlan(rows: StepInput[], items: AgentPlanItem[]): void {
   }
 }
 
+/** Номер убранного шага, у которого был исполнитель, новому не достаётся: шаг получил бы чужие «сдан» или «не вышло». */
+function checkReusedIds(map: WorkMap, sessionId: string, previous: AgentPlanState, items: AgentPlanItem[]): void {
+  const worked = new Map(map.sessions
+    .filter((row) => row.createdBy === sessionId && row.planStep?.plan === previous.startedAt)
+    .map((row) => [row.planStep!.step, row.id]));
+  const known = new Set(previous.items.map((item) => item.id));
+  const reused = items.find((item) => !known.has(item.id) && worked.has(item.id!));
+  if (reused === undefined) return;
+  const taken = new Set([...worked.keys(), ...items.map((item) => item.id!)]);
+  let free = 1;
+  while (taken.has(String(free))) free += 1;
+  throw new Error(`Step id ${reused.id} belonged to a removed step that session ${worked.get(reused.id!)} worked on: give the new step an unused id, for example ${free}`);
+}
+
 export async function publishAgentPlan(context: McpContext, args: Record<string, unknown>): Promise<unknown> {
   const { sessionId } = context;
   if (sessionId === null) throw new Error('Publishing a plan requires a Parley session');
@@ -185,6 +201,7 @@ export async function publishAgentPlan(context: McpContext, args: Record<string,
     if (tasked) {
       if (!eligible) throw refuse();
       checkTaskPlan(rows, items);
+      if (!fresh) checkReusedIds(map, sessionId, previous!, items);
     } else {
       // Без номеров задания не сольются, и план с заданиями молча пропал бы.
       if (unfinished && rows.some((row) => row.id === undefined))
