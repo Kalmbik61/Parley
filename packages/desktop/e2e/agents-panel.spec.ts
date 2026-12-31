@@ -306,6 +306,9 @@ test.describe('панель Agents правого сайдбара (план 202
     await expect(row).toHaveCount(1);
     await expect(row).toContainText(DESCRIPTION.slice(0, 40));
     await expect(row).toContainText(COMMAND.slice(0, 30));
+    // План сессии живёт в панели чата, здесь его нет.
+    await expect(window.getByTestId('right-sidebar').getByRole('heading', { name: 'Plan' })).toHaveCount(0);
+    await expect(window.getByTestId('right-sidebar')).not.toContainText('plan');
 
     await row.click();
     const detail = window.getByTestId('agent-detail');

@@ -4,6 +4,20 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## Unreleased
+
+### Changed
+
+- **The session plan now sits beside its chat.** A button in the chat toolbar shows the progress of
+  the plan and opens a panel with its steps next to the conversation; in a narrow window the panel
+  covers the chat and **Back to chat** closes it. From a room, the plan chip, the plan line and the
+  **Plan** button of a participant open that session with the panel. Each session remembers whether
+  its panel is open and how wide it is.
+
+### Removed
+
+- **The Subagents tab no longer shows the session plan.** It lists only subagents.
+
 ## 0.50.0
 
 ### Changed

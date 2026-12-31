@@ -77,7 +77,7 @@ function claudePlan(id: string, cwd: string, count = 3, current = 2): string {
 }
 
 // Приёмка на журналах-фикстурах: отдельные дома провайдеров, без платных запусков агентов.
-test('план из журнала доходит до карточки комнаты и панели Agents участника', async () => {
+test('план из журнала доходит до карточки комнаты и панели плана участника', async () => {
   test.setTimeout(120_000);
   const home = await makeTempHome('agent-plans');
   const project = await makeTempProject('agent-plans');
@@ -217,9 +217,8 @@ test('план из журнала доходит до карточки комн
     const card = window.locator(`[data-participant="${members[0]}"]`);
     await expect(card).toContainText('Ledger step 2', { timeout: 30_000 });
     await expect(card.getByRole('button', { name: '1/3', exact: true })).toBeVisible();
-    await expect(window.locator(`[data-participant="${members[2]}"]`)).toContainText(
-      'Codex ledger check',
-    );
+    // Codex в фикстуре простаивает: строки с названием шага у его карточки нет, есть только ход плана.
+    await expect(window.locator(`[data-participant="${members[2]}"]`).getByRole('button', { name: '0/1', exact: true })).toBeVisible();
     await card.getByRole('button', { name: '1/3', exact: true }).hover();
     await expect(window.getByText(description, { exact: true }).first()).toBeVisible();
     await window.mouse.move(0, 0);
@@ -228,12 +227,16 @@ test('план из журнала доходит до карточки комн
     );
     await expect.poll(() => window.evaluate(() => innerWidth)).toBe(800);
     await expect(window.locator('[data-work-sidebar]')).toBeVisible();
-    await card.getByRole('button', { name: '1/3', exact: true }).click();
-    await expect(window.locator('[data-work-sidebar]')).toHaveCount(0);
-    await expect(roomTab).toHaveAttribute('data-active', 'true');
-    const panel = window
-      .getByTestId('right-sidebar')
-      .getByRole('region', { name: 'Plan', exact: true });
+    const chip = card.getByRole('button', { name: '1/3', exact: true });
+    const tabOf = (sessionId: string) => window.locator(`[role="tab"][data-tab-id="terminal:${sessionId}"]`);
+    const panel = window.getByTestId('plan-panel');
+    const toggle = window.getByTestId('plan-panel-toggle');
+    const back = panel.getByRole('button', { name: 'Back to chat' });
+    await chip.click();
+    // Окно 800: панель ложится поверх вида, левый сайдбар остаётся.
+    await expect(tabOf(members[0]!)).toHaveAttribute('data-active', 'true');
+    await expect(window.locator('[data-work-sidebar]')).toBeVisible();
+    await expect(window.locator('[data-panel-mode="covering"]')).toBeVisible();
     await expect(panel).toContainText('Ledger step 2');
     const roomLink = panel.getByRole('button', {
       name: 'pl-01 · item 1: Room ledger acceptance',
@@ -245,54 +248,87 @@ test('план из журнала доходит до карточки комн
       'aria-expanded',
       'true',
     );
-    await roomLink.click();
-    await expect(roomTab).toHaveAttribute('data-active', 'true');
-    await expect(window.getByTestId('right-sidebar')).toBeVisible();
     await mkdir(path.resolve(dirname, '../test-results/agent-plans'), { recursive: true });
     await expect(window.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 15_000 });
-    const cardBounds = await card.boundingBox();
-    const chipBounds = await card.getByRole('button', { name: '1/3', exact: true }).boundingBox();
-    expect(chipBounds!.x + chipBounds!.width).toBeLessThanOrEqual(
-      cardBounds!.x + cardBounds!.width,
-    );
     for (const theme of ['light', 'dark']) {
       await window.keyboard.press('Meta+J');
       await window.locator('[data-palette] [cmdk-input]').fill(`Theme: ${theme}`);
       await window.keyboard.press('Enter');
       await expect(window.locator('[data-palette]')).toHaveCount(0);
+      // Цвета меняются переходом: кадр сразу после палитры застаёт прежние.
+      await window.waitForTimeout(500);
       await window.screenshot({
         path: path.resolve(dirname, `../test-results/agent-plans/${theme}-800x500.png`),
       });
     }
-    // Пин A снимается при активации терминала B, в том числе пока правый сайдбар скрыт.
+    const surface = window.locator(`[data-surface-layer] [data-tab-id="terminal:${members[0]}"]`);
+    await expect(surface).toBeHidden();
+    await back.click();
+    await expect(panel).toHaveCount(0);
+    await expect(surface).toBeVisible();
+    await expect(toggle).toBeFocused();
+    await expect(toggle).toHaveText('1/3');
+    await roomTab.click();
+    const cardBounds = await card.boundingBox();
+    const chipBounds = await chip.boundingBox();
+    expect(chipBounds!.x + chipBounds!.width).toBeLessThanOrEqual(cardBounds!.x + cardBounds!.width);
+    await chip.click();
+    await roomLink.click();
+    await expect(roomTab).toHaveAttribute('data-active', 'true');
+
+    // Широкое окно: панель рядом, терминал уступает ей ширину, а во вкладке «Субагенты» плана нет.
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: 1400, height: 900 }),
+    );
+    await expect.poll(() => window.evaluate(() => innerWidth)).toBe(1400);
+    await chip.click();
+    await expect(window.locator('[data-panel-mode="beside"]')).toBeVisible();
+    const edges = async (): Promise<{ terminal: number; panel: number; width: number }> => {
+      const terminal = (await surface.boundingBox())!;
+      const area = await window.locator('[data-panel-area]').boundingBox();
+      return { terminal: terminal.x + terminal.width, panel: area?.x ?? 0, width: terminal.width };
+    };
+    await expect.poll(async () => (await edges()).terminal - (await edges()).panel).toBeLessThanOrEqual(1);
+    const narrowed = (await edges()).width;
+    await toggle.click();
+    await expect.poll(async () => (await surface.boundingBox())!.width).toBeGreaterThan(narrowed + 200);
+    await toggle.click();
+    const sidebar = window.getByTestId('right-sidebar');
+    if ((await sidebar.count()) === 0) await window.getByRole('button', { name: 'Right sidebar', exact: true }).click();
+    await sidebar.getByRole('tab', { name: 'Subagents' }).click();
+    await expect(sidebar.getByTestId('agents-panel')).toBeVisible();
+    await expect(sidebar).not.toContainText('Ledger step');
+    await window.getByRole('button', { name: 'Right sidebar', exact: true }).click();
+    await expect(sidebar).toHaveCount(0);
+
+    // Открытость панели — своя у каждой сессии.
+    await roomTab.click();
     const otherCard = window.locator(`[data-participant="${members[1]}"]`);
     await otherCard.getByRole('button').first().click();
-    const otherTab = window.locator(`[role="tab"][data-tab-id="terminal:${members[1]}"]`);
-    await expect(otherTab).toHaveAttribute('data-active', 'true');
-    await expect(panel).toContainText('Plan · 0/2');
+    await expect(tabOf(members[1]!)).toHaveAttribute('data-active', 'true');
+    await expect(toggle).toHaveText('0/2');
+    await expect(panel).toHaveCount(0);
+    await toggle.click();
+    await expect(panel).toContainText('Ledger step 2');
     await expect(panel.getByRole('button', { name: 'Ledger step 3', exact: true })).toHaveCount(0);
-    await roomTab.click();
-    await card.getByRole('button', { name: '1/3', exact: true }).click();
-    await expect(panel).toContainText('Plan · 1/3');
-    await window.getByRole('button', { name: 'Right sidebar', exact: true }).click();
-    await expect(window.getByTestId('right-sidebar')).toHaveCount(0);
-    await otherTab.click();
-    await window.getByRole('button', { name: 'Right sidebar', exact: true }).click();
-    await expect(panel).toContainText('Plan · 0/2');
-    await roomTab.click();
-    await card.getByRole('button', { name: '1/3', exact: true }).click();
-    await expect(panel).toContainText('Plan · 1/3');
+    await tabOf(members[0]!).click();
+    await expect(toggle).toHaveText('1/3');
+    await expect(panel).toContainText('Ledger step 2');
     // Ротация журнала сбрасывает инкрементальный курсор; переписывание более длинного файла на месте не является append.
     await writeFile(`${claudeFile}.next`, claudePlan(nativeIds[0]!, project, 60, 51));
     await rename(`${claudeFile}.next`, claudeFile);
-    await expect(card).toContainText('Ledger step 51', { timeout: 30_000 });
-    await expect(panel).toContainText('Ledger step 51');
+    await expect(panel).toContainText('Ledger step 51', { timeout: 30_000 });
+    await roomTab.click();
+    await expect(card).toContainText('Ledger step 51');
+    await tabOf(members[0]!).click();
     await expect(panel).toContainText('+10 more');
     await writeFile(`${claudeFile}.next`, claudePlan(nativeIds[0]!, project, 60, 61));
     await rename(`${claudeFile}.next`, claudeFile);
-    await expect(card).toContainText('Review the ledger migration', { timeout: 30_000 });
+    await expect(toggle).toHaveText('60/60', { timeout: 30_000 });
+    await roomTab.click();
+    await expect(card).toContainText('Review the ledger migration');
     await expect(card.getByRole('button', { name: '60/60', exact: true })).toHaveCount(0);
-    await expect(panel).toContainText('Plan · 60/60');
+    await tabOf(members[0]!).click();
     const partialAt = new Date().toISOString();
     await writeFile(
       `${claudeFile}.next`,
@@ -327,9 +363,10 @@ test('план из журнала доходит до карточки комн
       ]),
     );
     await rename(`${claudeFile}.next`, claudeFile);
+    await expect(panel).toContainText('Plan may be incomplete', { timeout: 30_000 });
+    await expect(toggle).toHaveText('');
+    await roomTab.click();
     await expect(card.getByRole('button', { name: 'Plan', exact: true })).toBeVisible();
-    await expect(panel).toContainText('Plan may be incomplete');
-    await expect(panel).not.toContainText('0/1');
     // A session with no native plan still has an entry point; explicit publication goes through the database like any other map write.
     const codexCard = window.locator(`[data-participant="${members[2]}"]`);
     const currentMap = readStoredMapE2E(home, project, workId);
@@ -339,7 +376,8 @@ test('план из журнала доходит до карточки комн
     // The write goes past the host (a second process); the host notices it within ~0.5 s, so a long timeout only covers a loaded machine.
     await expect(codexCard.getByRole('button', { name: 'Plan', exact: true })).toBeVisible({ timeout: 30_000 });
     await codexCard.getByRole('button', { name: 'Plan', exact: true }).click();
-    await expect(panel).toContainText('No personal steps published yet');
+    await expect(tabOf(members[2]!)).toHaveAttribute('data-active', 'true');
+    await expect(panel).toContainText('No plan yet');
     const publishedMap = readStoredMapE2E(home, project, workId);
     publishedMap.sessions.find(session => session.id === members[2])!.agentPlan = {
       items: [
@@ -348,10 +386,12 @@ test('план из журнала доходит до карточки комн
       ], explanation: null, partial: false, updatedAt: new Date().toISOString(),
     };
     replaceStoredMapE2E(home, project, workId, withoutLettersE2E(publishedMap));
-    await expect(codexCard).toContainText('Verify published progress', { timeout: 30_000 });
-    await expect(panel).toContainText('Plan · 1/2');
+    await expect(toggle).toHaveText('1/2', { timeout: 30_000 });
+    await expect(panel).toContainText('Verify published progress');
     await expect(panel).toContainText('Visible without sending the lead a message');
-    await window.screenshot({ path: path.resolve(dirname, '../test-results/agent-plans/published-800x500.png') });
+    await window.screenshot({ path: path.resolve(dirname, '../test-results/agent-plans/published.png') });
+    await roomTab.click();
+    await expect(codexCard.getByRole('button', { name: '1/2', exact: true })).toBeVisible();
 
   } finally {
     await stopApp(app);

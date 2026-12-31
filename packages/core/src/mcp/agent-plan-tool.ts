@@ -6,7 +6,7 @@ import type { McpContext } from './context.js';
 export const AGENT_PLAN_TOOL: Tool = {
   name: 'publish_agent_plan',
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-  description: 'Publish your own execution steps to the human’s agent card and Agents panel: the full list before multi-step work, updated as steps change; an empty list clears it. Changes no room assignments. Use explanation for blockers.',
+  description: 'Publish your own execution steps to the human’s agent card and the plan panel of your chat: the full list before multi-step work, updated as steps change; an empty list clears it. Changes no room assignments. Use explanation for blockers.',
   inputSchema: {
     type: 'object', additionalProperties: false, required: ['steps'],
     properties: {

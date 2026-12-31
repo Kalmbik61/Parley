@@ -3,13 +3,14 @@
  * поверхностей. Сверху полоска с названием и крестиком (в узком виде — «К чату»), ниже заголовок с ходом и шаги.
  */
 
-import { useEffect, useRef } from 'react';
-import { ArrowLeft, ListChecks, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, CheckCircle2, Circle, ListChecks, LoaderCircle, X } from 'lucide-react';
 import type { WindowWorkEntry, WorkSession } from '@parley/core';
-import { planSummary, type AgentPlan } from '@parley/core/agent-plan';
+import { planSummary, type AgentPlan, type AgentPlanItem } from '@parley/core/agent-plan';
 import { refKey, type SessionRef } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { sessionWorks } from '../attention/derive.js';
+import { RoomMarkdown } from '../components/rooms/RoomMarkdown.js';
 import { useKimiControl } from '../chat/kimi-control.js';
 import { useChatUiStore } from '../chat/ui-store.js';
 import { getHostClient } from '../host-client.js';
@@ -23,7 +24,6 @@ import { useActivityStore } from '../store/activity.js';
 import { useWorksStore } from '../store/works.js';
 import { Button } from '../ui/button.js';
 import { roomPlanLinks } from './plan-links.js';
-import { PlanRoomLinks, PlanSteps } from './plan-parts.js';
 
 export interface PlanPanelProps {
   workKey: string;
@@ -102,7 +102,7 @@ function PlanPanelBody({ workKey, narrow, onClose, onAsked, entry, session }: Pl
             <h2 className="text-sm font-semibold">{S.planPanel.emptyTitle}</h2>
             <p className="text-sm text-muted-foreground">{S.planPanel.emptyText}</p>
             {plan?.explanation ? <p className="whitespace-pre-wrap text-sm text-muted-foreground">{plan.explanation}</p> : null}
-            {plan?.partial ? <p className="text-xs text-muted-foreground">{S.agentsPanel.planIncomplete}</p> : null}
+            {plan?.partial ? <p className="text-xs text-muted-foreground">{S.planPanel.incomplete}</p> : null}
             <PlanRoomLinks links={links} onOpenRoom={openRoom} />
             {canAsk ? (
               <Button type="button" size="sm" onClick={ask}>
@@ -121,7 +121,7 @@ function PlanPanelBody({ workKey, narrow, onClose, onAsked, entry, session }: Pl
             </PlanHead>
             <div className="px-4 py-2">
               <PlanSteps items={plan.items} working={working} />
-              {plan.omitted > 0 ? <p className="text-xs text-muted-foreground">{S.agentsPanel.planMore(plan.omitted)}</p> : null}
+              {plan.omitted > 0 ? <p className="text-xs text-muted-foreground">{S.planPanel.more(plan.omitted)}</p> : null}
             </div>
           </>
         )}
@@ -143,7 +143,7 @@ function PlanHead({ title, plan, unfinished, children }: { title: string; plan: 
     <div className="flex flex-col gap-2 border-b border-border px-4 py-3">
       <h2 className="break-words text-base font-semibold leading-snug">{title}</h2>
       {plan.partial ? (
-        <p className="text-xs text-muted-foreground">{S.agentsPanel.planIncomplete}</p>
+        <p className="text-xs text-muted-foreground">{S.planPanel.incomplete}</p>
       ) : (
         <>
           <div className="flex gap-[3px]" aria-hidden="true">
@@ -166,9 +166,66 @@ function PlanHead({ title, plan, unfinished, children }: { title: string; plan: 
           </div>
         </>
       )}
-      {unfinished && done < total ? <p className="text-xs text-muted-foreground">{S.agentsPanel.planUnfinished}</p> : null}
+      {unfinished && done < total ? <p className="text-xs text-muted-foreground">{S.planPanel.unfinished}</p> : null}
       {plan.explanation ? <p className="whitespace-pre-wrap text-sm text-muted-foreground">{plan.explanation}</p> : null}
       {children}
     </div>
+  );
+}
+
+function PlanRoomLinks({ links, onOpenRoom }: { links: ReturnType<typeof roomPlanLinks>; onOpenRoom: (roomId: string) => void }): JSX.Element {
+  return (
+    <>
+      {links.map((link) => (
+        <button
+          key={`${link.planId}:${link.itemId}`}
+          type="button"
+          title={link.scope}
+          onClick={() => onOpenRoom(link.roomId)}
+          className="text-left text-xs text-primary hover:underline"
+        >{`${link.planId} · item ${link.itemId}: ${link.title}`}</button>
+      ))}
+    </>
+  );
+}
+
+function PlanSteps({ items, working }: { items: readonly AgentPlanItem[]; working: boolean }): JSX.Element {
+  return (
+    <ol className="flex min-w-0 flex-col">
+      {items.map((item, index) => (
+        <PlanStep key={item.id ?? index} item={item} working={working} />
+      ))}
+    </ol>
+  );
+}
+
+/** Шаг на общей вертикальной нитке: отрезки до и после значка, у первого и последнего — только один. */
+function PlanStep({ item, working }: { item: AgentPlanItem; working: boolean }): JSX.Element {
+  const [open, setOpen] = useState(item.status === 'in_progress');
+  useEffect(() => {
+    if (item.status === 'in_progress') setOpen(true);
+  }, [item.status]);
+  const spins = working && item.status === 'in_progress';
+  const Icon = item.status === 'completed' ? CheckCircle2 : spins ? LoaderCircle : Circle;
+  const tone = item.status === 'completed' ? 'text-status-success-text' : item.status === 'in_progress' ? 'text-accent-600' : 'text-muted-foreground';
+  const word = item.status === 'completed' ? S.planPanel.stepDone : item.status === 'in_progress' ? S.planPanel.stepRunning : S.planPanel.stepAhead;
+  const title = <span className={`min-w-0 break-words${item.status === 'in_progress' ? ' font-semibold' : ''}`}>{item.subject}</span>;
+  return (
+    <li className="relative min-w-0 py-1 pl-6 text-sm before:absolute before:left-[7px] before:top-0 before:h-1.5 before:border-l before:border-border after:absolute after:bottom-0 after:left-[7px] after:top-[22px] after:border-l after:border-border first:before:hidden last:after:hidden">
+      <Icon className={`absolute left-0 top-1.5 size-3.5 ${tone}${spins ? ' animate-spin motion-reduce:animate-none' : ''}`} aria-hidden="true" />
+      {item.description ? (
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex w-full text-left">
+          {title}
+        </button>
+      ) : (
+        <div className="flex">{title}</div>
+      )}
+      <span className="sr-only">{word}</span>
+      {item.description && open ? (
+        <div className="mt-1 min-w-0 break-words text-muted-foreground">
+          <RoomMarkdown text={item.description} labelOf={() => null} onOpenExternal={(url) => void getHostClient().app.openExternal(url)} />
+        </div>
+      ) : null}
+    </li>
   );
 }

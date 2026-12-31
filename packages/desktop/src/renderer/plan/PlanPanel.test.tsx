@@ -232,3 +232,73 @@ describe('PlanPanel — место рядом с видом', () => {
     expect(findTab(layout(), 'room:r-01')).not.toBeNull();
   });
 });
+
+describe('PlanPanel — шаги и подсказки', () => {
+  const item = (subject: string, status: AgentPlanItem['status'], description: string | null = null): AgentPlanItem => ({ id: subject, subject, status, description, activeForm: null });
+
+  function open(items: AgentPlanItem[], session: Partial<WorkSession> = {}): void {
+    setUp({ items, session });
+    renderHost();
+    fireEvent.click(toggle());
+  }
+  /** Новая публикация плана той же сессией. */
+  const publish = (items: AgentPlanItem[], partial = false, activity: 'idle' | 'working' = 'idle'): void =>
+    act(() => {
+      const plan = capPlan({ items, partial, explanation: 'Approach', updatedAt: '2026-12-31' });
+      useActivityStore.setState({ byRef: { [refKey(REF)]: makeActivity(REF, activity, { metrics: { plan } as never }) } });
+    });
+
+  it('текущий шаг раскрыт, описание переключается, шаг без описания не раскрывается', () => {
+    open([item('Current', 'in_progress', 'Current details'), item('Later', 'pending', 'Later details'), item('Plain', 'pending')]);
+    expect(within(panel()).getByText('Current details')).toBeTruthy();
+    expect(within(panel()).queryByText('Later details')).toBeNull();
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Later' }));
+    expect(within(panel()).getByText('Later details')).toBeTruthy();
+    expect(within(panel()).queryByRole('button', { name: 'Plain' })).toBeNull();
+  });
+
+  it('начатый шаг раскрывается сам, ручное сворачивание переживает обновления', () => {
+    const work = (status: AgentPlanItem['status'], description = 'Details'): AgentPlanItem[] => [item('Work', status, description)];
+    open(work('pending'));
+    expect(screen.queryByText('Details')).toBeNull();
+    publish(work('in_progress'));
+    expect(screen.getByText('Details')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Work' }));
+    publish(work('in_progress', 'Updated details'));
+    expect(screen.queryByText('Updated details')).toBeNull();
+    publish(work('completed'));
+    publish(work('in_progress'));
+    expect(screen.getByText('Details')).toBeTruthy();
+  });
+
+  it('объяснение агента, полный итог и число не поместившихся шагов', () => {
+    open(steps(60, 60));
+    expect(toggle().textContent).toBe('60/60');
+    expect(within(panel()).getByText('+10 more')).toBeTruthy();
+    publish(Array.from({ length: 60 }, (_, i) => item(`Step ${i + 1}`, i === 50 ? 'in_progress' : 'pending')));
+    expect(within(panel()).getByText('Step 51')).toBeTruthy();
+    expect(within(panel()).getByText('Approach')).toBeTruthy();
+  });
+
+  it('неполный план: предупреждение, без числа, полосы и счётчиков', () => {
+    open(steps(1, 2));
+    publish([item('Done', 'completed')], true);
+    expect(within(panel()).getByText('Plan may be incomplete')).toBeTruthy();
+    expect(toggle().textContent).toBe('');
+    expect(panel().querySelector('[data-step-state]')).toBeNull();
+    expect(panel().textContent).not.toContain('Done 1');
+  });
+
+  it.each([
+    { activity: 'working', result: null, items: ['in_progress'], spins: true, note: false },
+    { activity: 'idle', result: null, items: ['in_progress'], spins: false, note: false },
+    { activity: 'idle', result: 'done', items: ['completed', 'in_progress'], spins: false, note: true },
+    { activity: 'idle', result: 'done', items: ['completed'], spins: false, note: false },
+  ] as const)('activity=$activity result=$result $items', ({ activity, result, items, spins, note }) => {
+    const list = items.map((status, i) => item(String(i), status));
+    open(list, { result });
+    publish(list, false, activity);
+    expect(panel().querySelector('.animate-spin') !== null).toBe(spins);
+    expect(within(panel()).queryByText('Session finished; unfinished steps were not marked done') !== null).toBe(note);
+  });
+});

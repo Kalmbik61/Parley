@@ -58,7 +58,7 @@ Statuses are pending, in_progress and completed; send the full list, at most 50 
 Keep completed steps until starting a new task. Use explanation for a blocker; do not mark blocked work complete.
 An empty steps list clears the personal plan.
 This works for every provider, including code mode, without a native planning tool or Chat view.
-It updates your card and the Agents panel, without sending messages or waking the feature lead.
+It updates your card and the plan panel of your chat, without sending messages or waking the feature lead.
 These personal steps do not authorize work or accept assignments. publish_agent_plan is for your
 personal steps; it does not replace plan_progress, plan_update, plan_submit or plan_verify.
 A room lead's own \`report\` sends the finished result to the room owner by itself.

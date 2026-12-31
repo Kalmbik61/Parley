@@ -67,7 +67,7 @@ export function PlanHover({ plan, onOpen, children }: PlanHoverProps): JSX.Eleme
           onClick={onOpen}
           className="mt-3 shrink-0 self-start text-foreground hover:underline"
         >
-          {S.rooms.planOpenInAgents}
+          {S.rooms.planOpenInChat}
         </button>
       </HoverCardContent>
     </HoverCard>
