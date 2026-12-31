@@ -345,4 +345,41 @@ describe('форма запуска', () => {
     expect(within(form()).getByRole('alert').textContent).toBe('Step 1 is already done.');
     expect(taskField().value).toBe('My own task');
   });
+
+  it('удалённый исполнитель запущенного шага не оставляет его «Запускается…»', async () => {
+    setUp();
+    await open('1');
+    await press(go('1'));
+    expect(row('1').dataset.state).toBe('launching');
+    setSessions([executor('s-09', '1')]);
+    setSessions([]);
+    expect(row('1').dataset.state).toBe('ready');
+    within(row('1')).getByRole('button', { name: 'Launch…' });
+  });
+
+  it('повторный запуск: исполнитель удалён, шаг вернулся к прежнему и снова остановлен', async () => {
+    const old = executor('s-02', '1', { lifecycle: 'sleeping' });
+    setUp({ sessions: [old] });
+    await open('1', 'Launch again');
+    // Карта может успеть раньше ответа хоста.
+    bridge.setHandler('sessions.launchPlanStep', () => {
+      setSessions([old, executor('s-09', '1')]);
+      return { ref: { ...HOST, sessionId: 's-09' } };
+    });
+    await press(go('1'));
+    setSessions([old]);
+    expect(row('1').dataset.state).toBe('stopped');
+    within(row('1')).getByRole('button', { name: 'Launch again' });
+  });
+
+  it('выбранный провайдер стал недоступен: называет его, а не «нет готового агента»', async () => {
+    setUp();
+    await open('1');
+    await press(radio('Claude Code'));
+    act(() => useProvidersStore.setState({ providers: PROVIDERS.map((entry) => (entry.id === 'claude' ? { ...entry, available: false, needs: 'sign-in' as const } : entry)) }));
+    expect(within(form()).getByText('Claude Code is unavailable now. Choose another agent.')).toBeTruthy();
+    expect(within(form()).queryByText(/No agent is ready/)).toBeNull();
+    act(() => useProvidersStore.setState({ providers: PROVIDERS.map((entry) => ({ ...entry, available: false })) }));
+    within(form()).getByText('No agent is ready. Connect one in Settings.');
+  });
 });

@@ -1,5 +1,5 @@
 /** План с заданиями в панели: состояния шагов, ветки, переходы, действия и ссылка исполнителя. */
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Profiler } from 'react';
 import { capPlan, type AgentPlanItem } from '@parley/core/agent-plan';
@@ -188,6 +188,21 @@ describe('план с заданиями', () => {
     expect(bridge.calls).toContainEqual({ method: 'sessions.stop', params: { ref: refOf('s-03') } });
     fireEvent.keyDown(panel(), { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('после вопроса «Остановить» фокус на кнопке, а после подтверждения — на строке шага', async () => {
+    setUp();
+    render(panelOf());
+    const stop = within(row('3')).getByRole('button', { name: 'Stop' });
+    const ask = async (close: () => void): Promise<void> => {
+      stop.focus();
+      fireEvent.click(stop);
+      await act(async () => close());
+    };
+    await ask(() => fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' }));
+    await waitFor(() => expect(document.activeElement).toBe(stop));
+    await ask(() => fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Stop' })));
+    await waitFor(() => expect(document.activeElement).toBe(row('3')));
   });
 
   it('обновление плана не сбивает раскрытое и фокус; новый план начинает сначала', () => {

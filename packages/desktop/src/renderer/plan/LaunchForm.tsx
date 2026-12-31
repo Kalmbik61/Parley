@@ -214,7 +214,11 @@ export function LaunchForm({ hostRef, host, step, steps, planAt, autoFocus, onCa
             );
           })}
         </div>
-        {info?.available === true ? null : <p role="status" className="mt-1 text-accent-800">{text.noProvider}</p>}
+        {info?.available === true ? null : (
+          <p role="status" className="mt-1 text-accent-800">
+            {providers.some((entry) => entry.available) ? text.providerGone(info?.label ?? providerId) : text.noProvider}
+          </p>
+        )}
       </div>
 
       <div className="grid grid-cols-2 gap-2">

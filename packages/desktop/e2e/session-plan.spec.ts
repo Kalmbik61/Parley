@@ -161,7 +161,15 @@ test.describe('план сессии: публикация, запуск шаг�
     await expect(call(window, 'sessions.launchPlanStep', { ref: main, step: '4', provider: 'claude', task: 'x' })).rejects.toThrow(/waits/i);
     expect(sessions()).toHaveLength(1);
 
-    await launch(3);
+    // Запуск с клавиатуры: фокус остаётся на строке шага, и Escape с неё закрывает панель.
+    await row(3).getByRole('button', { name: 'Launch…' }).press('Enter');
+    await row(3).getByRole('button', { name: 'Launch step 3' }).press('Enter');
+    await expect(row(3).getByTestId('launch-form')).toHaveCount(0, { timeout: 30_000 });
+    await state(3, 'working');
+    await expect(row(3)).toBeFocused();
+    await window.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
+    await toggle.click();
     await launch(6);
     const schema = await executor(3);
     const letters = await executor(6);
@@ -187,9 +195,13 @@ test.describe('план сессии: публикация, запуск шаг�
     await state(3, 'done');
 
     // Остановка из строки и повторный запуск: новая сессия, прежняя остаётся.
-    await row(6).getByRole('button', { name: 'Stop', exact: true }).click();
+    await row(6).getByRole('button', { name: 'Stop', exact: true }).press('Enter');
+    await window.keyboard.press('Escape');
+    await expect(row(6).getByRole('button', { name: 'Stop', exact: true })).toBeFocused();
+    await row(6).getByRole('button', { name: 'Stop', exact: true }).press('Enter');
     await window.getByRole('alertdialog').or(window.getByRole('dialog')).getByRole('button', { name: 'Stop', exact: true }).click();
     await state(6, 'stopped');
+    await expect(row(6)).toBeFocused();
     await expect(row(6)).toContainText('Session stopped.');
     await launch(6);
     const lettersAgain = await executor(6);

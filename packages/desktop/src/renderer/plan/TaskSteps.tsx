@@ -4,6 +4,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { CheckCircle2, ChevronRight, Circle, CircleHelp, Clock, Eye, LoaderCircle, Play, Square, TriangleAlert, type LucideIcon } from 'lucide-react';
 import type { WorkSession } from '@parley/core';
 import { planStepLaunchRefusal, type PlanStepState } from '@parley/core/agent-plan';
@@ -158,13 +159,30 @@ export function TaskSteps({ steps, live, hostRef, host, planAt, canLaunch, hostW
   const justOpened = useRef<string | null>(null);
   // Запущенные отсюда: id прежнего исполнителя. Пока карта его и показывает, шаг уже «Запускается…».
   const [sent, setSent] = useState<Readonly<Record<string, string | null>>>({});
-  const [stopping, setStopping] = useState<WorkSession | null>(null);
+  // Карта показала другого исполнителя — запись своё отслужила: вернись прежний (нового удалили), шаг не «запускается».
+  useEffect(() => {
+    setSent((current) => {
+      const kept = Object.entries(current).filter(([id, previous]) => steps.some((step) => step.item.id === id && (step.executor?.id ?? null) === previous));
+      return kept.length === Object.keys(current).length ? current : Object.fromEntries(kept);
+    });
+  }, [steps, sent]);
+  const [stopping, setStopping] = useState<{ step: string; session: WorkSession } | null>(null);
+  // Откуда спросили «Остановить»: у диалога нет триггера, и Radix оставил бы фокус на body.
+  const asked = useRef<{ step: string; confirmed: boolean } | null>(null);
+  const listRef = useRef<HTMLOListElement>(null);
+  const returnFocus = (event: Event): void => {
+    const row = listRef.current?.querySelector<HTMLElement>(`[data-step="${asked.current?.step}"]`);
+    if (row == null) return;
+    event.preventDefault();
+    // После подтверждения кнопка вот-вот исчезнет вместе с ходом шага, поэтому фокус сразу на строке.
+    (asked.current!.confirmed ? row : (row.querySelector<HTMLElement>('[data-stop]') ?? row)).focus();
+  };
   const now = useNow(30_000);
   const runs = parallelRuns(steps);
   const lastId = steps[steps.length - 1]?.item.id;
   return (
     <>
-      <ol className="flex min-w-0 flex-col">
+      <ol ref={listRef} className="flex min-w-0 flex-col">
         {runs.flatMap((run, runIndex) => {
           const branch = run.length > 1;
           const rows = run.map((step) => (
@@ -182,7 +200,8 @@ export function TaskSteps({ steps, live, hostRef, host, planAt, canLaunch, hostW
                     autoFocus={justOpened.current === step.item.id}
                     onCancel={() => closeForm(session, planAt, step.item.id!)}
                     onLaunched={() => {
-                      setSent((current) => ({ ...current, [step.item.id!]: step.executor?.id ?? null }));
+                      // Отдельным рендером и раньше закрытия формы: иначе на миг появилась бы «Запустить…», забрала фокус и исчезла.
+                      flushSync(() => setSent((current) => ({ ...current, [step.item.id!]: step.executor?.id ?? null })));
                       closeForm(session, planAt, step.item.id!);
                     }}
                   />
@@ -204,7 +223,10 @@ export function TaskSteps({ steps, live, hostRef, host, planAt, canLaunch, hostW
               now={now}
               onMark={onMark}
               onJump={onJump}
-              onStop={setStopping}
+              onStop={(target) => {
+                asked.current = { step: step.item.id!, confirmed: false };
+                setStopping({ step: step.item.id!, session: target });
+              }}
             />
           ));
           return branch && run.filter((step) => OPEN.has(step.state)).length > 1
@@ -219,15 +241,17 @@ export function TaskSteps({ steps, live, hostRef, host, planAt, canLaunch, hostW
       </ol>
       <ConfirmDialog
         open={stopping !== null}
-        title={stopping === null ? '' : S.sidebar.sessionMenu.stopConfirmTitle(sessionRowLabel(stopping.id, stopping.label))}
+        title={stopping === null ? '' : S.sidebar.sessionMenu.stopConfirmTitle(sessionRowLabel(stopping.session.id, stopping.session.label))}
         confirmLabel={S.sidebar.sessionMenu.stop}
         onConfirm={() => {
           if (stopping === null) return;
-          getHostClient().call('sessions.stop', { ref: { ...hostRef, sessionId: stopping.id } }).catch((error: unknown) => console.warn('[parley] sessions.stop', error));
+          asked.current = { step: stopping.step, confirmed: true };
+          getHostClient().call('sessions.stop', { ref: { ...hostRef, sessionId: stopping.session.id } }).catch((error: unknown) => console.warn('[parley] sessions.stop', error));
         }}
         onOpenChange={(next) => {
           if (!next) setStopping(null);
         }}
+        onCloseAutoFocus={returnFocus}
       />
     </>
   );
@@ -384,7 +408,11 @@ function TaskStep({ step, all, live, hostRef, hostWorking, branch, first, last, 
             {acting !== null ? (
               <>
                 {state === 'waiting' ? action(S.planPanel.answer, openExecutor, 'default') : action(S.planPanel.openSession, openExecutor)}
-                {state === 'working' && stoppable ? action(S.planPanel.stop, () => onStop(acting), 'ghost') : null}
+                {state === 'working' && stoppable ? (
+                  <Button type="button" size="xs" variant="ghost" data-stop="" onClick={() => onStop(acting)}>
+                    {S.planPanel.stop}
+                  </Button>
+                ) : null}
               </>
             ) : null}
           </div>
