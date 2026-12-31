@@ -4,9 +4,12 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { checkRecipeCaller, recipeToolHidden } from '../recipes/start-rules.js';
+import { deleteSession } from '../work/launch.js';
 import { addSession, transitionSession } from '../work/map.js';
 import { createWork, readStoredMap, updateMap, workPaths, workVersion } from '../work/store.js';
 import { TASK_PLAN_TOOL } from './agent-plan-tool.js';
+import { viewBytes } from '../work/context-pages.js';
 import { createParleyServer } from './tools.js';
 
 let root: string;
@@ -229,4 +232,24 @@ it('the wider description says when to give a task, how to brief, start and clos
     'at least two parts can go to other sessions', 'does not see this conversation', 'only real dependencies',
     'No step starts by itself', 'show the plan and let them choose', 'only then mark the step completed', 'without tasks',
   ]) expect(text).toContain(phrase);
+});
+
+it('an executor of a human-launched step gets no plan with tasks and no recipes after its owner is deleted', async () => {
+  const owner = await connect();
+  await publish(owner, planned);
+  const executorId = await addExecutor('3');
+  await deleteSession(project, workId, 's-01');
+  const map = readStoredMap(project, workId);
+  const executor = map.sessions.find(s => s.id === executorId)!;
+  expect(executor).toMatchObject({ createdBy: null, planStep: { step: '3' } });
+
+  const client = await connect(executorId);
+  const tool = (await client.listTools()).tools.find(t => t.name === 'publish_agent_plan')!;
+  expect(JSON.stringify(tool)).not.toContain('"task"');
+  expect(await publish(client, planned)).toMatchObject({ error: true, text: expect.stringMatching(/only for a session the human started/) });
+  expect(recipeToolHidden(executor)).toBe(true);
+  expect(checkRecipeCaller(map, executorId)).toEqual({
+    code: 'origin',
+    message: `origin: ${executorId} was created for a step of another session's plan; only a session the human started may start a recipe. Ask the human.`,
+  });
 });
