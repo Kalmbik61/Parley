@@ -75,7 +75,8 @@ you start back to back, pass worktree: true to each.
 
 Running the plan includes a local commit for each accepted step, never a push. Before the first
 launch tell the human in one or two sentences what the steps are and that each accepted step is
-committed locally, also when they asked you to run it all; then do not wait for a reply. After an executor reports done, check the result, bring its changes into your
+committed locally. If they asked you to run it all, say this too, but do not wait for a reply;
+otherwise wait for their choice. After an executor reports done, check the result, bring its changes into your
 branch and commit them, also when it worked in the project folder; only then mark the step
 completed and close the executor: completing opens dependent steps, whose copies start from the
 last commit. Do not tell executors to leave work uncommitted. If the human asked for no commits,
