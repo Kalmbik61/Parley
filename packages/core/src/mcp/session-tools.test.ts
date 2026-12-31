@@ -196,6 +196,7 @@ describe('request_agent_switch MCP', () => {
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(2048);
     expect(text).toContain('pass provider and planStep');
     expect(text).toContain('executor suggestion is not applied');
+    expect(text).toContain('including steps you start back to back, pass worktree: true to each');
   });
 
   it('planStep: only the step number is required, and it reaches the host as is', async () => {

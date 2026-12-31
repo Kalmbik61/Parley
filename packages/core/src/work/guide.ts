@@ -70,7 +70,15 @@ steps without an executor, and a step with a busy executor cannot be removed. A 
 for a free slot: do not start the step again. To ask for rework, message the executor; the step
 stays submitted until its next report. A failed or stopped step can be started again: the previous
 executor is closed, its worktree and changes stay. If you work in your own worktree, every step
-gets its own copy from your branch.
+gets its own copy from your branch. When two or more executors will run at once, including steps
+you start back to back, pass worktree: true to each.
+
+Running the plan includes a local commit for each accepted step, never a push; say so when you
+show the plan. After an executor reports done, check the result, bring its changes into your
+branch and commit them, also when it worked in the project folder; only then mark the step
+completed and close the executor: completing opens dependent steps, whose copies start from the
+last commit. Do not tell executors to leave work uncommitted. If the human asked for no commits,
+run the steps one at a time in the project folder.
 
 A room lead's own \`report\` sends the finished result to the room owner by itself.
 Room leads consolidate milestone evidence for the owner. Beyond it, message the owner only when a milestone is ready,
@@ -718,7 +726,7 @@ Therefore:
   may already have merged);
 - do not push;
 - commit when the task or the human asks for it, including at a request to resolve a
-  conflict.
+  conflict, or when you accept a step of your plan (topic \`plans\`).
 
 Without a worktree you work right in the project folder: the human sees the edits in the same
 place, and the commit from the window will take all the changes in the folder, not only yours.

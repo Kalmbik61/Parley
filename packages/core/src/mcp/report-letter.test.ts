@@ -105,7 +105,7 @@ describe('report letters', () => {
   });
 
   it.each([
-    ['done', 'This is step 3 of the plan of s-01. For s-01: check the result, bring the changes over and commit them, mark the step completed with publish_agent_plan, then close session s-02.'],
+    ['done', 'This is step 3 of the plan of s-01. For s-01: check the result, bring the changes into your branch if they are elsewhere, commit them (do not push) unless the human asked for no commits, mark the step completed with publish_agent_plan, then close session s-02.'],
     ['failed', 'This is step 3 of the plan of s-01: step 3 can be launched again.'],
   ])('a plan step report (%s) names the step and what to do, only while the plan is current', async (status, phrase) => {
     const startedAt = '2026-10-18T09:00:00.000Z';

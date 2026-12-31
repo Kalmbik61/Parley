@@ -66,7 +66,7 @@ export function reportLetterText(
   const link = options.planStep;
   const next = link === undefined ? ''
     : status === 'failed' ? `. This is step ${link.step} of the plan of ${link.owner}: step ${link.step} can be launched again.`
-      : `. This is step ${link.step} of the plan of ${link.owner}. For ${link.owner}: check the result, bring the changes over and commit them, mark the step completed with publish_agent_plan, then close session ${sessionId}.`;
+      : `. This is step ${link.step} of the plan of ${link.owner}. For ${link.owner}: check the result, bring the changes into your branch if they are elsewhere, commit them (do not push) unless the human asked for no commits, mark the step completed with publish_agent_plan, then close session ${sessionId}.`;
   return `${sessionId} reported ${status}${options.update === true ? ' (update)' : ''}${rooms}${excerpt === '' ? '' : `: ${excerpt}`}. Full summary: get_map {session: "${sessionId}", field: "summary"}${next}`;
 }
 
