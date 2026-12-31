@@ -1198,7 +1198,7 @@ function writeReportLetter(
         }
         const rooms = [...new Set(recipients.flatMap((recipient) => recipient.roomId === undefined ? [] : [recipient.roomId]))];
         letters.add({ from: SYSTEM, roomId: null, to: ids, kind: 'note',
-          text: reportLetterText(sessionId, status, summary, { rooms, update: recent }) });
+          text: reportLetterText(sessionId, status, summary, { rooms, update: recent, ...reportPlanStep(current, sessionId) }) });
         return { recipients, repeat: false };
       });
     } catch (error) {
@@ -1207,6 +1207,15 @@ function writeReportLetter(
   }
   process.stderr.write(`parley-mcp: report letter of ${sessionId} not written: ${(failure as Error).message}\n`);
   return null;
+}
+
+/** Шаг плана, который сдаёт исполнитель, — пока этот план у хозяина текущий и шаг в нём есть. */
+function reportPlanStep(map: WorkMap, sessionId: string): { planStep?: { owner: string; step: string } } {
+  const session = map.sessions.find((row) => row.id === sessionId);
+  const link = session?.planStep;
+  const plan = map.sessions.find((row) => row.id === session?.createdBy)?.agentPlan;
+  if (link === undefined || plan?.startedAt !== link.plan || !plan.items.some((item) => item.id === link.step)) return {};
+  return { planStep: { owner: session!.createdBy!, step: link.step } };
 }
 
 /** Фраза в `next` о том, кого уведомил `report` (или почему никого). */

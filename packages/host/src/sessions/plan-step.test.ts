@@ -1,0 +1,241 @@
+/** Запуск шага плана (спека плана 2026-12-31, 5.1–5.4): настоящий сервис сессий, подставной агент. */
+
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  addSession,
+  configPath,
+  createParleyServer,
+  createWork,
+  createWorktree,
+  plannedWorktree,
+  readStoredMap,
+  saveConfig,
+  setResult,
+  transitionSession,
+  updateMap,
+  workPaths,
+} from '@parley/core';
+import type { AgentPlanItem, WorkSession } from '@parley/core';
+import { METHODS, type SessionRef } from '@parley/protocol';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import type { ActivityService } from '../activity/activity-service.js';
+import type { HostContext } from '../context.js';
+import { createSessionHandlers } from '../methods/sessions.js';
+import { createPtyManager, type PtyManager } from '../pty/pty-manager.js';
+import type { WorksService } from '../works/works-service.js';
+import { createSessionsService, type SessionsService } from './sessions-service.js';
+
+const STUB = fileURLToPath(new URL('../../test/stub-agent.mjs', import.meta.url));
+const run = promisify(execFile);
+const git = async (...args: string[]): Promise<string> => (await run('git', args)).stdout.trim();
+vi.setConfig({ testTimeout: 30_000 });
+
+const host = (): HostContext => ({
+  version: '0.0.0', startedAt: new Date().toISOString(), paths: { dir: '', socket: '', token: '', pid: '', log: '' },
+  log: { info: () => {}, warn: () => {}, error: () => {} }, clients: () => [], liveSessions: () => 0,
+  broadcast: () => {}, onShutdown: () => {}, shutdown: async () => {}, busy: () => {},
+});
+const works = (): WorksService => ({
+  start: async () => {}, snapshot: () => ({ entries: [], branches: {} }), entry: () => undefined,
+  firstReadDone: () => false, onChange: () => () => {}, stop: async () => {},
+});
+const activity = (): ActivityService => ({
+  start: async () => {}, get: () => undefined, markSeen: () => {}, logFile: () => null, onChange: () => () => {},
+  watchOwnRoot: () => () => {}, ownLogIndex: () => undefined, stop: async () => {},
+});
+
+const STARTED = '2026-10-18T09:00:00.000Z';
+const item = (id: string, extra: Partial<AgentPlanItem> = {}): AgentPlanItem =>
+  ({ id, subject: `Step ${id}`, description: null, activeForm: null, status: 'pending', task: `brief ${id}`, ...extra });
+
+let project = '';
+let workId = '';
+let savedBin: string | undefined;
+let pty: PtyManager;
+let sessions: SessionsService;
+
+beforeEach(async () => {
+  project = await mkdtemp(path.join(tmpdir(), 'parley-plan-step-'));
+  savedBin = process.env['PARLEY_CLAUDE_BIN'];
+  process.env['PARLEY_CLAUDE_BIN'] = STUB;
+  workId = (await createWork(project, { title: 'Plan' })).work.id;
+  await updateMap(project, workId, (map) => {
+    const owner = addSession(map, { provider: 'claude', label: 'lead', task: 'lead' });
+    transitionSession(map, owner.id, 'active');
+    owner.agentPlan = {
+      items: [item('1'), item('2'), item('3', { after: ['1', '2'] }), item('4', { task: undefined }), item('5', { status: 'completed' })],
+      explanation: null, updatedAt: STARTED, partial: false, startedAt: STARTED,
+    };
+  });
+  pty = createPtyManager(host());
+  sessions = createSessionsService(host(), works(), pty, activity());
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await sessions.stopAll();
+  if (savedBin === undefined) delete process.env['PARLEY_CLAUDE_BIN'];
+  else process.env['PARLEY_CLAUDE_BIN'] = savedBin;
+  await rm(configPath(), { force: true });
+  await rm(project, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+const launch = async (step: string, extra: Record<string, unknown> = {}): Promise<SessionRef> => {
+  const params = METHODS['sessions.launchPlanStep'].parse({
+    ref: { projectPath: project, workId, sessionId: 's-01' }, step, provider: 'claude', task: `edited ${step}`, ...extra,
+  });
+  const handlers = createSessionHandlers({ sessions } as unknown as Parameters<typeof createSessionHandlers>[0]);
+  return (await handlers.sessionsLaunchPlanStep(params, {} as never)).ref;
+};
+const map = () => readStoredMap(project, workId);
+const row = (id: string): WorkSession => map().sessions.find((session) => session.id === id)!;
+const change = (edit: Parameters<typeof updateMap>[2]) => updateMap(project, workId, edit);
+const ownerPlan = () => row('s-01').agentPlan!;
+
+async function mcp(sessionId: string): Promise<Client> {
+  const server = createParleyServer({ projectPath: project, workId, workDir: workPaths(project, workId).dir, sessionId, channel: false });
+  const client = new Client({ name: 'test', version: '0' });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await Promise.all([client.connect(a), server.connect(b)]);
+  return client;
+}
+
+async function ownerCopy(): Promise<string> {
+  await git('init', '-b', 'main', project);
+  await git('-C', project, 'config', 'user.email', 'test@parley');
+  await git('-C', project, 'config', 'user.name', 'test');
+  await writeFile(path.join(project, 'README.md'), 'start\n');
+  await git('-C', project, 'add', 'README.md');
+  await git('-C', project, 'commit', '-m', 'first');
+  const info = plannedWorktree(project, workId, 's-01', 'main', path.join(project, '..', `${path.basename(project)}-copies`));
+  await createWorktree(project, info);
+  await writeFile(path.join(info.path, 'done.txt'), 'step done\n');
+  await git('-C', info.path, 'add', 'done.txt');
+  await git('-C', info.path, 'commit', '-m', 'step');
+  await change((current) => { current.sessions[0]!.worktree = { ...info, createdAt: STARTED }; });
+  return info.branch;
+}
+
+describe('sessions.launchPlanStep', () => {
+  it('a human launch: a child of the owner, named after the step, outside agent limits', async () => {
+    await saveConfig({ workNewSessions: 1, leanAgents: true });
+    const first = await launch('1');
+    await launch('2');
+    expect(row(first.sessionId)).toMatchObject({
+      createdBy: 's-01', label: 'Step 1', task: 'edited 1', lean: true, planStep: { plan: STARTED, step: '1' },
+    });
+    expect(row(first.sessionId).origin).toBeUndefined();
+    expect(pty.get(first)).toBeDefined();
+    expect(map().resources?.spawned ?? 0).toBe(0);
+    expect(map().resources?.attempts.every((attempt) => attempt.actor === 'human')).toBe(true);
+    // Текст плана правка формы не меняет; писем о запуске нет.
+    expect(ownerPlan().items[0]!.task).toBe('brief 1');
+    expect(map().messages).toEqual([]);
+
+    const owner = await mcp('s-01');
+    const closed = await owner.callTool({ name: 'close_session', arguments: { target: first.sessionId } });
+    expect(closed.isError).not.toBe(true);
+    expect(row(first.sessionId).lifecycle).toBe('closed');
+  });
+
+  it('two launches of one step at once create one session, the second is told which', async () => {
+    const results = await Promise.allSettled([launch('1'), launch('1')]);
+    expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(map().sessions).toHaveLength(2);
+    const refused = results.find((result) => result.status === 'rejected') as PromiseRejectedResult;
+    expect(refused.reason).toMatchObject({ code: 'conflict', data: { session: 's-02' }, message: expect.stringContaining('s-02') });
+  });
+
+  it.each<[string, string, RegExp, (() => Promise<unknown>)?]>([
+    ['unknown step', '9', /no step 9/],
+    ['no task', '4', /no task/],
+    ['done step', '5', /already done/],
+    ['unfinished dependencies', '3', /waits for steps 1, 2/],
+    ['owner closed', '1', /is closed/, () => change((current) => { transitionSession(current, 's-01', 'closed'); })],
+    ['archived workspace', '1', /archived/, () => change((current) => { current.work.status = 'archived'; })],
+    ['no plan with tasks', '1', /no step 1/, () => change((current) => { delete current.sessions[0]!.agentPlan; })],
+  ])('refuses and leaves no session: %s', async (_name, step, message, arrange) => {
+    await arrange?.();
+    await expect(launch(step)).rejects.toMatchObject({ message: expect.stringMatching(message) });
+    expect(map().sessions).toHaveLength(1);
+  });
+
+  it('refuses an empty task', () => {
+    expect(() => METHODS['sessions.launchPlanStep'].parse({
+      ref: { projectPath: project, workId, sessionId: 's-01' }, step: '1', provider: 'claude', task: '  ',
+    })).toThrow(/task/);
+  });
+
+  it('launching a failed step again closes the previous executor first; a refusal by provider keeps it', async () => {
+    const first = await launch('1');
+    await change((current) => { setResult(current, first.sessionId, 'failed'); });
+    await expect(launch('1', { provider: 'nobody' })).rejects.toMatchObject({ code: 'bad_request' });
+    expect(row(first.sessionId).lifecycle).toBe('active');
+
+    const second = await launch('1');
+    expect(row(first.sessionId).lifecycle).toBe('closed');
+    expect(pty.get(first)).toBeUndefined();
+    expect(Date.parse(row(first.sessionId).closedAt!)).toBeLessThanOrEqual(Date.parse(row(second.sessionId).history[0]!.at));
+  });
+
+  it('two people retrying a failed step at once get one new session', async () => {
+    const first = await launch('1');
+    await change((current) => { setResult(current, first.sessionId, 'failed'); });
+    const results = await Promise.allSettled([launch('1'), launch('1')]);
+    expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(map().sessions.filter((session) => session.planStep?.step === '1' && session.lifecycle !== 'closed')).toHaveLength(1);
+  });
+
+  it('an owner closed between the check and the record is refused by the record', async () => {
+    const first = await launch('1');
+    await change((current) => { setResult(current, first.sessionId, 'failed'); });
+    // `close` прежнего исполнителя идёт после предварительной проверки: отсюда хозяин закрывается раньше записи.
+    const get = pty.get.bind(pty);
+    let closing: Promise<unknown> | undefined;
+    vi.spyOn(pty, 'get').mockImplementation((ref) => {
+      if (ref.sessionId === first.sessionId) closing ??= change((current) => { transitionSession(current, 's-01', 'closed'); });
+      return get(ref);
+    });
+    await expect(launch('1')).rejects.toMatchObject({ message: expect.stringContaining('is closed') });
+    await closing;
+    expect(map().sessions).toHaveLength(2);
+  });
+
+  it('a launch and a plan update that drops the step never both succeed', async () => {
+    const owner = await mcp('s-01');
+    const without = ownerPlan().items.filter((step) => step.id !== '2')
+      .map((step) => ({ id: Number(step.id), step: step.subject, status: step.status, ...(step.id === '3' ? { after: [1] } : {}) }));
+    const [launched, published] = await Promise.all([
+      launch('2').then(() => true, () => false),
+      owner.callTool({ name: 'publish_agent_plan', arguments: { steps: without } }).then((answer) => answer.isError !== true),
+    ]);
+    expect([launched, published].filter(Boolean)).toHaveLength(1);
+    expect(map().sessions.length).toBe(launched ? 2 : 1);
+    expect(ownerPlan().items.some((step) => step.id === '2')).toBe(launched);
+  });
+
+  it('an owner with its own copy: the executor starts from the tip of its branch and must have a copy', async () => {
+    const branch = await ownerCopy();
+    await expect(launch('1', { worktree: false })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('own copy') });
+    expect(map().sessions).toHaveLength(1);
+
+    const first = await launch('1');
+    const copy = row(first.sessionId).worktree!;
+    expect(copy.base).toBe(branch);
+    expect(existsSync(path.join(copy.path, 'done.txt'))).toBe(true);
+
+    await change((current) => { setResult(current, first.sessionId, 'failed'); });
+    await launch('1');
+    expect(row(first.sessionId).lifecycle).toBe('closed');
+    expect(existsSync(copy.path)).toBe(true);
+    await rm(path.join(project, '..', `${path.basename(project)}-copies`), { recursive: true, force: true });
+  });
+});

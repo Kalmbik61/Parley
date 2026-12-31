@@ -104,6 +104,25 @@ describe('report letters', () => {
     expect(inbox()).toEqual([expect.objectContaining({ text: expect.stringContaining('Second result') })]);
   });
 
+  it.each([
+    ['done', 'This is step 3 of the plan of s-01. For s-01: check the result, bring the changes over and commit them, mark the step completed with publish_agent_plan, then close session s-02.'],
+    ['failed', 'This is step 3 of the plan of s-01: step 3 can be launched again.'],
+  ])('a plan step report (%s) names the step and what to do, only while the plan is current', async (status, phrase) => {
+    const startedAt = '2026-10-18T09:00:00.000Z';
+    await updateMap(project, workId, (map) => {
+      map.sessions[0]!.agentPlan = {
+        items: [{ id: '3', subject: 'Step', description: null, activeForm: null, status: 'pending', task: 'brief' }],
+        explanation: null, updatedAt: startedAt, partial: false, startedAt,
+      };
+      map.sessions[1]!.planStep = { plan: startedAt, step: '3' };
+    });
+    await report('Finished', status);
+    expect(inbox()[0]?.text).toBe(`s-02 reported ${status}: Finished. Full summary: get_map {session: "s-02", field: "summary"}. ${phrase}`);
+    await updateMap(project, workId, (map) => { map.sessions[0]!.agentPlan!.startedAt = '2026-10-19T09:00:00.000Z'; });
+    await report('Other', status);
+    expect(inbox().at(-1)?.text).not.toContain('step 3');
+  });
+
   it('mails the creator and the newest task sender in one letter', async () => {
     letter('s-01');
     letter('s-03');

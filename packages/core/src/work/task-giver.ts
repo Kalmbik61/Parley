@@ -58,12 +58,16 @@ export function reportLetterText(
   sessionId: string,
   status: SessionResult,
   summary: string,
-  options: { rooms?: readonly string[]; update?: boolean } = {},
+  options: { rooms?: readonly string[]; update?: boolean; planStep?: { owner: string; step: string } } = {},
 ): string {
   const line = summary.split(/\r?\n/).map((part) => part.trim()).find((part) => part !== '') ?? '';
   const excerpt = line.length > 200 ? `${line.slice(0, 199)}…` : line;
   const rooms = options.rooms !== undefined && options.rooms.length > 0 ? ` in ${options.rooms.join(', ')}` : '';
-  return `${sessionId} reported ${status}${options.update === true ? ' (update)' : ''}${rooms}${excerpt === '' ? '' : `: ${excerpt}`}. Full summary: get_map {session: "${sessionId}", field: "summary"}`;
+  const link = options.planStep;
+  const next = link === undefined ? ''
+    : status === 'failed' ? `. This is step ${link.step} of the plan of ${link.owner}: step ${link.step} can be launched again.`
+      : `. This is step ${link.step} of the plan of ${link.owner}. For ${link.owner}: check the result, bring the changes over and commit them, mark the step completed with publish_agent_plan, then close session ${sessionId}.`;
+  return `${sessionId} reported ${status}${options.update === true ? ' (update)' : ''}${rooms}${excerpt === '' ? '' : `: ${excerpt}`}. Full summary: get_map {session: "${sessionId}", field: "summary"}${next}`;
 }
 
 export function isReportLetterAbout(message: Pick<Message, 'from' | 'roomId' | 'text'>, sessionId: string): boolean {
