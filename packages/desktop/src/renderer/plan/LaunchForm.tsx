@@ -88,6 +88,8 @@ export function LaunchForm({ hostRef, host, step, steps, planAt, autoFocus, onCa
   const task = draft.task ?? (previous?.task || step.item.task || '');
   const ownCopyOfHost = host.worktree !== null && !host.worktree.removedAt;
   const [git, setGit] = useState(true);
+  // Ответ про git для отправки: пока он не пришёл, `git` в рендере — догадка, и проект без него получил бы отказ хоста.
+  const gitAnswer = useRef<Promise<boolean>>(Promise.resolve(true));
   const [dirty, setDirty] = useState(0);
   const sending = draft.sending === true;
   const error = draft.error ?? null;
@@ -127,10 +129,14 @@ export function LaunchForm({ hostRef, host, step, steps, planAt, autoFocus, onCa
   useEffect(() => {
     let stale = false;
     const bridge = getHostClient();
-    void bridge.call('worktrees.available', { projectPath }).then(
-      (result) => !stale && setGit(result.available),
-      (failure: unknown) => console.warn('[parley] worktrees.available', failure),
+    gitAnswer.current = bridge.call('worktrees.available', { projectPath }).then(
+      (result) => result.available,
+      (failure: unknown) => {
+        console.warn('[parley] worktrees.available', failure);
+        return true;
+      },
     );
+    void gitAnswer.current.then((available) => !stale && setGit(available));
     if (!ownCopyOfHost) {
       void bridge.call('changes.project', { ref: { projectPath, workId, sessionId }, patch: false }).then(
         (result) => !stale && setDirty(result.files.length),
@@ -148,13 +154,14 @@ export function LaunchForm({ hostRef, host, step, steps, planAt, autoFocus, onCa
     if (formsOf(useLaunchStore.getState(), session, planAt)?.drafts[stepId]?.sending === true || blocked) return;
     patch({ sending: true, error: null });
     try {
+      const worktree = ownCopyOfHost || ((await gitAnswer.current) && (draft.copy ?? neighbours.length > 0));
       const { ref } = await getHostClient().call('sessions.launchPlanStep', {
         ref: hostRef,
         step: stepId,
         provider: providerId,
         ...(model === null ? {} : { model }),
         ...(effort === null ? {} : { effort }),
-        worktree: ownCopy,
+        worktree,
         task,
       });
       toast(text.started(stepId, sessionTag(ref.sessionId)), {

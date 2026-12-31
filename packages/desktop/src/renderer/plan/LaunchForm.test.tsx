@@ -382,4 +382,23 @@ describe('форма запуска', () => {
     act(() => useProvidersStore.setState({ providers: PROVIDERS.map((entry) => ({ ...entry, available: false })) }));
     within(form()).getByText('No agent is ready. Connect one in Settings.');
   });
+
+  it.each([
+    ['гита нет', false, (done: (available: boolean) => void) => done(false)],
+    ['запрос не удался — как раньше, с копией', true, (_done: unknown, fail: () => void) => fail()],
+  ])('нажатие раньше ответа про git ждёт его: %s', async (_name, worktree, settle) => {
+    setUp({ sessions: [executor('s-02', '4')] });
+    let done: (available: boolean) => void = () => {};
+    let fail: () => void = () => {};
+    bridge.setHandler('worktrees.available', () => new Promise((resolve, reject) => {
+      done = (available) => resolve({ available });
+      fail = () => reject(new Error('no answer'));
+    }));
+    await open('1');
+    await press(go('1'));
+    expect(launches()).toEqual([]);
+    expect(within(form()).getByRole('button', { name: 'Starting…' }).getAttribute('aria-disabled')).toBe('true');
+    await act(async () => settle(done, fail));
+    expect(launches()).toEqual([expect.objectContaining({ step: '1', worktree })]);
+  });
 });
