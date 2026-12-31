@@ -2876,6 +2876,8 @@ export function createSessionsService(
     const awaitsConsent = await timer.step('trust', async () =>
       provider === 'codex' && feed.consents !== undefined && !(await isTrusted(projectPath)));
     let admitted: { ref: SessionRef; attemptId: string } | undefined;
+    // Записанный исполнитель шага: если дальше запуск упадёт, `pending` держала бы шаг занятым.
+    let stepSession: string | undefined;
     try {
       // Прежний исполнитель («не вышло», «остановлен») закрывается после всех проверок и до новой сессии: двое не пишут
       // одно и то же. Из-под замка карты закрывать нельзя, поэтому проверка повторяется здесь и ещё раз в записи.
@@ -2949,6 +2951,7 @@ export function createSessionsService(
         noteCreation(map, 'session', room, now);
       }, trialProtocol));
       logged.sessionId = sessionId;
+      if (planStep !== undefined) stepSession = sessionId;
       const ref = { projectPath, workId, sessionId };
       if (worktree === true) await timer.step('worktreePlan', () => attachWorktreePlan(ref, true, worktreeBase));
       if (input.deferLaunch) return ref;
@@ -2962,6 +2965,12 @@ export function createSessionsService(
       }
       return created;
     } catch (error) {
+      if (stepSession !== undefined) {
+        // Отложенный запуск (`held`, `queued`) сюда не приходит: это не отказ. Сбой закрытия исходную ошибку не подменяет.
+        await close({ projectPath, workId, sessionId: stepSession }).catch((closeError: unknown) => {
+          host.log.error('закрытие незапущенного исполнителя шага не удалось', { workId, sessionId: stepSession, error: String(closeError) });
+        });
+      }
       if (input.swarm !== undefined && error instanceof ResourceDeniedError) throw swarmBudgetRefusal(error);
       if (admitted !== undefined) {
         await settleLaunch(admitted.ref, admitted.attemptId, 'released');

@@ -238,4 +238,29 @@ describe('sessions.launchPlanStep', () => {
     expect(existsSync(copy.path)).toBe(true);
     await rm(path.join(project, '..', `${path.basename(project)}-copies`), { recursive: true, force: true });
   });
+
+  it.each(['human', 'agent'])('a start that fails after the record leaves the step free to launch again (%s)', async (by) => {
+    const attempt = (): Promise<unknown> => by === 'human' ? launch('1') : sessions.create({
+      projectPath: project, workId, provider: 'claude', label: '', task: '', parent: null,
+      requestedBy: 's-01', planStep: { owner: 's-01', step: '1' },
+    });
+    vi.spyOn(pty, 'start').mockImplementationOnce(() => { throw new Error('spawn refused'); });
+    await expect(attempt()).rejects.toThrow(/spawn refused/);
+    expect(row('s-02')).toMatchObject({ lifecycle: 'closed', result: null, planStep: { step: '1' } });
+    await attempt();
+    expect(row('s-03')).toMatchObject({ lifecycle: 'active', createdBy: 's-01', planStep: { plan: STARTED, step: '1' } });
+  });
+
+  it('a failing close of the unstarted executor keeps the launch error', async () => {
+    const get = pty.get.bind(pty);
+    let broken = false;
+    vi.spyOn(pty, 'start').mockImplementationOnce(() => { broken = true; throw new Error('spawn refused'); });
+    vi.spyOn(pty, 'get').mockImplementation((ref) => {
+      // Первым после отказа `get` зовёт остановка внутри `close`.
+      if (broken) { broken = false; throw new Error('close broke'); }
+      return get(ref);
+    });
+    await expect(launch('1')).rejects.toThrow('spawn refused');
+    expect(row('s-02').lifecycle).toBe('pending');
+  });
 });
