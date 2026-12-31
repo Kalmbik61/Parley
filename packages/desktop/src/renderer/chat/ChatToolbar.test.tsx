@@ -140,7 +140,7 @@ describe('ChatToolbar — ветка сессии в шапке', () => {
     expect(chip.title).toBe('Project folder · feat/x');
     expect(chip.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
     expect(chip.querySelector('.font-mono')?.className).toContain('truncate');
-    expect(chip.className).toContain('max-w-[30%]');
+    expect(chip.className).toContain('max-w-[30cqw]');
     expect(chip.className).toContain('shrink');
     rerender(<ChatToolbar workKey={KEY} tabId="terminal:s-01" view="terminal" available provider="claude" />);
     expect(screen.getByTestId('chat-branch').textContent).toBe('feat/x');

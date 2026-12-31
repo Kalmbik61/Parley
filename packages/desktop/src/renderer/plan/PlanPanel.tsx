@@ -63,7 +63,8 @@ function PlanPanelBody({ workKey, narrow, onClose, onAsked, entry, session }: Pl
   const ask = (): void => {
     const ui = useChatUiStore.getState();
     const draft = ui.drafts[key] ?? '';
-    ui.setDraft(key, draft === '' ? S.planPanel.askText : `${draft}\n${S.planPanel.askText}`);
+    // Повторное нажатие просьбу не дописывает.
+    if (!draft.includes(S.planPanel.askText)) ui.setDraft(key, draft === '' ? S.planPanel.askText : `${draft}\n${S.planPanel.askText}`);
     useLayoutStore.getState().apply(workKey, (layout) => updateTab(layout, tabId.terminal(session.id), { view: 'chat' }));
     onAsked();
   };
@@ -80,7 +81,8 @@ function PlanPanelBody({ workKey, narrow, onClose, onAsked, entry, session }: Pl
         if (event.key === 'Escape') onClose();
       }}
     >
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-2">
+      {/* `tabIndex={-1}` у полоски и тела: щелчок по тексту оставляет фокус в панели, и Escape её закрывает. */}
+      <div tabIndex={-1} className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-2 outline-none">
         {narrow ? (
           <Button ref={backRef} type="button" size="xs" variant="ghost" onClick={onClose}>
             <ArrowLeft className="size-3.5" aria-hidden="true" />
@@ -95,7 +97,7 @@ function PlanPanelBody({ workKey, narrow, onClose, onAsked, entry, session }: Pl
           </Button>
         )}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto outline-none">
         {plan === null || plan.items.length === 0 ? (
           <div className="flex flex-col items-center gap-2 px-7 py-11 text-center">
             <ListChecks className="size-6 text-muted-foreground" aria-hidden="true" />

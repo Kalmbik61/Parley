@@ -295,6 +295,38 @@ test('план из журнала доходит до карточки комн
     await toggle.click();
     await expect.poll(async () => (await surface.boundingBox())!.width).toBeGreaterThan(narrowed + 200);
     await toggle.click();
+    // Узкий вид рядом с панелью: значок плана и кнопка браузера не уезжают под неё (ручка до упора влево).
+    for (const width of [1400, 1240]) {
+      await app.evaluate(({ BrowserWindow }, w) =>
+        BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: w, height: 900 }), width);
+      await expect.poll(() => window.evaluate(() => innerWidth)).toBe(width);
+      await expect(window.locator('[data-panel-mode="beside"]')).toBeVisible();
+      const handle = (await window.getByTestId('panel-host').filter({ has: panel }).getByRole('separator').boundingBox())!;
+      await window.mouse.move(handle.x + handle.width / 2, handle.y + 300);
+      await window.mouse.down();
+      await window.mouse.move(0, handle.y + 300, { steps: 5 });
+      await window.mouse.up();
+      for (const button of [toggle, window.getByTestId('browser-panel-toggle')]) {
+        await expect
+          .poll(() =>
+            button.evaluate((element) => {
+              const box = element.getBoundingClientRect();
+              return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+            }),
+          )
+          .toBe(true);
+      }
+    }
+    expect((await surface.boundingBox())!.width).toBeLessThan(340);
+    // Щелчок по тексту плана оставляет фокус в панели: Escape её закрывает.
+    await panel.getByRole('heading').click();
+    await window.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0]?.setBounds({ x: 0, y: 0, width: 1400, height: 900 }),
+    );
+    await expect.poll(() => window.evaluate(() => innerWidth)).toBe(1400);
+    await toggle.click();
     const sidebar = window.getByTestId('right-sidebar');
     if ((await sidebar.count()) === 0) await window.getByRole('button', { name: 'Right sidebar', exact: true }).click();
     await sidebar.getByRole('tab', { name: 'Subagents' }).click();

@@ -2,6 +2,7 @@
  * Кнопка микрофона (спека 3.2): одна для всех целей. Голос не настроен — тусклая, клик открывает Settings → Voice
  * (это делает `toggle` store). Запись своей цели — красная точка, полоска громкости и таймер; распознавание —
  * спиннер, и недоступны все кнопки окна (одна очередь). `mousedown` гасится: фокус и каретка остаются в поле.
+ * В узкой шапке вкладки (`@container/toolbar`) остаётся только кнопка: полоска и таймер вытеснили бы соседей.
  */
 import { Loader2, Mic } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -62,15 +63,15 @@ export function MicButton({ targetId, size = 'default' }: MicButtonProps): JSX.E
     <span data-testid="mic" data-target={targetId} data-state={state} className="inline-flex shrink-0 items-center gap-1.5">
       {state === 'recording' ? (
         <>
-          <span aria-hidden="true" className="h-1.5 w-10 overflow-hidden rounded-full bg-muted">
+          <span aria-hidden="true" className="h-1.5 w-10 overflow-hidden rounded-full bg-muted @max-[360px]/toolbar:hidden">
             <span className="block h-full bg-destructive transition-[width]" style={{ width: `${Math.round(levelWidth(level) * 100)}%` }} />
           </span>
-          <span data-testid="mic-elapsed" className="text-xs tabular-nums text-muted-foreground">
+          <span data-testid="mic-elapsed" className="text-xs tabular-nums text-muted-foreground @max-[360px]/toolbar:hidden">
             {formatElapsed(elapsed)}
           </span>
         </>
       ) : null}
-      {state === 'transcribing' ? <span className="text-xs text-muted-foreground">{S.voice.transcribing}</span> : null}
+      {state === 'transcribing' ? <span className="text-xs text-muted-foreground @max-[360px]/toolbar:hidden">{S.voice.transcribing}</span> : null}
       <Button
         type="button"
         variant="outline"

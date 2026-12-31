@@ -154,6 +154,8 @@ describe('PlanPanel — пустое состояние', () => {
     expect(useChatUiStore.getState().promptEchoes[refKey(REF)]).toBeUndefined();
     // В широком виде план остаётся рядом с полем ввода.
     expect(panel()).toBeTruthy();
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Ask for a plan' }));
+    expect(useChatUiStore.getState().drafts[refKey(REF)]?.match(/step-by-step plan/g)).toHaveLength(1);
   });
 
   it('в узком виде панель уступает место полю ввода', () => {
@@ -216,12 +218,36 @@ describe('PlanPanel — место рядом с видом', () => {
     expect(layout().panels).toBeUndefined();
   });
 
-  it('Escape закрывает панель', () => {
+  it.each([
+    ['заголовку плана', () => within(panel()).getByRole('heading')],
+    ['тексту шага', () => within(panel()).getByText('Step 1')],
+    ['названию панели', () => within(panel()).getByText('Plan', { exact: true })],
+  ])('после щелчка по %s Escape закрывает панель', (_name, target) => {
     setUp({ items: steps(1, 2) });
     useLayoutStore.getState().apply(KEY, (current) => setPlanOpen(current, 's-01', true));
     renderHost();
-    fireEvent.keyDown(panel(), { key: 'Escape' });
+    // jsdom фокус щелчком не двигает: повторяем браузер — ближайший фокусируемый предок, иначе body.
+    const focusable = target().closest<HTMLElement>('[tabindex], button, a[href], textarea, input');
+    if (focusable === null) (document.activeElement as HTMLElement | null)?.blur();
+    else focusable.focus();
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     expect(screen.queryByTestId('plan-panel')).toBeNull();
+  });
+
+  it('смена широкого вида на узкий и обратно не пересоздаёт панель: раскрытые шаги на месте', () => {
+    setUp({ items: steps(0, 2).map((step) => ({ ...step, description: `About ${step.subject}` })) });
+    renderHost();
+    setViewWidth(1200);
+    fireEvent.click(toggle());
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Step 2' }));
+    const before = panel();
+    for (const width of [500, 1200]) {
+      setViewWidth(width);
+      expect(panel()).toBe(before);
+      expect(within(panel()).getByText('About Step 2')).toBeTruthy();
+    }
+    expect(area().dataset.panelMode).toBe('beside');
+    expect(area().style.width).not.toBe('');
   });
 
   it('пункты плана комнаты видны и открывают комнату', () => {

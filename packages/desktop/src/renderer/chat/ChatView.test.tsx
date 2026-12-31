@@ -2104,7 +2104,7 @@ describe('ChatView — меню «модель · effort» (нормалайзе
     expect(level.textContent).toBe('· Extra high');
     expect(label.className.split(' ')).toEqual(expect.arrayContaining(['min-w-0', 'truncate']));
     expect(level.className.split(' ')).toContain('shrink-0');
-    expect(trigger().className.split(' ')).toEqual(expect.arrayContaining(['min-w-0', 'max-w-[40%]']));
+    expect(trigger().className.split(' ')).toEqual(expect.arrayContaining(['min-w-0', 'max-w-[40cqw]']));
   });
 });
 

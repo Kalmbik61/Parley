@@ -120,24 +120,29 @@ export function PanelHost({ workKey, owner, children }: PanelHostProps): JSX.Ele
       <div ref={viewRef} className="h-full min-h-0 min-w-0 flex-1">
         <PanelLinkContext.Provider value={openLink}>{children}</PanelLinkContext.Provider>
       </div>
-      {!open ? null : narrow ? (
-        <div ref={areaRef} data-panel-area={key} data-panel-mode="covering" className={planOpen ? 'absolute inset-0 z-10 overflow-hidden' : 'absolute inset-0'}>
-          {plan}
-        </div>
-      ) : (
+      {/* Участок — один элемент в обоих режимах: при смене ширины панель не пересоздаётся (раскрытые шаги, прокрутка). */}
+      {!open ? null : (
         <>
-          <Resizer
-            side="right"
-            width={areaWidth}
-            min={PANEL_LIMITS.minWidth}
-            max={maxWidth}
-            target={areaRef}
-            onCommit={(next) => {
-              if (planOpen && sessionId !== null) useLayoutStore.getState().apply(workKey, (layout) => setPlanWidth(layout, sessionId, next));
-              else resizePanel(workKey, owner, next);
-            }}
-          />
-          <div ref={areaRef} data-panel-area={key} data-panel-mode="beside" className={planOpen ? 'h-full shrink-0 overflow-hidden border-l border-border' : 'h-full shrink-0'} style={{ width: areaWidth }}>
+          {narrow ? null : (
+            <Resizer
+              side="right"
+              width={areaWidth}
+              min={PANEL_LIMITS.minWidth}
+              max={maxWidth}
+              target={areaRef}
+              onCommit={(next) => {
+                if (planOpen && sessionId !== null) useLayoutStore.getState().apply(workKey, (layout) => setPlanWidth(layout, sessionId, next));
+                else resizePanel(workKey, owner, next);
+              }}
+            />
+          )}
+          <div
+            ref={areaRef}
+            data-panel-area={key}
+            data-panel-mode={narrow ? 'covering' : 'beside'}
+            className={narrow ? (planOpen ? 'absolute inset-0 z-10 overflow-hidden' : 'absolute inset-0') : planOpen ? 'h-full shrink-0 overflow-hidden border-l border-border' : 'h-full shrink-0'}
+            style={narrow ? undefined : { width: areaWidth }}
+          >
             {plan}
           </div>
         </>

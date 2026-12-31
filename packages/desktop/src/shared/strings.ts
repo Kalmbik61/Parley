@@ -152,8 +152,8 @@ export const S = {
   get palette() { return toolsStrings[appI18n.locale].palette; },
 
   /** «Изменения» и вкладка диффа — `review/*` (куски 8.2a, 8.2b, 8.3). */
-  /** Вкладка Agents правого сайдбара (спека 2026-10-07, 5.1). */
   get planPanel() { return collaborationStrings[appI18n.locale].planPanel; },
+  /** Вкладка Agents правого сайдбара (спека 2026-10-07, 5.1). */
   get agentsPanel() { return collaborationStrings[appI18n.locale].agentsPanel; },
   get changes() { return toolsStrings[appI18n.locale].changes; },
 

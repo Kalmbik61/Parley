@@ -259,7 +259,6 @@ const en = {
   },
 
   /** «Изменения» и вкладка диффа — `review/*` (куски 8.2a, 8.2b, 8.3). */
-  /** Вкладка Agents правого сайдбара (спека 2026-10-07, 5.1). */
   planPanel: {
     title: 'Plan',
     toggle: (done: number, total: number): string => `Plan: ${done} of ${total} done`,
@@ -281,6 +280,7 @@ const en = {
     unfinished: 'Session finished; unfinished steps were not marked done',
   },
 
+  /** Вкладка Agents правого сайдбара (спека 2026-10-07, 5.1). */
   agentsPanel: {
     tab: 'Subagents',
     noSession: 'Open a session to see its agents',
