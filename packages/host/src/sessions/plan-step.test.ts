@@ -12,6 +12,7 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   addSession,
+  buildRoleCatalog,
   configPath,
   createParleyServer,
   createWork,
@@ -186,7 +187,7 @@ describe('sessions.launchPlanStep', () => {
     const second = await launch('1');
     expect(row(first.sessionId).lifecycle).toBe('closed');
     expect(pty.get(first)).toBeUndefined();
-    expect(Date.parse(row(first.sessionId).closedAt!)).toBeLessThanOrEqual(Date.parse(row(second.sessionId).history[0]!.at));
+    expect(Date.parse(row(first.sessionId).closedAt!)).toBeLessThanOrEqual(Date.parse(row(second.sessionId).startedAt!));
   });
 
   it('two people retrying a failed step at once get one new session', async () => {
@@ -197,19 +198,74 @@ describe('sessions.launchPlanStep', () => {
     expect(map().sessions.filter((session) => session.planStep?.step === '1' && session.lifecycle !== 'closed')).toHaveLength(1);
   });
 
-  it('an owner closed between the check and the record is refused by the record', async () => {
+  it('a refusal by the record keeps the previous executor and the step as they were', async () => {
     const first = await launch('1');
     await change((current) => { setResult(current, first.sessionId, 'failed'); });
-    // `close` прежнего исполнителя идёт после предварительной проверки: отсюда хозяин закрывается раньше записи.
+    // Каталог ролей читается после предварительной проверки и до записи: отсюда хозяин закрывается раньше неё.
+    const racing = createSessionsService(host(), works(), pty, activity(), {
+      roleCatalog: async () => {
+        await change((current) => { transitionSession(current, 's-01', 'closed'); });
+        return buildRoleCatalog();
+      },
+    });
+    await expect(racing.create({
+      projectPath: project, workId, provider: 'claude', label: '', task: '', parent: null, planStep: { owner: 's-01', step: '1' },
+    })).rejects.toMatchObject({ message: expect.stringContaining('is closed') });
+    expect(row(first.sessionId)).toMatchObject({ lifecycle: 'active', planStep: { step: '1' } });
+    expect(pty.get(first)).toBeDefined();
+    expect(map().sessions).toHaveLength(2);
+  });
+
+  const byAgent = (): Promise<unknown> => sessions.create({
+    projectPath: project, workId, provider: 'claude', label: '', task: '', parent: null,
+    requestedBy: 's-01', planStep: { owner: 's-01', step: '1' },
+  });
+
+  it('a refusal by the agent limit keeps the previous executor and the step as they were', async () => {
+    await saveConfig({ workNewSessions: 1 });
+    await byAgent();
+    await change((current) => { setResult(current, 's-02', 'failed'); });
+    const before = row('s-02');
+    await expect(byAgent()).rejects.toThrow(/new-session limit/);
+    expect(row('s-02')).toEqual(before);
+    expect(pty.get({ projectPath: project, workId, sessionId: 's-02' })).toBeDefined();
+    expect(map().sessions).toHaveLength(2);
+  });
+
+  it('a retry closes the previous executor before the new one starts', async () => {
+    await byAgent();
+    await change((current) => { setResult(current, 's-02', 'failed'); });
+    const start = pty.start.bind(pty);
+    let previous: string | undefined;
+    vi.spyOn(pty, 'start').mockImplementation((...args) => {
+      previous = row('s-02').lifecycle;
+      return start(...args);
+    });
+    await byAgent();
+    expect(previous).toBe('closed');
+    expect(row('s-03')).toMatchObject({ lifecycle: 'active', planStep: { step: '1' } });
+  });
+
+  it('a failing close of the previous executor starts nothing and leaves the step to it', async () => {
+    await byAgent();
+    await change((current) => { setResult(current, 's-02', 'failed'); });
     const get = pty.get.bind(pty);
-    let closing: Promise<unknown> | undefined;
+    let broken = true;
     vi.spyOn(pty, 'get').mockImplementation((ref) => {
-      if (ref.sessionId === first.sessionId) closing ??= change((current) => { transitionSession(current, 's-01', 'closed'); });
+      if (broken && ref.sessionId === 's-02') { broken = false; throw new Error('close broke'); }
       return get(ref);
     });
-    await expect(launch('1')).rejects.toMatchObject({ message: expect.stringContaining('is closed') });
-    await closing;
-    expect(map().sessions).toHaveLength(2);
+    const start = vi.spyOn(pty, 'start');
+    await expect(byAgent()).rejects.toThrow(/close broke/);
+    expect(start).not.toHaveBeenCalled();
+    expect(row('s-02').lifecycle).toBe('active');
+    expect(row('s-03')).toMatchObject({ lifecycle: 'closed' });
+    expect(row('s-03').planStep).toBeUndefined();
+    expect(map().resources?.attempts.find((attempt) => attempt.session === 's-03')?.state).toBe('released');
+
+    await byAgent();
+    expect(row('s-02').lifecycle).toBe('closed');
+    expect(row('s-04')).toMatchObject({ lifecycle: 'active', planStep: { step: '1' } });
   });
 
   it('a launch and a plan update that drops the step never both succeed', async () => {

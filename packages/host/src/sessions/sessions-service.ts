@@ -2748,14 +2748,12 @@ export function createSessionsService(
     let worktreeBase = input.worktreeBase;
     // Предварительная проверка шага: отсюда имя, задание и копия. Решающая — под замком карты, в записи сессии.
     let planned: CheckedPlanStep | undefined;
-    const readStep = async (expected?: string): Promise<CheckedPlanStep> =>
-      checkPlanStep(await readMap(projectPath, input.workId!), planStep!, expected);
     if (planStep !== undefined) {
       if (input.workId === null || input.swarm !== undefined || input.launchBy !== undefined ||
         (input.requestedBy !== undefined && input.requestedBy !== planStep.owner)) {
         throw new HostError('bad_request', hostText('invalidSessionRef'));
       }
-      planned = await readStep();
+      planned = checkPlanStep(await readMap(projectPath, input.workId!), planStep);
       if (!label.trim()) label = planned.step.item.subject;
       if (!task.trim()) task = planned.step.item.task!;
     }
@@ -2878,15 +2876,9 @@ export function createSessionsService(
     let admitted: { ref: SessionRef; attemptId: string } | undefined;
     // Записанный исполнитель шага: если дальше запуск упадёт, `pending` держала бы шаг занятым.
     let stepSession: string | undefined;
+    // Прежний исполнитель шага («не вышло», «остановлен») — каким его видела запись новой сессии.
+    let previous: WorkSession | null = null;
     try {
-      // Прежний исполнитель («не вышло», «остановлен») закрывается после всех проверок и до новой сессии: двое не пишут
-      // одно и то же. Из-под замка карты закрывать нельзя, поэтому проверка повторяется здесь и ещё раз в записи.
-      if (planned !== undefined) {
-        const previous = (await readStep(planned.plan)).step.executor;
-        if (previous !== null && previous.lifecycle !== 'closed') {
-          await close({ projectPath, workId: workId!, sessionId: previous.id });
-        }
-      }
       const sessionId = await timer.step('record', () => createPendingSession(projectPath, workId, {
         provider,
         label,
@@ -2906,8 +2898,9 @@ export function createSessionsService(
       }, agentConfig === undefined && planned === undefined ? undefined : (map, sessionId) => {
         if (planned !== undefined) {
           // Отметка шага — той же записью, что и сессия: второй запуск увидит исполнителя.
-          const { plan } = checkPlanStep(map, planStep!, planned.plan, sessionId);
+          const { plan, step } = checkPlanStep(map, planStep!, planned.plan, sessionId);
           map.sessions.find(s => s.id === sessionId)!.planStep = { plan, step: planStep!.step };
+          previous = step.executor;
         }
         if (agentConfig === undefined) return;
         const limits = limitsFromConfig(agentConfig);
@@ -2953,6 +2946,16 @@ export function createSessionsService(
       logged.sessionId = sessionId;
       if (planStep !== undefined) stepSession = sessionId;
       const ref = { projectPath, workId, sessionId };
+      // Прежний закрывается, когда все проверки и лимиты уже пройдены, но до запуска нового: `pending` ничего не пишет,
+      // поэтому двое одно и то же не делают. Из-под замка карты закрывать нельзя.
+      const old = previous as WorkSession | null;
+      if (old !== null && old.lifecycle !== 'closed') {
+        await close({ projectPath, workId: workId!, sessionId: old.id }).catch(async (error: unknown) => {
+          // Шаг остаётся за прежним: иначе повторный запуск не увидел бы его и не закрыл.
+          await updateMap(projectPath, workId!, (map) => { delete map.sessions.find(s => s.id === sessionId)!.planStep; });
+          throw error;
+        });
+      }
       if (worktree === true) await timer.step('worktreePlan', () => attachWorktreePlan(ref, true, worktreeBase));
       if (input.deferLaunch) return ref;
       const created = await timer.step('launch', () => createInteractive(ref, 'launch', choice));
