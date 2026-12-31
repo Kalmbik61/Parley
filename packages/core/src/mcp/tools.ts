@@ -1054,10 +1054,15 @@ function ownPlanDetail(map: WorkMap, session: WorkSession): Record<string, unkno
   const steps = planSteps(plan, session.id, map.sessions);
   const full = { ...plan, items: steps.map(({ item, executor }) => (executor === null ? item : { ...item, session: executor.id })) };
   if (viewBytes(full) <= OWN_PLAN_MAX_BYTES) return { agentPlan: full };
-  return {
-    agentPlan: capStrings(full, OWN_PLAN_TEXT_MAX, 'agentPlan', []),
-    agentPlanFull: `Texts are cut: get_map {session: "${session.id}", field: "agentPlan"}`,
-  };
+  const agentPlanFull = `Texts are cut or omitted: get_map {session: "${session.id}", field: "agentPlan"}`;
+  const cut = capStrings(full, OWN_PLAN_TEXT_MAX, 'agentPlan', []);
+  if (viewBytes(cut) <= OWN_PLAN_MAX_BYTES) return { agentPlan: cut, agentPlanFull };
+  // Длинных строк не осталось, а порог превышен — тексты уходят целиком. `after` строкой: списком он занимает по строке на номер.
+  const omitted = new Set(['task', 'description', 'executor', 'activeForm']);
+  const items = cut.items.map((item) => Object.fromEntries(Object.entries(item)
+    .filter(([key]) => !omitted.has(key))
+    .map(([key, value]) => [key, key === 'after' ? (value as string[]).join(',') : value])));
+  return { agentPlan: { ...cut, items, explanation: undefined }, agentPlanFull };
 }
 
 /** Резюме в странице `summaries`: длинное сокращается с полным размером — целиком оно читается полем summary. */

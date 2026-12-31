@@ -272,3 +272,24 @@ it('refuses the number of a removed step that had an executor and names a free o
   await new Promise(resolve => setTimeout(resolve, 5));
   expect((await publish(client, planned)).error).toBe(false);
 });
+
+it('the detail of the largest own plan fits its budget and points at the full text', async () => {
+  const client = await connect();
+  const long = (length: number) => 'ш'.repeat(length);
+  const largest = Array.from({ length: 50 }, (_, i) => ({
+    id: 900 + i, step: long(512), status: 'pending', task: long(4096), description: long(4096),
+    after: Array.from({ length: i }, (_, j) => 900 + j),
+    executor: { provider: long(200), model: long(200), effort: long(200) },
+  }));
+  const published = await client.callTool({ name: 'publish_agent_plan', arguments: { steps: largest, explanation: long(4096) } });
+  expect(published.isError).not.toBe(true);
+  const executorId = await addExecutor('900');
+  const result = await client.callTool({ name: 'get_map', arguments: { session: 's-01' } });
+  const { session } = JSON.parse((result.content as { text: string }[])[0]!.text);
+  expect(viewBytes(session.agentPlan)).toBeLessThanOrEqual(32 * 1024);
+  expect(session.agentPlan.items).toHaveLength(50);
+  expect(session.agentPlan.items[0]).toMatchObject({ id: '900', status: 'pending', session: executorId });
+  expect(session.agentPlan.items[2]).toMatchObject({ after: '900,901' });
+  expect(session.agentPlan.items[0].subject).toMatch(/^ш+/);
+  expect(session.agentPlanFull).toContain('field: "agentPlan"');
+});
