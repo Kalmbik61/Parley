@@ -217,8 +217,10 @@ test('план из журнала доходит до карточки комн
     const card = window.locator(`[data-participant="${members[0]}"]`);
     await expect(card).toContainText('Ledger step 2', { timeout: 30_000 });
     await expect(card.getByRole('button', { name: '1/3', exact: true })).toBeVisible();
-    // Codex в фикстуре простаивает: строки с названием шага у его карточки нет, есть только ход плана.
-    await expect(window.locator(`[data-participant="${members[2]}"]`).getByRole('button', { name: '0/1', exact: true })).toBeVisible();
+    // Codex в фикстуре простаивает: строки с названием шага у его карточки нет, оно видно в подсказке хода плана.
+    await window.locator(`[data-participant="${members[2]}"]`).getByRole('button', { name: '0/1', exact: true }).hover();
+    await expect(window.getByText('Codex ledger check', { exact: true }).first()).toBeVisible();
+    await window.mouse.move(0, 0);
     await card.getByRole('button', { name: '1/3', exact: true }).hover();
     await expect(window.getByText(description, { exact: true }).first()).toBeVisible();
     await window.mouse.move(0, 0);
