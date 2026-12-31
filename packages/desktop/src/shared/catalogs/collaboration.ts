@@ -260,6 +260,23 @@ const en = {
 
   /** «Изменения» и вкладка диффа — `review/*` (куски 8.2a, 8.2b, 8.3). */
   /** Вкладка Agents правого сайдбара (спека 2026-10-07, 5.1). */
+  planPanel: {
+    title: 'Plan',
+    toggle: (done: number, total: number): string => `Plan: ${done} of ${total} done`,
+    close: 'Close the plan',
+    back: 'Back to chat',
+    emptyTitle: 'No plan yet',
+    emptyText: 'The agent writes one when the work can be split into parts. You can also ask for it.',
+    ask: 'Ask for a plan',
+    askText: 'Make a step-by-step plan of the work: what we will do, in what order and what depends on what.',
+    done: 'Done',
+    running: 'In progress',
+    ahead: 'Ahead',
+    stepDone: 'done',
+    stepRunning: 'in progress',
+    stepAhead: 'ahead',
+  },
+
   agentsPanel: {
     plan: 'Plan',
     openPlan: 'View agent plan',
@@ -1491,6 +1508,17 @@ const ru = {
     sendAction: 'отправить письмо', resolveAction: 'ответить на решение',
     replyTo: (label: string): string => `Ответ для ${label}`,
     replyAuthorGone: "покинул комнату, письмо отправляется как обычно",
+  },
+  planPanel: {
+    title: 'План',
+    toggle: (done, total) => `План: сделано ${ruNumber(done)} из ${ruNumber(total)}`,
+    close: 'Закрыть план', back: 'К чату',
+    emptyTitle: 'Плана пока нет',
+    emptyText: 'Агент составит его сам, когда работу можно разбить на части. Можно и попросить.',
+    ask: 'Попросить составить план',
+    askText: 'Составь план работы по шагам: что сделаем, в каком порядке и что от чего зависит.',
+    done: 'Сделано', running: 'В работе', ahead: 'Впереди',
+    stepDone: 'сделано', stepRunning: 'в работе', stepAhead: 'впереди',
   },
   agentsPanel: {
     plan: 'План', openPlan: 'Посмотреть план агента',

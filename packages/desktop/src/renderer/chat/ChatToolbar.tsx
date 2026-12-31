@@ -10,7 +10,8 @@ import { useFeedUnavailableReason } from '../lib/feed-view.js';
  * и уровни модели из карты, выбор уходит `sessions.setModel` / `sessions.setEffort` из `ChatView`; у хоста без этих
  * методов — подпись модели простым текстом («Stop» ушёл в поле ввода).
  * Левее них, пока в ленте есть работающие карточки агентов, — «N agents running» (кусок 4b): клик ведёт ленту к первой из
- * них. Высота фиксирована и строки не переносятся: от неё зависит отступ поверхности терминала. Правее всего — кнопка
+ * них. Высота фиксирована и строки не переносятся: от неё зависит отступ поверхности терминала. Правее всего — кнопка плана
+ * сессии (`plan/PlanToggle.tsx`) и кнопка
  * «Browser» панели браузера сессии (`browser/panel/PanelToggle.tsx`, этап B2). По центру — где человек: тег и ярлык
  * сессии, как в строке сайдбара (`sessionRowLabel`); длинный обрезается многоточием с полным текстом в подсказке и
  * занимает только свободное место между соседями: на узкой вкладке пропадает она, а не модель (ярлык виден во вкладке).
@@ -40,6 +41,7 @@ import { SwarmChip } from './SwarmChip.js';
 import { workKey as keyOf } from '../lib/tree-order.js';
 import { updateTab, findTab } from '../layout/tree.js';
 import { PanelToggle } from '../browser/panel/PanelToggle.js';
+import { PlanToggle } from '../plan/PlanToggle.js';
 import { Button } from '../ui/button.js';
 import {
   DropdownMenu,
@@ -306,7 +308,7 @@ export function ChatToolbar({ workKey, tabId, view, available, terminalLabel, pr
   return (
     <div
       data-testid="chat-toolbar"
-      className="flex min-w-0 shrink-0 items-center gap-2 border-b border-border px-2"
+      className="@container flex min-w-0 shrink-0 items-center gap-2 border-b border-border px-2"
       style={{ height: TAB_TOOLBAR_PX }}
     >
       {/* `title` — на обёртке: у выключенных кнопок нет событий указателя, подсказка не всплыла бы. */}
@@ -329,7 +331,8 @@ export function ChatToolbar({ workKey, tabId, view, available, terminalLabel, pr
       </span>
       {session && entry ? <RoleChip cwd={session.worktree?.path ?? entry.projectPath} role={session.role} sessionRef={{ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }} /> : null}
       {session && entry ? renderBranchChip(session, entry.map.sessions, projectBranch) : null}
-      <div className="flex min-w-0 flex-1 items-start justify-center self-start">
+      {/* Крылья плашки не сжимаются: без обрезки они ложились бы на соседние кнопки. */}
+      <div className="flex min-w-0 flex-1 items-start justify-center self-start overflow-hidden @max-[480px]:hidden">
         <div data-testid="chat-toolbar-plate" className="flex min-w-0 items-start" style={{ height: PLATE_H }}>
           <TitleWing />
           <span
@@ -346,7 +349,12 @@ export function ChatToolbar({ workKey, tabId, view, available, terminalLabel, pr
       {cliStatus === null ? null : (
         <span title={cliStatus} className="max-w-[24ch] truncate text-xs text-muted-foreground">{cliStatus}</span>
       )}
-      {metrics === null ? null : <SessionUsageChip metrics={metrics} />}
+      {/* Рядом с панелью виду остаётся мало: кнопки плана и браузера не должны уезжать под неё. */}
+      {metrics === null ? null : (
+        <span className="contents @max-[480px]:hidden">
+          <SessionUsageChip metrics={metrics} />
+        </span>
+      )}
       {contextChip}
       {agents === undefined ? null : (
         <Button type="button" size="xs" variant="outline" data-testid="chat-agents-running" onClick={agents.onShow} className="shrink-0">
@@ -409,6 +417,7 @@ export function ChatToolbar({ workKey, tabId, view, available, terminalLabel, pr
         </span>
       )}
       {session === undefined || entry === undefined ? null : <ShareButton sessionRef={{ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }} />}
+      {session === undefined || entry === undefined ? null : <PlanToggle workKey={workKey} sessionRef={{ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }} />}
       {/* Панель браузера этой сессии (спека браузера 4.11): кнопка в обоих видах, правее прочего. */}
       {session === undefined ? null : <PanelToggle workKey={workKey} owner={{ kind: 'session', sessionId: session.id }} />}
     </div>

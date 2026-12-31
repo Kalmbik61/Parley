@@ -1,0 +1,234 @@
+/** Значок плана и панель в участке `PanelHost`: то, что видит человек на виде своей сессии. */
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { capPlan, type AgentPlanItem } from '@parley/core/agent-plan';
+import type { WorkPlan, WorkSession } from '@parley/core';
+import { refKey } from '@parley/protocol';
+import type { BrowserOwner } from '../../shared/layout-types.js';
+import { wireSessionVisibility } from '../attention/session-visibility.js';
+import { panelAnchor } from '../browser/panel/anchor.js';
+import { PanelHost } from '../browser/panel/PanelHost.js';
+import { usePanelRuntime } from '../browser/panel/runtime.js';
+import { useChatUiStore } from '../chat/ui-store.js';
+import { EMPTY_HISTORY } from '../layout/history.js';
+import { addPanelPage, setPlanOpen } from '../layout/panels.js';
+import { useLayoutStore } from '../layout/store.js';
+import { emptyLayout, findTab, openTab, PANEL_LIMITS } from '../layout/tree.js';
+import { useActivityStore } from '../store/activity.js';
+import { useUiStore } from '../store/ui.js';
+import { useWorksStore } from '../store/works.js';
+import { createFakeBridge } from '../test-utils/fake-bridge.js';
+import { makeActivity, makeSession, makeWork } from '../test-utils/work-fixtures.js';
+import { PlanToggle } from './PlanToggle.js';
+
+vi.mock('../lib/feed-view.js', async (original) => ({
+  ...(await original<typeof import('../lib/feed-view.js')>()),
+  useFeedAvailability: () => () => true,
+}));
+
+const KEY = '/tmp/proj w-01';
+const REF = { projectPath: '/tmp/proj', workId: 'w-01', sessionId: 's-01' };
+const OWNER: BrowserOwner = { kind: 'session', sessionId: 's-01' };
+
+class ResizeObserverStub {
+  static all = new Set<ResizeObserverStub>();
+  constructor(private readonly callback: ResizeObserverCallback) {
+    ResizeObserverStub.all.add(this);
+  }
+  observe(): void {}
+  unobserve(): void {}
+  disconnect(): void {
+    ResizeObserverStub.all.delete(this);
+  }
+  emit(width: number): void {
+    this.callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+  }
+}
+
+const setViewWidth = (width: number): void =>
+  act(() => {
+    for (const observer of ResizeObserverStub.all) observer.emit(width);
+  });
+
+const steps = (done: number, total: number): AgentPlanItem[] =>
+  Array.from({ length: total }, (_, i) => ({
+    id: String(i),
+    subject: `Step ${i + 1}`,
+    status: i < done ? 'completed' : i === done ? 'in_progress' : 'pending',
+    description: null,
+    activeForm: null,
+  }));
+
+function setUp(options: { items?: AgentPlanItem[]; session?: Partial<WorkSession>; rooms?: boolean } = {}): void {
+  const plans: WorkPlan[] = options.rooms
+    ? [{ id: 'pl-01', roomId: 'r-01', status: 'active', items: [{ id: 2, title: 'Implement', owner: 's-01', scope: 'Backend', status: 'ready' }] } as unknown as WorkPlan]
+    : [];
+  const work = makeWork('w-01', { projectPath: '/tmp/proj', sessions: [makeSession('s-01', 'lead', options.session)] });
+  work.map.plans = plans;
+  useWorksStore.setState({ entries: [work], branches: {}, loading: false, error: null });
+  const metrics =
+    options.items === undefined
+      ? null
+      : ({ plan: capPlan({ items: options.items, partial: false, explanation: null, updatedAt: '2026-12-31' }) } as never);
+  useActivityStore.setState({ byRef: { [refKey(REF)]: makeActivity(REF, 'idle', { metrics }) } });
+  const layout = openTab(emptyLayout(), { kind: 'terminal', id: 'terminal:s-01', sessionId: 's-01', view: 'terminal' }, 'active');
+  useLayoutStore.setState({ activeWorkKey: KEY, layouts: { [KEY]: layout }, hydrated: { [KEY]: true }, pending: {}, history: EMPTY_HISTORY, mru: {}, navigating: false });
+}
+
+const layout = () => useLayoutStore.getState().layouts[KEY]!;
+
+/** Вид с кнопкой и полем ввода, как у вкладки сессии. */
+function renderHost(): void {
+  render(
+    <PanelHost workKey={KEY} owner={OWNER}>
+      <PlanToggle workKey={KEY} sessionRef={REF} />
+      <div data-testid="chat-composer">
+        <textarea aria-label="Message" />
+      </div>
+    </PanelHost>,
+  );
+}
+
+const toggle = (): HTMLElement => screen.getByTestId('plan-panel-toggle');
+const panel = (): HTMLElement => screen.getByTestId('plan-panel');
+const area = (): HTMLElement => document.querySelector<HTMLElement>('[data-panel-area]')!;
+
+beforeEach(() => {
+  ResizeObserverStub.all.clear();
+  vi.stubGlobal('ResizeObserver', ResizeObserverStub);
+  usePanelRuntime.setState({ hosts: {}, usedAt: {}, published: {}, live: new Set() });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  useChatUiStore.setState({ drafts: {} });
+  useActivityStore.setState({ byRef: {} });
+  useWorksStore.setState({ entries: [], branches: {}, loading: true, error: null });
+  useLayoutStore.setState({ activeWorkKey: null, layouts: {}, hydrated: {}, pending: {}, history: EMPTY_HISTORY, mru: {}, navigating: false });
+});
+
+describe('PlanToggle', () => {
+  it('показывает «3/8» и открывает панель с ходом по шагам', () => {
+    setUp({ items: steps(3, 8) });
+    renderHost();
+    expect(toggle().textContent).toBe('3/8');
+    expect(toggle().getAttribute('aria-label')).toBe('Plan: 3 of 8 done');
+    fireEvent.click(toggle());
+    expect(toggle().getAttribute('aria-pressed')).toBe('true');
+    expect(within(panel()).getByRole('heading', { name: /lead/ })).toBeTruthy();
+    expect(panel().querySelectorAll('[data-step-state]')).toHaveLength(8);
+    expect(panel().textContent).toContain('Done 3In progress 1Ahead 4');
+  });
+
+  it('без плана значок есть, числа нет', () => {
+    setUp();
+    renderHost();
+    expect(toggle().textContent).toBe('');
+    expect(toggle().getAttribute('aria-label')).toBe('Plan');
+  });
+
+  it('открытый план заменяет браузер, страницы целы', () => {
+    setUp();
+    useLayoutStore.getState().apply(KEY, (current) => addPanelPage(current, OWNER, { id: 'bp-000001', url: '' }));
+    renderHost();
+    fireEvent.click(toggle());
+    expect(panel()).toBeTruthy();
+    expect(layout().panels?.['session:s-01']).toMatchObject({ open: false, pages: [{ id: 'bp-000001' }] });
+  });
+});
+
+describe('PlanPanel — пустое состояние', () => {
+  it('просьба дописывается к черновику, вкладка уходит в Chat, фокус в поле ввода, ничего не отправлено', async () => {
+    setUp();
+    useChatUiStore.getState().setDraft(refKey(REF), 'Fix the ledger');
+    renderHost();
+    fireEvent.click(toggle());
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Ask for a plan' }));
+    expect(useChatUiStore.getState().drafts[refKey(REF)]).toBe(
+      'Fix the ledger\nMake a step-by-step plan of the work: what we will do, in what order and what depends on what.',
+    );
+    const found = findTab(layout(), 'terminal:s-01')!;
+    expect(found.group.tabs[found.index]).toMatchObject({ view: 'chat' });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Message' })));
+    expect(useChatUiStore.getState().promptEchoes[refKey(REF)]).toBeUndefined();
+    // В широком виде план остаётся рядом с полем ввода.
+    expect(panel()).toBeTruthy();
+  });
+
+  it('в узком виде панель уступает место полю ввода', () => {
+    setUp();
+    renderHost();
+    fireEvent.click(toggle());
+    setViewWidth(500);
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Ask for a plan' }));
+    expect(screen.queryByTestId('plan-panel')).toBeNull();
+  });
+
+  it('у закрытой сессии кнопки просьбы нет', () => {
+    setUp({ session: { lifecycle: 'closed' } });
+    renderHost();
+    fireEvent.click(toggle());
+    expect(within(panel()).getByText('No plan yet')).toBeTruthy();
+    expect(within(panel()).queryByRole('button', { name: 'Ask for a plan' })).toBeNull();
+  });
+});
+
+describe('PlanPanel — место рядом с видом', () => {
+  it('уже 560 закрывает вид, «Back to chat» возвращает и отдаёт фокус значку; сессия под панелью не считается видимой', async () => {
+    setUp({ items: steps(1, 2) });
+    const bridge = createFakeBridge();
+    const report = vi.spyOn(bridge.app, 'reportSessionVisibility');
+    useUiStore.setState({ visibleSessionRefs: { [refKey(REF)]: true } });
+    const dispose = wireSessionVisibility(bridge);
+    renderHost();
+    setViewWidth(500);
+    fireEvent.click(toggle());
+    expect(area().dataset.panelMode).toBe('covering');
+    expect(toggle().closest('[inert]')).not.toBeNull();
+    expect(report.mock.lastCall?.[0].refs).toEqual([]);
+    const back = within(panel()).getByRole('button', { name: 'Back to chat' });
+    expect(document.activeElement).toBe(back);
+    fireEvent.click(back);
+    expect(screen.queryByTestId('plan-panel')).toBeNull();
+    expect(toggle().closest('[inert]')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(toggle()));
+    dispose();
+  });
+
+  it('ручка меняет ширину плана в пределах PANEL_LIMITS; у участка только якорь reserve', async () => {
+    setUp({ items: steps(1, 2) });
+    renderHost();
+    setViewWidth(1200);
+    fireEvent.click(toggle());
+    const names = area().style.getPropertyValue('anchor-name');
+    // jsdom неизвестное свойство хранит не всегда: проверяем только то, что сохранил.
+    if (names !== '') expect(names).toBe(panelAnchor(KEY, OWNER, 'reserve'));
+    const handle = screen.getByRole('separator');
+    fireEvent.pointerDown(handle, { pointerId: 1, clientX: 800 });
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 700 });
+    fireEvent.pointerUp(handle, { pointerId: 1 });
+    expect(layout().planPanels?.['s-01']?.width).toBe(PANEL_LIMITS.defaultWidth + 100);
+    fireEvent.pointerDown(handle, { pointerId: 2, clientX: 800 });
+    fireEvent.pointerMove(handle, { pointerId: 2, clientX: 2000 });
+    fireEvent.pointerUp(handle, { pointerId: 2 });
+    expect(layout().planPanels?.['s-01']?.width).toBe(PANEL_LIMITS.minWidth);
+    expect(layout().panels).toBeUndefined();
+  });
+
+  it('Escape закрывает панель', () => {
+    setUp({ items: steps(1, 2) });
+    useLayoutStore.getState().apply(KEY, (current) => setPlanOpen(current, 's-01', true));
+    renderHost();
+    fireEvent.keyDown(panel(), { key: 'Escape' });
+    expect(screen.queryByTestId('plan-panel')).toBeNull();
+  });
+
+  it('пункты плана комнаты видны и открывают комнату', () => {
+    setUp({ items: steps(1, 2), rooms: true });
+    renderHost();
+    fireEvent.click(toggle());
+    fireEvent.click(within(panel()).getByRole('button', { name: 'pl-01 · item 2: Implement' }));
+    expect(findTab(layout(), 'room:r-01')).not.toBeNull();
+  });
+});

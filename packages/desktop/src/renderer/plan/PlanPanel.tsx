@@ -1,0 +1,174 @@
+/**
+ * Панель плана сессии: стоит в участке `browser/panel/PanelHost.tsx` на месте браузера — обычный React, без слоя
+ * поверхностей. Сверху полоска с названием и крестиком (в узком виде — «К чату»), ниже заголовок с ходом и шаги.
+ */
+
+import { useEffect, useRef } from 'react';
+import { ArrowLeft, ListChecks, X } from 'lucide-react';
+import type { WindowWorkEntry, WorkSession } from '@parley/core';
+import { planSummary, type AgentPlan } from '@parley/core/agent-plan';
+import { refKey, type SessionRef } from '@parley/protocol';
+import { S } from '../../shared/strings.js';
+import { sessionWorks } from '../attention/derive.js';
+import { useKimiControl } from '../chat/kimi-control.js';
+import { useChatUiStore } from '../chat/ui-store.js';
+import { getHostClient } from '../host-client.js';
+import { tabId } from '../layout/ids.js';
+import { useLayoutStore } from '../layout/store.js';
+import { openTab, updateTab } from '../layout/tree.js';
+import { useFeedAvailability } from '../lib/feed-view.js';
+import { sessionRowLabel } from '../lib/participant.js';
+import { workKey as workKeyOf } from '../lib/tree-order.js';
+import { useActivityStore } from '../store/activity.js';
+import { useWorksStore } from '../store/works.js';
+import { Button } from '../ui/button.js';
+import { roomPlanLinks } from './plan-links.js';
+import { PlanRoomLinks, PlanSteps } from './plan-parts.js';
+
+export interface PlanPanelProps {
+  workKey: string;
+  sessionId: string;
+  /** Панель поверх вида: вид под ней недоступен. */
+  narrow: boolean;
+  onClose: () => void;
+  /** Просьба о плане дописана в черновик: место под фокус знает вид хозяина. */
+  onAsked: () => void;
+}
+
+export function PlanPanel(props: PlanPanelProps): JSX.Element | null {
+  const entry = useWorksStore((state) => state.entries.find((item) => workKeyOf(item.projectPath, item.map.work.id) === props.workKey));
+  const session = entry?.map.sessions.find((item) => item.id === props.sessionId);
+  return entry === undefined || session === undefined ? null : <PlanPanelBody {...props} entry={entry} session={session} />;
+}
+
+function PlanPanelBody({ workKey, narrow, onClose, onAsked, entry, session }: PlanPanelProps & { entry: WindowWorkEntry; session: WorkSession }): JSX.Element {
+  const sessionRef: SessionRef = { projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id };
+  const key = refKey(sessionRef);
+  const activity = useActivityStore((state) => state.byRef[key]);
+  const plan = activity?.metrics?.plan ?? null;
+  const live = session.lifecycle === 'active';
+  const available = useFeedAvailability()(session.provider) === true;
+  // Kimi, которым правит терминал, поля ввода в Chat не показывает.
+  const kimi = useKimiControl(getHostClient(), sessionRef, session.provider === 'kimi', session.kimiTerminal !== undefined, live);
+  const canAsk = live && available && session.guest === undefined && !kimi.readOnly;
+  const working = sessionWorks(session, activity?.activity ?? null);
+  const links = roomPlanLinks(entry, session.id);
+  const backRef = useRef<HTMLButtonElement>(null);
+
+  // Узкий вид стал `inert`: фокус, бывший в нём, переходит в панель.
+  useEffect(() => {
+    if (narrow) backRef.current?.focus();
+  }, [narrow]);
+
+  const ask = (): void => {
+    const ui = useChatUiStore.getState();
+    const draft = ui.drafts[key] ?? '';
+    ui.setDraft(key, draft === '' ? S.planPanel.askText : `${draft}\n${S.planPanel.askText}`);
+    useLayoutStore.getState().apply(workKey, (layout) => updateTab(layout, tabId.terminal(session.id), { view: 'chat' }));
+    onAsked();
+  };
+  const openRoom = (roomId: string): void => {
+    useLayoutStore.getState().apply(workKey, (layout) => openTab(layout, { kind: 'room', id: tabId.room(roomId), roomId }));
+  };
+
+  return (
+    <section
+      data-testid="plan-panel"
+      aria-label={S.planPanel.title}
+      className="flex h-full min-h-0 w-full flex-col bg-sheet"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') onClose();
+      }}
+    >
+      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-2">
+        {narrow ? (
+          <Button ref={backRef} type="button" size="xs" variant="ghost" onClick={onClose}>
+            <ArrowLeft className="size-3.5" aria-hidden="true" />
+            {S.planPanel.back}
+          </Button>
+        ) : null}
+        <ListChecks className="size-3.5 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate text-sm font-semibold">{S.planPanel.title}</span>
+        {narrow ? null : (
+          <Button type="button" size="icon-xs" variant="ghost" aria-label={S.planPanel.close} title={S.planPanel.close} onClick={onClose}>
+            <X className="size-3.5" aria-hidden="true" />
+          </Button>
+        )}
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {plan === null || plan.items.length === 0 ? (
+          <div className="flex flex-col items-center gap-2 px-7 py-11 text-center">
+            <ListChecks className="size-6 text-muted-foreground" aria-hidden="true" />
+            <h2 className="text-sm font-semibold">{S.planPanel.emptyTitle}</h2>
+            <p className="text-sm text-muted-foreground">{S.planPanel.emptyText}</p>
+            {plan?.explanation ? <p className="whitespace-pre-wrap text-sm text-muted-foreground">{plan.explanation}</p> : null}
+            {plan?.partial ? <p className="text-xs text-muted-foreground">{S.agentsPanel.planIncomplete}</p> : null}
+            <PlanRoomLinks links={links} onOpenRoom={openRoom} />
+            {canAsk ? (
+              <Button type="button" size="sm" onClick={ask}>
+                {S.planPanel.ask}
+              </Button>
+            ) : null}
+          </div>
+        ) : (
+          <>
+            <PlanHead
+              title={sessionRowLabel(session.id, session.label)}
+              plan={plan}
+              unfinished={!working && session.result === 'done'}
+            >
+              <PlanRoomLinks links={links} onOpenRoom={openRoom} />
+            </PlanHead>
+            <div className="px-4 py-2">
+              <PlanSteps items={plan.items} working={working} />
+              {plan.omitted > 0 ? <p className="text-xs text-muted-foreground">{S.agentsPanel.planMore(plan.omitted)}</p> : null}
+            </div>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Заголовок плана: название, полоса по шагам и счётчики. У неполного плана точных чисел нет — их не показываем. */
+function PlanHead({ title, plan, unfinished, children }: { title: string; plan: AgentPlan; unfinished: boolean; children: React.ReactNode }): JSX.Element {
+  const { done, total } = planSummary(plan);
+  const running = plan.items.filter((item) => item.status === 'in_progress').length;
+  const counts = [
+    [S.planPanel.done, done],
+    [S.planPanel.running, running],
+    [S.planPanel.ahead, total - done - running],
+  ] as const;
+  return (
+    <div className="flex flex-col gap-2 border-b border-border px-4 py-3">
+      <h2 className="break-words text-base font-semibold leading-snug">{title}</h2>
+      {plan.partial ? (
+        <p className="text-xs text-muted-foreground">{S.agentsPanel.planIncomplete}</p>
+      ) : (
+        <>
+          <div className="flex gap-[3px]" aria-hidden="true">
+            {plan.items.map((item, index) => (
+              <span
+                key={item.id ?? index}
+                data-step-state={item.status}
+                className={`h-1.5 min-w-0 flex-1 rounded-sm ${item.status === 'completed' ? 'bg-status-success' : item.status === 'in_progress' ? 'bg-accent-500' : 'bg-foreground/15'}`}
+              />
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-x-3.5 text-xs tabular-nums text-muted-foreground">
+            {counts.map(([name, count], index) =>
+              index > 0 && count === 0 ? null : (
+                <span key={name}>
+                  {name} <b className="font-semibold text-foreground">{count}</b>
+                </span>
+              ),
+            )}
+          </div>
+        </>
+      )}
+      {unfinished && done < total ? <p className="text-xs text-muted-foreground">{S.agentsPanel.planUnfinished}</p> : null}
+      {plan.explanation ? <p className="whitespace-pre-wrap text-sm text-muted-foreground">{plan.explanation}</p> : null}
+      {children}
+    </div>
+  );
+}
