@@ -1,14 +1,14 @@
 /**
  * Форма запуска шага в строке панели плана (спека плана 2026-12-31, 5.2 и 5.4): кто делает, модель и усилие, отдельная
  * копия и задание. Нетронутые поля идут за предложением агента (или прошлым запуском), тронутые — за человеком: планы
- * и провайдеры меняются под открытой формой.
+ * и провайдеры меняются под открытой формой. Тронутое лежит в `launch-store` и переживает панель.
  */
 
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
 import type { WorkSession } from '@parley/core';
 import { planStepLaunchRefusal, type PlanStep } from '@parley/core/agent-plan';
-import type { SessionRef } from '@parley/protocol';
+import { refKey, type SessionRef } from '@parley/protocol';
 import { decodeIpcError } from '../../shared/ipc-error.js';
 import { S, startErrorText } from '../../shared/strings.js';
 import { AgentIcon } from '../components/AgentIcon.js';
@@ -26,6 +26,7 @@ import { Checkbox } from '../ui/checkbox.js';
 import { Input } from '../ui/input.js';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select.js';
 import { Textarea } from '../ui/textarea.js';
+import { EMPTY_DRAFT, formsOf, patchDraft, useLaunchStore } from './launch-store.js';
 import { openSession } from './open-plan.js';
 
 /** Значение пункта «Default»: пустую строку Radix Select не принимает. */
@@ -35,18 +36,16 @@ const SELECT = 'h-8 px-3 text-xs';
 /** Пишут в папку прямо сейчас: сданный и остановленный её уже не трогают. */
 const WRITING: ReadonlySet<PlanStep['state']> = new Set(['launching', 'queued', 'waiting', 'working']);
 
-interface Choice {
-  provider: string;
-  model: string | null;
-  effort: string | null;
-}
-
 export interface LaunchFormProps {
   hostRef: SessionRef;
   /** Сессия-хозяин плана: в своей копии она или в папке проекта. */
   host: WorkSession;
   step: PlanStep<WorkSession>;
   steps: readonly PlanStep<WorkSession>[];
+  /** `startedAt` плана. */
+  planAt: string;
+  /** Форму только что открыли кнопкой: вернувшаяся с панелью фокус не забирает. */
+  autoFocus: boolean;
   onCancel: () => void;
   onLaunched: () => void;
 }
@@ -73,34 +72,36 @@ function refusalText(step: PlanStep<WorkSession>): string | null {
   }
 }
 
-export function LaunchForm({ hostRef, host, step, steps, onCancel, onLaunched }: LaunchFormProps): JSX.Element {
+export function LaunchForm({ hostRef, host, step, steps, planAt, autoFocus, onCancel, onLaunched }: LaunchFormProps): JSX.Element {
   const text = S.planPanel.launch;
   const uid = useId();
   const stepId = step.item.id!;
+  const session = refKey(hostRef);
+  const draft = useLaunchStore((state) => formsOf(state, session, planAt)?.drafts[stepId]) ?? EMPTY_DRAFT;
+  const patch = (next: typeof draft): void => patchDraft(session, planAt, stepId, next);
   const providers = useProvidersStore((state) => state.providers);
-  // Прошлый запуск и предложение агента читаются на открытии формы: запуск кем-то другим не переписывает поля.
-  const [previous] = useState(step.executor);
-  const [suggested] = useState(() =>
+  const previous = step.executor;
+  const suggested =
     previous !== null
       ? { provider: previous.provider, model: previous.model ?? null, effort: previous.effort ?? null }
-      : { provider: step.item.executor?.provider ?? host.provider, model: step.item.executor?.model ?? null, effort: step.item.executor?.effort ?? null },
-  );
-  const [picked, setPicked] = useState<Choice | null>(null);
-  const [task, setTask] = useState(() => previous?.task || step.item.task || '');
+      : { provider: step.item.executor?.provider ?? host.provider, model: step.item.executor?.model ?? null, effort: step.item.executor?.effort ?? null };
+  const task = draft.task ?? (previous?.task || step.item.task || '');
   const ownCopyOfHost = host.worktree !== null && !host.worktree.removedAt;
-  const [copy, setCopy] = useState<boolean | null>(null);
   const [git, setGit] = useState(true);
   const [dirty, setDirty] = useState(0);
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const inFlight = useRef(false);
+  const sending = draft.sending === true;
+  const error = draft.error ?? null;
   const formRef = useRef<HTMLFormElement>(null);
 
   const usable = (id: string): boolean => providers.some((entry) => entry.id === id && entry.available);
   const providerId =
-    picked?.provider ?? (usable(suggested.provider) ? suggested.provider : (defaultProvider(providers, host.provider) ?? suggested.provider));
+    draft.provider ?? (usable(suggested.provider) ? suggested.provider : (defaultProvider(providers, host.provider) ?? suggested.provider));
   const info = providers.find((entry) => entry.id === providerId);
-  const wanted: Choice = picked ?? (providerId === suggested.provider ? suggested : { provider: providerId, model: null, effort: null });
+  const proposed = providerId === suggested.provider ? suggested : { model: null, effort: null };
+  const wanted = {
+    model: draft.model !== undefined ? draft.model : proposed.model,
+    effort: draft.effort !== undefined ? draft.effort : proposed.effort,
+  };
   const model = chosenModel(wanted, info);
   const effort = chosenEffort(wanted, info);
   const models = info?.models ?? [];
@@ -110,11 +111,12 @@ export function LaunchForm({ hostRef, host, step, steps, onCancel, onLaunched }:
   const neighbours = steps.filter(
     (other) => other.item.id !== stepId && other.executor !== null && other.executor.worktree == null && WRITING.has(other.state),
   );
-  const ownCopy = ownCopyOfHost || (git && (copy ?? neighbours.length > 0));
+  const ownCopy = ownCopyOfHost || (git && (draft.copy ?? neighbours.length > 0));
   const refusal = sending ? null : refusalText(step);
   const blocked = sending || refusal !== null || info?.available !== true || task.trim() === '';
 
   useEffect(() => {
+    if (!autoFocus) return;
     const form = formRef.current;
     form?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus({ preventScroll: true });
     form?.scrollIntoView?.({ block: 'nearest' });
@@ -142,11 +144,9 @@ export function LaunchForm({ hostRef, host, step, steps, onCancel, onLaunched }:
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    // Ref, а не состояние: двойное нажатие приходит раньше, чем кнопка перерисуется выключенной.
-    if (inFlight.current || blocked) return;
-    inFlight.current = true;
-    setSending(true);
-    setError(null);
+    // Стор, а не значение рендера: двойное нажатие приходит раньше, чем форма перерисуется.
+    if (formsOf(useLaunchStore.getState(), session, planAt)?.drafts[stepId]?.sending === true || blocked) return;
+    patch({ sending: true, error: null });
     try {
       const { ref } = await getHostClient().call('sessions.launchPlanStep', {
         ref: hostRef,
@@ -165,13 +165,13 @@ export function LaunchForm({ hostRef, host, step, steps, onCancel, onLaunched }:
       console.warn('[parley] sessions.launchPlanStep', failure);
       const decoded = decodeIpcError(failure);
       // Отказы хоста по шагу и запуску уже на языке окна и называют причину: номера шагов, занявшую сессию.
-      setError(
-        (decoded.code === 'conflict' || decoded.code === 'bad_request') && decoded.message !== ''
-          ? decoded.message
-          : startErrorText(decoded, S.errors.actions.createSession),
-      );
-      inFlight.current = false;
-      setSending(false);
+      patch({
+        sending: false,
+        error:
+          (decoded.code === 'conflict' || decoded.code === 'bad_request') && decoded.message !== ''
+            ? decoded.message
+            : startErrorText(decoded, S.errors.actions.createSession),
+      });
     }
   };
 
@@ -202,9 +202,8 @@ export function LaunchForm({ hostRef, host, step, steps, onCancel, onLaunched }:
                 aria-checked={on}
                 tabIndex={on ? 0 : -1}
                 disabled={!entry.available || sending}
-                onClick={() =>
-                  setPicked(entry.id === suggested.provider ? suggested : { provider: entry.id, model: null, effort: null })
-                }
+                // Модель и усилие прежнего провайдера новому не подходят.
+                onClick={() => !on && patch({ provider: entry.id, model: undefined, effort: undefined })}
                 className={cn(PILL, 'max-w-full [overflow-wrap:anywhere]', on ? 'border-ring font-semibold' : 'border-border hover:bg-foreground/7', !entry.available && 'border-dashed text-muted-foreground')}
               >
                 <span aria-hidden="true" className="inline-flex">
@@ -231,7 +230,7 @@ export function LaunchForm({ hostRef, host, step, steps, onCancel, onLaunched }:
               maxLength={200}
               spellCheck={false}
               autoComplete="off"
-              onChange={(event) => setPicked({ ...wanted, model: event.target.value.trim() || null })}
+              onChange={(event) => patch({ model: event.target.value.trim() || null })}
             />
           ) : (
             <Select
@@ -241,7 +240,7 @@ export function LaunchForm({ hostRef, host, step, steps, onCancel, onLaunched }:
                 // Radix внутри формы при смене списка пунктов сам присылает пустую строку: это не выбор человека.
                 if (value === '') return;
                 const next = value === DEFAULT ? null : value;
-                setPicked({ ...wanted, model: next, effort: chosenEffort({ model: next, effort: wanted.effort }, info) });
+                patch({ model: next, effort: chosenEffort({ model: next, effort: wanted.effort }, info) });
               }}
             >
               <SelectTrigger id={`${uid}-model`} className={SELECT}>
@@ -261,7 +260,7 @@ export function LaunchForm({ hostRef, host, step, steps, onCancel, onLaunched }:
           <Select
             value={efforts === null ? DEFAULT : (effort ?? DEFAULT)}
             disabled={sending || efforts === null}
-            onValueChange={(value) => value !== '' && setPicked({ ...wanted, effort: value === DEFAULT ? null : value })}
+            onValueChange={(value) => value !== '' && patch({ effort: value === DEFAULT ? null : value })}
           >
             <SelectTrigger id={`${uid}-effort`} className={SELECT}>
               <SelectValue />
@@ -284,7 +283,7 @@ export function LaunchForm({ hostRef, host, step, steps, onCancel, onLaunched }:
             checked={ownCopy}
             disabled={sending || ownCopyOfHost}
             aria-describedby={`${uid}-copy-note`}
-            onCheckedChange={(value) => setCopy(value === true)}
+            onCheckedChange={(value) => patch({ copy: value === true })}
           />
           <div className="min-w-0">
             <label htmlFor={`${uid}-copy`}>{text.ownCopy}</label>
@@ -302,7 +301,7 @@ export function LaunchForm({ hostRef, host, step, steps, onCancel, onLaunched }:
 
       <label className="block min-w-0">
         <span className={CAPTION}>{previous === null ? text.taskByAgent : S.planPanel.task}</span>
-        <Textarea className="min-h-28 text-xs" value={task} readOnly={sending} onChange={(event) => setTask(event.target.value)} />
+        <Textarea className="min-h-28 text-xs" value={task} readOnly={sending} onChange={(event) => patch({ task: event.target.value })} />
       </label>
 
       {refusal === null ? null : <p role="status" className="text-accent-800">{refusal}</p>}

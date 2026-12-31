@@ -17,6 +17,7 @@ import { useWorksStore } from '../store/works.js';
 import { createFakeBridge, type FakeBridge } from '../test-utils/fake-bridge.js';
 import { chooseOption, installRadixSelectPolyfills } from '../test-utils/radix-select.js';
 import { makeActivity, makeSession, makeWork } from '../test-utils/work-fixtures.js';
+import { useLaunchStore } from './launch-store.js';
 import { PlanPanel } from './PlanPanel.js';
 
 vi.mock('../lib/feed-view.js', async (original) => ({
@@ -55,9 +56,9 @@ const ITEMS = [
   item('5'),
 ];
 
-const publish = (items: AgentPlanItem[]): void =>
+const publish = (items: AgentPlanItem[], startedAt = AT): void =>
   act(() => {
-    const plan = capPlan({ items, partial: false, explanation: null, updatedAt: AT, startedAt: AT });
+    const plan = capPlan({ items, partial: false, explanation: null, updatedAt: AT, startedAt });
     useActivityStore.setState((state) => ({ byRef: { ...state.byRef, [refKey(HOST)]: makeActivity(HOST, 'idle', { metrics: { plan } as never }) } }));
   });
 
@@ -88,8 +89,17 @@ function setUp({ sessions = [], host, dirty = 0, methods = REQUIRED_METHODS }: S
   const layout = openTab(emptyLayout(), { kind: 'terminal', id: 'terminal:s-01', sessionId: 's-01' }, 'active');
   useLayoutStore.setState({ activeWorkKey: KEY, layouts: { [KEY]: layout }, hydrated: { [KEY]: true }, pending: {}, history: EMPTY_HISTORY, mru: {}, navigating: false });
   publish(ITEMS);
-  render(<PlanPanel workKey={KEY} sessionId="s-01" narrow={false} onClose={onClose} onAsked={() => {}} />);
+  mount();
 }
+
+const mount = (): void => {
+  render(<PlanPanel workKey={KEY} sessionId="s-01" narrow={false} onClose={onClose} onAsked={() => {}} />);
+};
+/** Смена вкладки, браузер вместо плана или крестик: панель размонтирована и смонтирована заново. */
+const remount = (): void => {
+  cleanup();
+  mount();
+};
 
 const onClose = vi.fn();
 const row = (id: string): HTMLElement => screen.getByTestId('plan-panel').querySelector<HTMLElement>(`[data-step="${id}"]`)!;
@@ -121,6 +131,7 @@ afterEach(() => {
   useLayoutStore.setState({ activeWorkKey: null, layouts: {}, hydrated: {}, pending: {}, history: EMPTY_HISTORY, mru: {}, navigating: false });
   useHostStore.setState({ status: { state: 'connecting' } });
   useProvidersStore.setState({ providers: [], loaded: false });
+  useLaunchStore.setState({ forms: {} });
 });
 
 describe('кнопки запуска', () => {
@@ -286,6 +297,52 @@ describe('форма запуска', () => {
     setSessions([executor('s-07', '1')]);
     expect(form().textContent).toContain('The step is already running in session S07.');
     expect(go('1').disabled).toBe(true);
+    expect(taskField().value).toBe('My own task');
+  });
+
+  it('форма и тронутые поля переживают панель, нетронутые идут за агентом; фокус не забирается', async () => {
+    setUp();
+    await open('1');
+    fireEvent.change(taskField(), { target: { value: 'My own task' } });
+    cleanup();
+    publish(ITEMS.map((step) => (step.id === '1' ? { ...step, executor: { provider: 'codex', model: 'codex-small' } } : step)));
+    mount();
+    expect(taskField().value).toBe('My own task');
+    expect(select('Model').textContent).toBe('Codex small');
+    expect(form().contains(document.activeElement)).toBe(false);
+  });
+
+  it.each([
+    ['«Отмена»', async () => press(within(form()).getByRole('button', { name: 'Cancel' }))],
+    ['Escape', async () => void fireEvent.keyDown(taskField(), { key: 'Escape' })],
+    ['успешный запуск', async () => press(go('1'))],
+    ['новый план', async () => publish(ITEMS, '2026-12-02T10:00:00.000Z')],
+  ])('%s стирает введённое', async (_name, finish) => {
+    setUp();
+    await open('1');
+    fireEvent.change(taskField(), { target: { value: 'My own task' } });
+    await act(finish);
+    expect(screen.queryByTestId('launch-form')).toBeNull();
+    remount();
+    expect(screen.queryByTestId('launch-form')).toBeNull();
+    // После успешного запуска кнопка на месте: подставной хост карту не менял.
+    await open('1');
+    expect(taskField().value).toBe('Do part 1');
+  });
+
+  it('панель закрыта во время отправки: отказ и введённое ждут в форме', async () => {
+    setUp();
+    let refuse: (error: Error) => void = () => {};
+    bridge.setHandler('sessions.launchPlanStep', () => new Promise((_resolve, reject) => (refuse = reject)));
+    await open('1');
+    fireEvent.change(taskField(), { target: { value: 'My own task' } });
+    await press(go('1'));
+    cleanup();
+    await act(async () => {
+      refuse(encodeIpcError({ code: 'conflict', message: 'Step 1 is already done.' }));
+    });
+    mount();
+    expect(within(form()).getByRole('alert').textContent).toBe('Step 1 is already done.');
     expect(taskField().value).toBe('My own task');
   });
 });

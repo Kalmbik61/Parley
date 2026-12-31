@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, ChevronRight, Circle, CircleHelp, Clock, Eye, LoaderCircle, Play, Square, TriangleAlert, type LucideIcon } from 'lucide-react';
 import type { WorkSession } from '@parley/core';
 import { planStepLaunchRefusal, type PlanStepState } from '@parley/core/agent-plan';
-import type { SessionRef } from '@parley/protocol';
+import { refKey, type SessionRef } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { AgentIcon } from '../components/AgentIcon.js';
 import { ConfirmDialog } from '../components/dialogs/ConfirmDialog.js';
@@ -18,6 +18,7 @@ import { useNow } from '../lib/use-now.js';
 import type { ActivityEntry } from '../store/activity.js';
 import { useProvidersStore } from '../store/providers.js';
 import { Button } from '../ui/button.js';
+import { closeForm, formsOf, openForm, useLaunchStore } from './launch-store.js';
 import { LaunchForm } from './LaunchForm.js';
 import { openSession } from './open-plan.js';
 import type { PlanSteps } from './use-plan-steps.js';
@@ -138,6 +139,8 @@ export function parallelRuns(steps: PlanSteps['steps']): PlanSteps['steps'][] {
 export interface TaskStepsProps extends PlanSteps {
   hostRef: SessionRef;
   host: WorkSession;
+  /** `startedAt` плана. */
+  planAt: string;
   /** Хост умеет запускать шаги, и хозяин с работой это допускают. */
   canLaunch: boolean;
   /** Хозяин ведёт ход: только тогда крутится значок его собственного шага. */
@@ -148,9 +151,11 @@ export interface TaskStepsProps extends PlanSteps {
   onJump: (id: string) => void;
 }
 
-export function TaskSteps({ steps, live, hostRef, host, canLaunch, hostWorking, marked, onMark, onJump }: TaskStepsProps): JSX.Element {
-  // Открыта одна форма: вторая начинала бы с чистого листа, а первая теряла бы введённое.
-  const [formFor, setFormFor] = useState<string | null>(null);
+export function TaskSteps({ steps, live, hostRef, host, planAt, canLaunch, hostWorking, marked, onMark, onJump }: TaskStepsProps): JSX.Element {
+  // Открыта одна форма; какая и что в неё введено, помнит окно.
+  const session = refKey(hostRef);
+  const formFor = useLaunchStore((state) => formsOf(state, session, planAt)?.open ?? null);
+  const justOpened = useRef<string | null>(null);
   // Запущенные отсюда: id прежнего исполнителя. Пока карта его и показывает, шаг уже «Запускается…».
   const [sent, setSent] = useState<Readonly<Record<string, string | null>>>({});
   const [stopping, setStopping] = useState<WorkSession | null>(null);
@@ -173,16 +178,21 @@ export function TaskSteps({ steps, live, hostRef, host, canLaunch, hostWorking, 
                     host={host}
                     step={step}
                     steps={steps}
-                    onCancel={() => setFormFor(null)}
+                    planAt={planAt}
+                    autoFocus={justOpened.current === step.item.id}
+                    onCancel={() => closeForm(session, planAt, step.item.id!)}
                     onLaunched={() => {
                       setSent((current) => ({ ...current, [step.item.id!]: step.executor?.id ?? null }));
-                      setFormFor((current) => (current === step.item.id ? null : current));
+                      closeForm(session, planAt, step.item.id!);
                     }}
                   />
                 ) : null
               }
               canLaunch={canLaunch && planStepLaunchRefusal(step) === null && sent[step.item.id!] !== (step.executor?.id ?? null)}
-              onLaunch={() => setFormFor(step.item.id)}
+              onLaunch={() => {
+                justOpened.current = step.item.id;
+                openForm(session, planAt, step.item.id!);
+              }}
               all={steps}
               live={step.executor === null ? undefined : live.get(step.executor.id)}
               hostRef={hostRef}

@@ -167,6 +167,7 @@ function PlanPanelBody({ workKey, narrow, onClose, onAsked, entry, session }: Pl
                   {...tasks}
                   hostRef={sessionRef}
                   host={session}
+                  planAt={plan.startedAt!}
                   canLaunch={canLaunch}
                   hostWorking={working}
                   marked={marked}
