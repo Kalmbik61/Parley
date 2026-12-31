@@ -3,10 +3,10 @@
  * ждут. Список плоский и по номерам шагов: обновление плана не пересоздаёт строки, раскрытое и фокус остаются.
  */
 
-import { useState } from 'react';
-import { CheckCircle2, ChevronRight, Circle, CircleHelp, Clock, Eye, LoaderCircle, Square, TriangleAlert, type LucideIcon } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, ChevronRight, Circle, CircleHelp, Clock, Eye, LoaderCircle, Play, Square, TriangleAlert, type LucideIcon } from 'lucide-react';
 import type { WorkSession } from '@parley/core';
-import type { PlanStepState } from '@parley/core/agent-plan';
+import { planStepLaunchRefusal, type PlanStepState } from '@parley/core/agent-plan';
 import type { SessionRef } from '@parley/protocol';
 import { S } from '../../shared/strings.js';
 import { AgentIcon } from '../components/AgentIcon.js';
@@ -18,6 +18,7 @@ import { useNow } from '../lib/use-now.js';
 import type { ActivityEntry } from '../store/activity.js';
 import { useProvidersStore } from '../store/providers.js';
 import { Button } from '../ui/button.js';
+import { LaunchForm } from './LaunchForm.js';
 import { openSession } from './open-plan.js';
 import type { PlanSteps } from './use-plan-steps.js';
 
@@ -136,6 +137,9 @@ export function parallelRuns(steps: PlanSteps['steps']): PlanSteps['steps'][] {
 
 export interface TaskStepsProps extends PlanSteps {
   hostRef: SessionRef;
+  host: WorkSession;
+  /** Хост умеет запускать шаги, и хозяин с работой это допускают. */
+  canLaunch: boolean;
   /** Хозяин ведёт ход: только тогда крутится значок его собственного шага. */
   hostWorking: boolean;
   /** Шаг, подсвеченный переходом или наведением на номер. */
@@ -144,7 +148,11 @@ export interface TaskStepsProps extends PlanSteps {
   onJump: (id: string) => void;
 }
 
-export function TaskSteps({ steps, live, hostRef, hostWorking, marked, onMark, onJump }: TaskStepsProps): JSX.Element {
+export function TaskSteps({ steps, live, hostRef, host, canLaunch, hostWorking, marked, onMark, onJump }: TaskStepsProps): JSX.Element {
+  // Открыта одна форма: вторая начинала бы с чистого листа, а первая теряла бы введённое.
+  const [formFor, setFormFor] = useState<string | null>(null);
+  // Запущенные отсюда: id прежнего исполнителя. Пока карта его и показывает, шаг уже «Запускается…».
+  const [sent, setSent] = useState<Readonly<Record<string, string | null>>>({});
   const [stopping, setStopping] = useState<WorkSession | null>(null);
   const now = useNow(30_000);
   const runs = parallelRuns(steps);
@@ -157,7 +165,24 @@ export function TaskSteps({ steps, live, hostRef, hostWorking, marked, onMark, o
           const rows = run.map((step) => (
             <TaskStep
               key={step.item.id}
-              step={step}
+              step={sent[step.item.id!] === (step.executor?.id ?? null) ? { ...step, state: 'launching', executor: null, reason: null } : step}
+              form={
+                formFor === step.item.id ? (
+                  <LaunchForm
+                    hostRef={hostRef}
+                    host={host}
+                    step={step}
+                    steps={steps}
+                    onCancel={() => setFormFor(null)}
+                    onLaunched={() => {
+                      setSent((current) => ({ ...current, [step.item.id!]: step.executor?.id ?? null }));
+                      setFormFor((current) => (current === step.item.id ? null : current));
+                    }}
+                  />
+                ) : null
+              }
+              canLaunch={canLaunch && planStepLaunchRefusal(step) === null && sent[step.item.id!] !== (step.executor?.id ?? null)}
+              onLaunch={() => setFormFor(step.item.id)}
               all={steps}
               live={step.executor === null ? undefined : live.get(step.executor.id)}
               hostRef={hostRef}
@@ -212,13 +237,38 @@ interface TaskStepProps {
   onMark: (id: string | null) => void;
   onJump: (id: string) => void;
   onStop: (session: WorkSession) => void;
+  /** Открытая форма запуска этого шага. */
+  form: JSX.Element | null;
+  canLaunch: boolean;
+  onLaunch: () => void;
 }
 
-function TaskStep({ step, all, live, hostRef, hostWorking, branch, first, last, marked, now, onMark, onJump, onStop }: TaskStepProps): JSX.Element {
+function TaskStep({ step, all, live, hostRef, hostWorking, branch, first, last, marked, now, onMark, onJump, onStop, form, canLaunch, onLaunch }: TaskStepProps): JSX.Element {
   const { item, state, executor, pendingAfter, reason } = step;
   const [open, setOpen] = useState(false);
   const id = item.id!;
+  const rowRef = useRef<HTMLLIElement>(null);
+  const hadForm = useRef(false);
+  // Форма ушла вместе с фокусом: он возвращается на кнопку запуска, а после запуска — на строку шага. Фокус, который
+  // человек уже перенёс в другое место, не отбирается.
+  useEffect(() => {
+    if (form !== null) {
+      hadForm.current = true;
+      return;
+    }
+    const row = rowRef.current;
+    if (!hadForm.current || row === null) return;
+    hadForm.current = false;
+    if (document.activeElement !== document.body && !row.contains(document.activeElement)) return;
+    (row.querySelector<HTMLElement>('[data-launch]') ?? row).focus();
+  }, [form]);
   const copy = executor !== null && executor.worktree != null;
+  // Открытая форма заменяет причину, исполнителя и кнопки неудавшегося или остановленного шага.
+  const replaced = form !== null && (state === 'failed' || state === 'stopped');
+  const again = state === 'failed' || state === 'stopped';
+  const launchable = form === null && canLaunch && (state === 'ready' || again);
+  // Исполнитель, чью сессию есть смысл открывать прямо из строки.
+  const acting = !replaced && state !== 'done' && state !== 'launching' && state !== 'queued' ? executor : null;
   const result = state !== 'done' ? null : executor === null ? item.description : (executor.summary?.split('\n').find((line) => line.trim() !== '')?.trim() ?? null);
   const note = state === 'done' || item.task !== undefined ? null : item.description;
   const expandable = Boolean(result || note || item.task);
@@ -254,14 +304,15 @@ function TaskStep({ step, all, live, hostRef, hostWorking, branch, first, last, 
 
   return (
     <li
+      ref={rowRef}
       data-step={id}
       data-state={state}
       data-marked={marked || undefined}
       tabIndex={-1}
-      className={`relative min-w-0 py-0.5 text-sm before:absolute before:left-[9px] before:top-0 before:border-l before:border-border ${last ? 'before:h-4' : 'before:bottom-0'}${first ? (last ? ' before:hidden' : ' before:top-4') : ''}`}
+      className={`relative min-w-0 py-0.5 text-sm outline-none focus-visible:outline-2 focus-visible:outline-ring before:absolute before:left-[9px] before:top-0 before:border-l before:border-border ${last ? 'before:h-4' : 'before:bottom-0'}${first ? (last ? ' before:hidden' : ' before:top-4') : ''}`}
     >
       {branch ? <span aria-hidden="true" className="absolute left-[10px] top-4 w-3.5 border-t border-border" /> : null}
-      <div className={`relative min-w-0 rounded-xl py-1 pl-8 pr-2 transition-colors motion-reduce:transition-none ${branch ? 'ml-5' : ''} ${marked ? 'bg-accent-200' : alarm ? 'bg-accent-100' : ''}`}>
+      <div className={`relative min-w-0 rounded-xl py-1 pl-8 pr-2 transition-colors motion-reduce:transition-none ${branch ? 'ml-5' : ''} ${marked ? 'bg-accent-200' : form !== null ? 'bg-foreground/[0.06]' : alarm ? 'bg-accent-100' : ''}`}>
         <span className={`absolute left-0 top-1.5 grid size-5 place-items-center rounded-full ${marked ? 'bg-accent-200' : alarm ? 'bg-accent-100' : 'bg-sheet'} ${TONE[state]}`}>
           <Icon className={`size-4${spins ? ' animate-spin motion-reduce:animate-none' : ''}`} aria-hidden="true" />
         </span>
@@ -279,8 +330,8 @@ function TaskStep({ step, all, live, hostRef, hostWorking, branch, first, last, 
           {state === 'queued' ? <p>{S.planPanel.state.queuedLine}</p> : null}
           {state === 'launching' ? <p>{S.planPanel.state.launchingLine}</p> : null}
           {state === 'waiting' ? <p className="text-accent-800">{S.planPanel.state.waitingLine}</p> : null}
-          {state === 'failed' && reason !== null ? <p className="text-accent-800">{reason}</p> : null}
-          {state === 'stopped' ? <p className="text-accent-800">{S.planPanel.stoppedLine(copy)}</p> : null}
+          {!replaced && state === 'failed' && reason !== null ? <p className="text-accent-800">{reason}</p> : null}
+          {!replaced && state === 'stopped' ? <p className="text-accent-800">{S.planPanel.stoppedLine(copy)}</p> : null}
           {state === 'submitted' ? <p className="text-foreground">{S.planPanel.submittedLine(sessionTag(hostRef.sessionId))}</p> : null}
           {state === 'working' && doing !== undefined ? <p className="text-foreground">{doing}</p> : null}
           {state === 'blocked' ? (
@@ -305,17 +356,33 @@ function TaskStep({ step, all, live, hostRef, hostWorking, branch, first, last, 
             </p>
           ) : null}
           {state === 'planned' ? <p>{S.planPanel.ownLater}</p> : null}
-          {executor !== null && state !== 'done' ? <Who session={executor} model={live?.metrics?.model ?? executor.model ?? null} now={state === 'working' ? now : null} copy={copy && (state === 'working' || state === 'submitted')} /> : null}
+          {!replaced && executor !== null && state !== 'done' ? <Who session={executor} model={live?.metrics?.model ?? executor.model ?? null} now={state === 'working' ? now : null} copy={copy && (state === 'working' || state === 'submitted')} /> : null}
         </div>
 
-        {executor !== null && state !== 'done' && state !== 'launching' && state !== 'queued' ? (
+        {again && pendingAfter.length > 0 && form === null ? (
+          <p className="text-xs text-muted-foreground">{`${S.planPanel.waitsFor} ${pendingAfter.join(', ')}`}</p>
+        ) : null}
+
+        {launchable || acting !== null ? (
           <div className="mb-0.5 mt-1.5 flex flex-wrap gap-1.5">
-            {state === 'waiting' ? action(S.planPanel.answer, openExecutor, 'default') : action(S.planPanel.openSession, openExecutor)}
-            {state === 'working' && stoppable ? action(S.planPanel.stop, () => onStop(executor), 'ghost') : null}
+            {launchable ? (
+              <Button type="button" size="xs" variant={again ? 'default' : 'outline'} data-launch="" onClick={onLaunch}>
+                {again ? null : <Play className="size-3" aria-hidden="true" />}
+                {again ? S.planPanel.launch.again : S.planPanel.launch.open}
+              </Button>
+            ) : null}
+            {acting !== null ? (
+              <>
+                {state === 'waiting' ? action(S.planPanel.answer, openExecutor, 'default') : action(S.planPanel.openSession, openExecutor)}
+                {state === 'working' && stoppable ? action(S.planPanel.stop, () => onStop(acting), 'ghost') : null}
+              </>
+            ) : null}
           </div>
         ) : null}
 
-        {open && expandable ? (
+        {form}
+
+        {open && expandable && form === null ? (
           <div className="mt-1.5 flex min-w-0 flex-col gap-2 whitespace-pre-wrap border-t border-border pt-1.5 text-xs [overflow-wrap:anywhere]">
             {result ? <Detail heading={S.planPanel.result}>{result}</Detail> : null}
             {note ? <p>{note}</p> : null}

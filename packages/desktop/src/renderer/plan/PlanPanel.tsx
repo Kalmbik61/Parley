@@ -19,6 +19,7 @@ import { useLayoutStore } from '../layout/store.js';
 import { openTab, updateTab } from '../layout/tree.js';
 import { useFeedAvailability } from '../lib/feed-view.js';
 import { sessionRowLabel } from '../lib/participant.js';
+import { useHostSupports } from '../lib/capabilities.js';
 import { openPlanInChat } from './open-plan.js';
 import { workKey as workKeyOf } from '../lib/tree-order.js';
 import { useActivityStore } from '../store/activity.js';
@@ -58,6 +59,9 @@ function PlanPanelBody({ workKey, narrow, onClose, onAsked, entry, session }: Pl
   const links = roomPlanLinks(entry, session.id);
   const backRef = useRef<HTMLButtonElement>(null);
   const tasks = usePlanSteps(entry, session.id, plan);
+  // Старый хост метода не знает — кнопок нет; закрытому хозяину и архиву хост откажет.
+  const canLaunch =
+    useHostSupports('sessions.launchPlanStep') && session.lifecycle !== 'closed' && session.guest === undefined && entry.map.work.status !== 'archived';
   const bodyRef = useRef<HTMLDivElement>(null);
   const [marked, setMarked] = useState<string | null>(null);
   const unmark = useRef<ReturnType<typeof setTimeout>>();
@@ -162,6 +166,8 @@ function PlanPanelBody({ workKey, narrow, onClose, onAsked, entry, session }: Pl
                   key={`${key}:${plan.startedAt}`}
                   {...tasks}
                   hostRef={sessionRef}
+                  host={session}
+                  canLaunch={canLaunch}
                   hostWorking={working}
                   marked={marked}
                   onMark={mark}

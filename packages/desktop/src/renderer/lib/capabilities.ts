@@ -84,6 +84,7 @@ export const REQUIRED_METHODS: readonly string[] = [
   'worktrees.hold',
   'worktrees.leftovers',
   'worktrees.removeCopy',
+  'sessions.launchPlanStep',
 ];
 
 /** Методы хоста; без связи — пусто: звать всё равно некого. */
