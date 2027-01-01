@@ -32,12 +32,29 @@ export function roleMayStartRecipe(role: SessionRole | null | undefined): boolea
 }
 
 /** Для скрытия инструмента: хост этой сессии всегда откажет (роль или происхождение). */
-export function recipeToolHidden(session: Pick<WorkSession, 'role' | 'origin' | 'createdBy' | 'recipeStart'>): boolean {
+export function recipeToolHidden(session: Pick<WorkSession, 'role' | 'origin' | 'createdBy' | 'recipeStart' | 'planStep'>): boolean {
   return (
     !roleMayStartRecipe(session.role) ||
     session.origin !== undefined ||
     (typeof session.createdBy === 'string' && session.createdBy !== '') ||
-    session.recipeStart !== undefined
+    session.recipeStart !== undefined ||
+    session.planStep !== undefined
+  );
+}
+
+/**
+ * План с заданиями — только сессии, которую начал человек (не агент, не рецепт, не рой). Роль не проверяется: исполнителей
+ * раздаёт верхний уровень, кем бы он ни был. `planStep` — отдельно от `createdBy`: тот обнуляется с удалением хозяина.
+ */
+export function mayPublishTaskPlan(map: WorkMap, sessionId: string): boolean {
+  const session = map.sessions.find((candidate) => candidate.id === sessionId);
+  return (
+    session !== undefined &&
+    session.origin === undefined &&
+    !session.createdBy &&
+    session.recipeStart === undefined &&
+    session.planStep === undefined &&
+    swarmOfSession(map, sessionId) === null
   );
 }
 
@@ -70,6 +87,12 @@ export function checkRecipeCaller(map: WorkMap, callerId: string): RecipeStartRe
     return refuse(
       'origin',
       `origin: ${callerId} was created by ${session.createdBy}; only a session the human started may start a recipe. Ask the human.`,
+    );
+  }
+  if (session.planStep !== undefined) {
+    return refuse(
+      'origin',
+      `origin: ${callerId} was created for a step of another session's plan; only a session the human started may start a recipe. Ask the human.`,
     );
   }
   if (swarmOfSession(map, callerId) !== null) return refuse('swarm', 'swarm: swarm members cannot start recipes.');

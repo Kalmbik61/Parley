@@ -107,7 +107,7 @@ export function GrokConfigMenu({ state, busy, change }: {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild disabled={busy}>
-        <Button type="button" size="xs" variant="outline" className="min-w-0 max-w-[52%] shrink"
+        <Button type="button" size="xs" variant="outline" className="min-w-0 max-w-[52cqw] shrink"
           aria-label={S.chat.grok.settings} title={label} data-testid="grok-config">
           <span className="min-w-0 truncate">{label}</span>
           <ChevronDown className="size-3 shrink-0" aria-hidden="true" />

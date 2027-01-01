@@ -3,6 +3,9 @@ import type { AddressInfo } from 'node:net';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import { AGENT_PLAN_TOOL, TASK_PLAN_TOOL } from './agent-plan-tool.js';
+import { PLAN_STEP_SESSION_TOOL } from './session-tools.js';
 import { createParleyServer, createToolRunner } from './tools.js';
 
 const TOKEN = 'ab'.repeat(32);
@@ -187,4 +190,51 @@ describe('request_agent_switch MCP', () => {
     expect(result.isError).toBe(true);
     expect(result.text).toContain('host connection');
   });
+
+  it('planStep: the description says how to start a step and is not cut off', () => {
+    const text = PLAN_STEP_SESSION_TOOL.description!;
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(2048);
+    expect(text).toContain('pass provider and planStep');
+    expect(text).toContain('executor suggestion is not applied');
+    expect(text).toContain('including steps you start back to back, pass worktree: true to each (git projects only; not when the human asked for no commits)');
+  });
+
+  it('planStep: only the step number is required, and it reaches the host as is', async () => {
+    const client = await connect(await startEndpoint());
+    expect((await call(client, { provider: 'codex', planStep: 2 })).isError).not.toBe(true);
+    expect(requests.map(item => item.body)).toEqual([{ provider: 'codex', planStep: 2 }]);
+    for (const args of [{ provider: 'codex', task: 't' }, { provider: 'codex', label: 'l', task: ' ' }]) {
+      expect((await call(client, args)).text).toMatch(/^bad_request: (label|task) must be a nonempty string\.$/);
+    }
+    expect(requests).toHaveLength(1);
+  });
+
+  it('planStep against a host that does not know it asks for a restart', async () => {
+    const client = await connect(await startEndpoint());
+    answer = { status: 200, body: { ok: false, error: { code: 'bad_request', message: 'Unknown session argument.' } } };
+    expect((await call(client, { provider: 'codex', planStep: 2 })).text).toContain('Restart the Parley app');
+    expect((await call(client)).text).toBe('bad_request: Unknown session argument.');
+  });
+
+  it.each([['the old', AGENT_PLAN_TOOL, false], ['the wider', TASK_PLAN_TOOL, true]])(
+    'follows the plan schema of the session: %s one', async (_name, planTool, offered) => {
+      const url = await startEndpoint();
+      const context = {
+        projectPath: '/fixture', workId: 'w-01', workDir: '/fixture/.parley/works/w-01', sessionId: 's-01', channel: false,
+        agent: { url, token: TOKEN },
+      };
+      // Копия — как у каталога, пришедшего от хоста: сравнивать объекты по ссылке нельзя.
+      const server = createParleyServer(context, {
+        list: async () => [JSON.parse(JSON.stringify(planTool)) as Tool],
+        call: async () => ({ content: [] }),
+      });
+      const client = new Client({ name: 'test', version: '1' });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      opened.push({ client, server });
+      const tool = (await client.listTools()).tools.find(row => row.name === 'create_session')!;
+      expect('planStep' in tool.inputSchema.properties!).toBe(offered);
+      expect(tool.inputSchema.required).toEqual(offered ? ['provider'] : ['provider', 'label', 'task']);
+    });
 });

@@ -6,12 +6,13 @@
  */
 
 import type { ViewportSpec } from '../../shared/browser-devtools.js';
-import { parseBrowserPanels, parseViewport } from '../../shared/browser-panels.js';
+import { ownerKey, PANEL_LIMITS, parseBrowserPanels, parseViewport } from '../../shared/browser-panels.js';
 import type {
   BrowserTarget,
   FileRootSpec,
   GroupNode,
   LayoutNode,
+  PlanPanelSpec,
   TabSpec,
   RoomView,
   TerminalView,
@@ -500,7 +501,7 @@ export function pruneLayout(layout: WorkLayout, alive: (tab: TabSpec) => boolean
   const activeGroupId = survivors.some((g) => g.id === layout.activeGroupId)
     ? layout.activeGroupId
     : (survivors[0]?.id ?? root.id);
-  // `...layout`: панели браузера (`panels`) вкладками не живут — закрытая вкладка хозяина их не стирает.
+  // `...layout`: панели браузера и плана (`panels`, `planPanels`) вкладками не живут — закрытая вкладка хозяина их не стирает.
   return { ...layout, root, activeGroupId, closedTabs: closedChanged ? filteredClosed : layout.closedTabs };
 }
 
@@ -676,6 +677,25 @@ function parseLayoutNode(value: unknown): LayoutNode | null {
   return null;
 }
 
+/**
+ * Панели плана по id сессии: мусорная запись пропускается, ни одной — `null`. Открытый в файле браузер той же сессии
+ * главнее: план читается закрытым.
+ */
+function parsePlanPanels(value: unknown, panels: WorkLayout['panels']): Record<string, PlanPanelSpec> | null {
+  if (!isRecord(value)) return null;
+  const plans: Array<[string, PlanPanelSpec]> = [];
+  for (const [sessionId, item] of Object.entries(value)) {
+    if (sessionId === '' || !isRecord(item) || typeof item.open !== 'boolean') continue;
+    const width =
+      typeof item.width === 'number' && Number.isFinite(item.width)
+        ? Math.max(item.width, PANEL_LIMITS.minWidth)
+        : PANEL_LIMITS.defaultWidth;
+    const open = item.open && panels?.[ownerKey({ kind: 'session', sessionId })]?.open !== true;
+    plans.push([sessionId, { open, width }]);
+  }
+  return plans.length === 0 ? null : Object.fromEntries(plans);
+}
+
 /** Разбор с диска: мусор или нарушенный инвариант → `null`; битый `activeGroupId` — чинится. */
 export function parseWorkLayout(raw: unknown): WorkLayout | null {
   if (!isRecord(raw)) return null;
@@ -692,6 +712,13 @@ export function parseWorkLayout(raw: unknown): WorkLayout | null {
 
   // Панелей нет в файле (раскладка до панелей) или все мусорные — поля нет, как у раскладки без панелей.
   const panels = parseBrowserPanels(raw.panels);
-  const repaired: WorkLayout = { root, activeGroupId, closedTabs, ...(panels === null ? {} : { panels }) };
+  const planPanels = parsePlanPanels(raw.planPanels, panels ?? undefined);
+  const repaired: WorkLayout = {
+    root,
+    activeGroupId,
+    closedTabs,
+    ...(panels === null ? {} : { panels }),
+    ...(planPanels === null ? {} : { planPanels }),
+  };
   return validateLayout(repaired).length === 0 ? repaired : null;
 }

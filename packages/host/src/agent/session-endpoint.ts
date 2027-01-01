@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { loadConfig, roleFromId } from '@parley/core';
+import { PLAN_STEP_ID_MAX } from '@parley/core/agent-plan';
 import { AGENT_LIMITS, type SessionRef } from '@parley/protocol';
 import type { CreatedSession, CreateSessionInput } from '../sessions/sessions-service.js';
 
@@ -37,9 +38,15 @@ export function createSessionEndpoint(options: {
             const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
             if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new Error('Expected session arguments.');
             const args = body as Record<string, unknown>;
-            const allowed = ['provider', 'label', 'task', 'role', 'agent', 'worktree', 'model', 'effort'];
+            const allowed = ['provider', 'label', 'task', 'role', 'agent', 'worktree', 'model', 'effort', 'planStep'];
             if (Object.keys(args).some(key => !allowed.includes(key))) throw new Error('Unknown session argument.');
-            for (const key of ['provider', 'label', 'task']) if (typeof args[key] !== 'string' || !args[key].trim()) throw new Error(`${key} must be a nonempty string.`);
+            // Шаг плана — только своего: хозяин берётся из токена. С ним имя и задание можно не называть.
+            const step = args['planStep'];
+            if (step !== undefined && (!Number.isInteger(step) || (step as number) < 1 || (step as number) > PLAN_STEP_ID_MAX)) throw new Error(`planStep must be an integer from 1 to ${PLAN_STEP_ID_MAX}.`);
+            for (const key of ['provider', 'label', 'task']) {
+              if (step !== undefined && key !== 'provider' && args[key] === undefined) continue;
+              if (typeof args[key] !== 'string' || !args[key].trim()) throw new Error(`${key} must be a nonempty string.`);
+            }
             for (const key of ['role', 'agent']) if (args[key] !== undefined && (typeof args[key] !== 'string' || !args[key].trim())) throw new Error(`${key} must be a nonempty string.`);
             for (const key of ['model', 'effort']) if (args[key] !== undefined && args[key] !== null && typeof args[key] !== 'string') throw new Error(`${key} must be a string or null.`);
             if (args['worktree'] !== undefined && typeof args['worktree'] !== 'boolean') throw new Error('worktree must be a boolean.');
@@ -47,7 +54,8 @@ export function createSessionEndpoint(options: {
             const { config } = await loadConfig();
             const created = await options.create({
               projectPath: ref.projectPath, workId: ref.workId, requestedBy: ref.sessionId, parent: null,
-              provider: args['provider'] as string, label: args['label'] as string, task: args['task'] as string,
+              provider: args['provider'] as string, label: (args['label'] ?? '') as string, task: (args['task'] ?? '') as string,
+              ...(step === undefined ? {} : { planStep: { owner: ref.sessionId, step: String(step) } }),
               lean: config.leanAgents,
               ...(args['role'] === undefined ? {} : { role: roleFromId(args['role'] as string) }),
               ...(args['agent'] === undefined ? {} : { agent: args['agent'] as string }),

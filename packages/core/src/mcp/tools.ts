@@ -1,5 +1,5 @@
 import { realpath, stat } from 'node:fs/promises';
-import { AGENT_PLAN_TOOL, publishAgentPlan } from './agent-plan-tool.js';
+import { AGENT_PLAN_TOOL, TASK_PLAN_TOOL, offersTaskPlan, publishAgentPlan } from './agent-plan-tool.js';
 import { homedir } from 'node:os';
 import { isTrustedGuest } from '../work/guest-session.js';
 import { claudeProjectRoots } from '../discover.js';
@@ -51,8 +51,12 @@ import {
   mapOverview,
   topologyListPage,
   TOPOLOGY_FIELDS,
+  capStrings,
+  viewBytes,
   type TopologyField,
 } from '../work/context-pages.js';
+import { planSteps } from '../agent-plan.js';
+import { mayPublishTaskPlan } from '../recipes/start-rules.js';
 import { heldWarning, settleDelayMs } from '../work/delivery.js';
 import { guide, GUIDE_TOPICS, guideTopic } from '../work/guide.js';
 import { mapLetterTx, storeLetterReader, storeLetterReads, unreadLetters, writeLetters, type LetterReads } from '../work/letter-store.js';
@@ -93,7 +97,7 @@ import { FLOW_TOOLS, flowTool, isFlowTool, mayUseFlowTools } from './flow-tools.
 import { TEAM_TASK_TOOL, teamTaskTool } from './team-task-tool.js';
 import { PLAN_DRAFT_SCHEMA, PLAN_TOOLS, isPlanTool, planTool } from './plan-tools.js';
 import { PLAN_TASKS_TOOL, planTasks } from './plan-tasks.js';
-import { AGENT_SWITCH_UNAVAILABLE, CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, SESSION_CREATION_UNAVAILABLE, createSession, requestAgentSwitch } from './session-tools.js';
+import { AGENT_SWITCH_UNAVAILABLE, CREATE_SESSION_TOOL, PLAN_STEP_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, SESSION_CREATION_UNAVAILABLE, createSession, requestAgentSwitch } from './session-tools.js';
 import { CREATE_SWARM_TOOL, SWARM_ADD_TOOL, SWARM_UNAVAILABLE, createSwarm, swarmAdd } from './swarm-tools.js';
 import { RECIPE_START_UNAVAILABLE, START_RECIPE_TOOL, startRecipe } from './recipe-tools.js';
 import { fetchProviderRows } from './provider-rows.js';
@@ -564,7 +568,7 @@ export const TOOLS: Tool[] = [
         room: { type: 'string' },
         field: {
           type: 'string',
-          enum: ['goal', 'title', 'task', 'summary', 'history', 'artifacts', 'contextFrom', 'messages', 'message', 'summaries', 'archive', 'providers', ...TOPOLOGY_FIELDS, 'plan', 'packet'],
+          enum: ['goal', 'title', 'task', 'summary', 'history', 'artifacts', 'contextFrom', 'messages', 'message', 'summaries', 'archive', 'providers', ...TOPOLOGY_FIELDS, 'plan', 'packet', 'agentPlan'],
           description: 'task…contextFrom: with session; messages: room pages (no room: direct); message: by id; archive: other workspaces.',
         },
         id: { type: 'string' },
@@ -889,8 +893,8 @@ function packetTarget(map: WorkMap, sessionId: string, roomId: string | undefine
  * Инструменты, которые сервер добавляет к каталогу `ToolRunner.list` при канале агента: браузер окна и создание сессий.
  * Один источник для `ListTools` и для имён в пакете состояния, чтобы пакет не разошёлся со списком сервера.
  */
-function agentChannelTools(browser: readonly Tool[], sessionAgent: boolean, recipeHidden = false): Tool[] {
-  return [...browser, ...(sessionAgent ? [CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, CREATE_SWARM_TOOL, SWARM_ADD_TOOL, ...(recipeHidden ? [] : [START_RECIPE_TOOL])] : [])];
+function agentChannelTools(browser: readonly Tool[], sessionAgent: boolean, recipeHidden = false, taskPlan = false): Tool[] {
+  return [...browser, ...(sessionAgent ? [taskPlan ? PLAN_STEP_SESSION_TOOL : CREATE_SESSION_TOOL, REQUEST_AGENT_SWITCH_TOOL, CREATE_SWARM_TOOL, SWARM_ADD_TOOL, ...(recipeHidden ? [] : [START_RECIPE_TOOL])] : [])];
 }
 
 /** Инструменты канала агента, кроме браузера: их исполняет хост по токену сессии. */
@@ -950,7 +954,9 @@ async function mapPage(context: McpContext, map: WorkMap, args: Record<string, u
       if (sessionId !== undefined) {
         const session = requireSession(map, sessionId);
         const entry = mapTopology({ ...map, sessions: [session], rooms: [], plans: [] }, context.sessionId, letters).sessions[0];
-        return { session: { ...entry, artifacts: session.artifacts.slice(0, 20), history: session.history.slice(-20) } };
+        // Личный план — только свой: агент читает номера и задания обратно, чтобы обновить их.
+        const own = session.id === context.sessionId && session.agentPlan !== undefined ? ownPlanDetail(map, session) : {};
+        return { session: { ...entry, artifacts: session.artifacts.slice(0, 20), history: session.history.slice(-20), ...own } };
       }
       if (roomId !== undefined) {
         const room = requireRoom(map, roomId);
@@ -1015,6 +1021,10 @@ async function mapPage(context: McpContext, map: WorkMap, args: Record<string, u
     // Остальные поля — поля одной сессии.
     if (sessionId === undefined) throw new Error(`field ${field} needs the session argument`);
     const session = requireSession(map, sessionId);
+    if (field === 'agentPlan') {
+      if (sessionId !== context.sessionId) throw new Error('field agentPlan is only for your own session');
+      return { session: sessionId, field, format: 'json', ...textPage(JSON.stringify(session.agentPlan ?? null), cursorRaw, maxBytes) };
+    }
     if (field === 'task') return { session: sessionId, field, ...textPage(session.task, cursorRaw, maxBytes) };
     if (field === 'summary') return { session: sessionId, field, ...textPage(session.summary ?? '', cursorRaw, maxBytes) };
     if (field === 'contextFrom') return { session: sessionId, field, contextFrom: session.contextFrom };
@@ -1032,6 +1042,27 @@ async function mapPage(context: McpContext, map: WorkMap, args: Record<string, u
     if (error instanceof PageError) throw new Error(`${error.code}: ${error.message}`);
     throw error;
   }
+}
+
+/** Больше этого план в детали сессии не отдаётся целыми строками: полный текст — страницами `field: "agentPlan"`. */
+const OWN_PLAN_MAX_BYTES = 32 * 1024;
+const OWN_PLAN_TEXT_MAX = 256;
+
+/** Свой план в `get_map {session}`: номера, статусы, задания и сессии исполнителей шагов. */
+function ownPlanDetail(map: WorkMap, session: WorkSession): Record<string, unknown> {
+  const plan = session.agentPlan!;
+  const steps = planSteps(plan, session.id, map.sessions);
+  const full = { ...plan, items: steps.map(({ item, executor }) => (executor === null ? item : { ...item, session: executor.id })) };
+  if (viewBytes(full) <= OWN_PLAN_MAX_BYTES) return { agentPlan: full };
+  const agentPlanFull = `Texts are cut or omitted: get_map {session: "${session.id}", field: "agentPlan"}`;
+  const cut = capStrings(full, OWN_PLAN_TEXT_MAX, 'agentPlan', []);
+  if (viewBytes(cut) <= OWN_PLAN_MAX_BYTES) return { agentPlan: cut, agentPlanFull };
+  // Длинных строк не осталось, а порог превышен — тексты уходят целиком. `after` строкой: списком он занимает по строке на номер.
+  const omitted = new Set(['task', 'description', 'executor', 'activeForm']);
+  const items = cut.items.map((item) => Object.fromEntries(Object.entries(item)
+    .filter(([key]) => !omitted.has(key))
+    .map(([key, value]) => [key, key === 'after' ? (value as string[]).join(',') : value])));
+  return { agentPlan: { ...cut, items, explanation: undefined }, agentPlanFull };
 }
 
 /** Резюме в странице `summaries`: длинное сокращается с полным размером — целиком оно читается полем summary. */
@@ -1172,7 +1203,7 @@ function writeReportLetter(
         }
         const rooms = [...new Set(recipients.flatMap((recipient) => recipient.roomId === undefined ? [] : [recipient.roomId]))];
         letters.add({ from: SYSTEM, roomId: null, to: ids, kind: 'note',
-          text: reportLetterText(sessionId, status, summary, { rooms, update: recent }) });
+          text: reportLetterText(sessionId, status, summary, { rooms, update: recent, ...reportPlanStep(current, sessionId) }) });
         return { recipients, repeat: false };
       });
     } catch (error) {
@@ -1181,6 +1212,15 @@ function writeReportLetter(
   }
   process.stderr.write(`parley-mcp: report letter of ${sessionId} not written: ${(failure as Error).message}\n`);
   return null;
+}
+
+/** Шаг плана, который сдаёт исполнитель, — пока этот план у хозяина текущий и шаг в нём есть. */
+function reportPlanStep(map: WorkMap, sessionId: string): { planStep?: { owner: string; step: string } } {
+  const session = map.sessions.find((row) => row.id === sessionId);
+  const link = session?.planStep;
+  const plan = map.sessions.find((row) => row.id === session?.createdBy)?.agentPlan;
+  if (link === undefined || plan?.startedAt !== link.plan || !plan.items.some((item) => item.id === link.step)) return {};
+  return { planStep: { owner: session!.createdBy!, step: link.step } };
 }
 
 /** Фраза в `next` о том, кого уведомил `report` (или почему никого). */
@@ -2564,7 +2604,9 @@ export function createToolRunner(context: McpContext): ToolRunner {
       if (context.toolProfile === 'own' || (caller !== undefined && isOwnSession(caller))) {
         return TOOLS.filter((tool) => ownToolAllowed(tool.name));
       }
-      return [...TOOLS, ...(mayUseFlowTools(caller) ? FLOW_TOOLS : []), ...(navigator ? [await navigator.list()] : [])];
+      const taskPlan = caller !== undefined && mayPublishTaskPlan(await readMap(context.projectPath, context.workId), caller.id);
+      const tools = taskPlan ? TOOLS.map((tool) => (tool === AGENT_PLAN_TOOL ? TASK_PLAN_TOOL : tool)) : TOOLS;
+      return [...tools, ...(mayUseFlowTools(caller) ? FLOW_TOOLS : []), ...(navigator ? [await navigator.list()] : [])];
     },
     async call(name, args, meta, signal, callId): Promise<CallToolResult> {
       try {
@@ -2650,7 +2692,7 @@ export function createParleyServer(context: McpContext, runner?: ToolRunner): Se
     const listed = await tools.list();
     // Пустой список и одни инструменты узкого профиля не дают доступа к каналу. У исполнителя может быть свой каталог.
     const channelAllowed = !ownProfile && listed.some((tool) => !ownToolAllowed(tool.name));
-    return { tools: [...listed, ...(channelAllowed ? agentChannelTools(browser?.tools ?? [], sessionAgent !== undefined, context.recipeTool === 'off') : [])] };
+    return { tools: [...listed, ...(channelAllowed ? agentChannelTools(browser?.tools ?? [], sessionAgent !== undefined, context.recipeTool === 'off', offersTaskPlan(listed)) : [])] };
   });
   server.setRequestHandler(
     CallToolRequestSchema,

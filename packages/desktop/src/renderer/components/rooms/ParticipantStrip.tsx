@@ -139,8 +139,8 @@ export function ParticipantStrip({ participants, onOpenSession, onOpenPlan, cont
                 </button>
               )}
               {showPlanChip && participant.plan != null ? <PlanChip plan={participant.plan} onOpen={openPlan} /> : onOpenPlan ? (
-                <button type="button" onClick={openPlan} title={S.agentsPanel.openPlan} className="shrink-0 text-xs text-muted-foreground hover:text-foreground hover:underline">
-                  {S.agentsPanel.plan}
+                <button type="button" onClick={openPlan} title={S.planPanel.openPlan} className="shrink-0 text-xs text-muted-foreground hover:text-foreground hover:underline">
+                  {S.planPanel.title}
                 </button>
               ) : null}
               {chip !== null ? <span className="shrink-0">{chip}</span> : null}

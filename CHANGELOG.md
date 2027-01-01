@@ -4,6 +4,36 @@ All notable changes to Parley are documented in this file.
 
 <!-- The notes of a release are the body of its `## X.Y.Z` section: the Release workflow publishes them as the release description (scripts/release/prepare-release.mjs). Keep one such heading per version. -->
 
+## Unreleased
+
+### Added
+
+- **Hand parts of a session plan to other sessions.** An agent in a session you started can give
+  plan steps a task, the steps they wait for and a suggested agent. The panel shows where each step
+  stands: waiting for other steps, ready, in progress, waiting for your answer, handed in and being
+  checked, done, failed or stopped.
+- **Launch a step from the plan.** Pick the agent, model and effort, choose whether it gets its own
+  copy of the project, adjust the task and start it. A step that still waits for other steps cannot
+  be launched, and a failed or stopped one can be launched again. From the step you can open its
+  session, also after it has finished and closed, or stop it. What you typed in the launch form
+  stays there while you look elsewhere in the window.
+- **Let the agent run the plan.** By default the agent shows you the plan and waits for you. If you
+  ask it to carry the work through on its own, it starts the steps that are ready itself, and they
+  appear in the panel like the ones you launch. It commits each step it accepts locally and never
+  pushes; you can ask it not to commit.
+
+### Changed
+
+- **The session plan now sits beside its chat.** A button in the chat toolbar shows the progress of
+  the plan and opens a panel with its steps next to the conversation; in a narrow window the panel
+  covers the chat and **Back to chat** closes it. From a room, the plan chip, the plan line and the
+  **Plan** button of a participant open that session with the panel. Each session remembers whether
+  its panel is open and how wide it is.
+
+### Removed
+
+- **The Subagents tab no longer shows the session plan.** It lists only subagents.
+
 ## 0.50.0
 
 ### Changed

@@ -94,6 +94,12 @@ export interface BrowserPanelSpec {
   paused?: boolean;
 }
 
+/** Панель плана сессии: открыта ли и какой ширины. */
+export interface PlanPanelSpec {
+  open: boolean;
+  width: number;
+}
+
 export interface WorkLayout {
   root: LayoutNode;
   activeGroupId: string;
@@ -104,4 +110,9 @@ export interface WorkLayout {
    * нет: раскладки до панелей читаются как есть. Закрытая вкладка хозяина панель не стирает, исчезнувший хозяин — стирает.
    */
   panels?: Record<string, BrowserPanelSpec>;
+  /**
+   * Панели плана по id сессии. Отдельно от `panels`: там панели без страниц не бывает. У одной сессии открыта только
+   * одна из двух панелей (`layout/panels.ts`). Нет поля — панель плана не открывали.
+   */
+  planPanels?: Record<string, PlanPanelSpec>;
 }

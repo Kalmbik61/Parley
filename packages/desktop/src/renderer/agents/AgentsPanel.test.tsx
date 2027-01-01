@@ -93,31 +93,19 @@ describe('AgentsPanelView', () => {
   });
 });
 
-import { capPlan } from '@parley/core/agent-plan';
 import { makeWork, makeSession, makeActivity } from '../test-utils/work-fixtures.js';
 import { useActivityStore } from '../store/activity.js';
 import { useLayoutStore } from '../layout/store.js';
-it('pins the participant label and plan for a session without a feed', () => {
- const entry = makeWork('w-01', { projectPath: '/tmp/p', sessions: [makeSession('s-01', 'Alice'), makeSession('s-02', 'Bob')] });
- const key = '/tmp/p w-01';
- useLayoutStore.setState({ activeWorkKey: key, layouts: { [key]: { root: { type: 'group', id: 'g', tabs: [{ kind: 'terminal', id: 'terminal:s-02', sessionId: 's-02' }], activeTabId: 'terminal:s-02' }, activeGroupId: 'g', closedTabs: [] } } });
- const plan = capPlan({ items: [{ id: '1', subject: 'Alice plan', status: 'in_progress', description: null, activeForm: null }], explanation: null, partial: false, updatedAt: AT });
- useActivityStore.setState({ byRef: { [refKey(REF)]: { ...makeActivity(REF, 'idle'), metrics: { plan, tokensIn: null, tokensOut: null, durationMs: null, unread: 0, subagents: 0, model: null } } } });
- useChatUiStore.getState().pinAgentsSession(key, 's-01');
- render(<AgentsPanel bridge={createFakeBridge()} entry={entry} />);
- expect(screen.getByRole('heading', { name: /Alice/ })).toBeTruthy(); expect(screen.getByText('Alice plan')).toBeTruthy(); expect(screen.getByText('Plan · 0/1')).toBeTruthy();
- act(() => useActivityStore.setState({ byRef: {} }));
-});
-it('old metrics without plan show a discoverable empty state', () => {
- render(<AgentsPanelView bridge={createFakeBridge()} sessionRef={REF} hasFeed={false} tasks={[]} />);
- expect(screen.getByRole('heading', { name: 'Plan' })).toBeTruthy();
- expect(screen.getByText(S.agentsPanel.noPlan)).toBeTruthy();
-});
-
-it('shows Plan above the agent list for a session with a feed', () => {
- const plan = capPlan({ items: [], explanation: 'Feed plan', partial: false, updatedAt: AT });
- render(<AgentsPanelView bridge={createFakeBridge()} sessionRef={REF} hasFeed tasks={[]} plan={plan} />);
- expect(screen.getByRole('heading', { name: 'Plan' })).toBeTruthy();
- expect(screen.getByText(S.agentsPanel.noPlan)).toBeTruthy();
- expect(screen.getByText('Feed plan')).toBeTruthy();
+import { capPlan } from '@parley/core/agent-plan';
+it('плана сессии во вкладке нет: он в панели чата', () => {
+  const entry = makeWork('w-01', { projectPath: '/tmp/p', sessions: [makeSession('s-01', 'Alice')] });
+  const key = '/tmp/p w-01';
+  useLayoutStore.setState({ activeWorkKey: key, layouts: { [key]: { root: { type: 'group', id: 'g', tabs: [{ kind: 'terminal', id: 'terminal:s-01', sessionId: 's-01' }], activeTabId: 'terminal:s-01' }, activeGroupId: 'g', closedTabs: [] } } });
+  const plan = capPlan({ items: [{ id: '1', subject: 'Alice plan', status: 'in_progress', description: null, activeForm: null }], explanation: null, partial: false, updatedAt: AT });
+  useActivityStore.setState({ byRef: { [refKey(REF)]: { ...makeActivity(REF, 'idle'), metrics: { plan, tokensIn: null, tokensOut: null, durationMs: null, unread: 0, subagents: 0, model: null } } } });
+  render(<AgentsPanel bridge={createFakeBridge()} entry={entry} />);
+  expect(screen.getByTestId('agents-panel')).toBeTruthy();
+  expect(screen.queryByText('Alice plan')).toBeNull();
+  expect(screen.queryByRole('heading')).toBeNull();
+  act(() => useActivityStore.setState({ byRef: {} }));
 });

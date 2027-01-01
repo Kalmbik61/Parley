@@ -269,6 +269,8 @@ export interface WorkSession {
   id: string;
   /** Explicit personal steps, published by this session; separate from accepted room assignments. */
   agentPlan?: AgentPlanState;
+  /** Сессия — исполнитель шага плана сессии `createdBy`: `startedAt` этого плана и номер шага. */
+  planStep?: { plan: string; step: string };
   provider: WorkProvider;
   /** Роль сессии внутри работы: «план», «бэкенд», «ревью». */
   label: string;

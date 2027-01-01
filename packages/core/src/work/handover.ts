@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process';
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { planSteps } from '../agent-plan.js';
 import { unreadLetters } from './letter-store.js';
 import { liveLead } from './rooms.js';
 import { readMap, workPaths } from './store.js';
@@ -132,7 +133,13 @@ function statePart(input: HandoverInput): string {
   if (plan === undefined || plan.items.length === 0) lines.push('Your plan: none published.');
   else {
     lines.push('Your plan:');
-    for (const item of plan.items) lines.push(`- [${item.status}] ${oneLine(item.subject)}`);
+    // Номера и исполнители — только у плана с заданиями: по ним новый агент не запустит занятый шаг.
+    const executors = new Map(planSteps(plan, session.id, input.map.sessions).map((step) => [step.item, step.executor?.id]));
+    for (const item of plan.items) {
+      const number = plan.startedAt === undefined ? '' : `${item.id}. `;
+      const executor = executors.get(item);
+      lines.push(`- [${item.status}] ${number}${oneLine(item.subject)}${executor === undefined ? '' : ` (session ${executor})`}`);
+    }
   }
   return clipHead(lines.join('\n'), HANDOVER_BUDGET.state);
 }

@@ -1134,7 +1134,8 @@ export {
 } from './assistant/launch.js';
 export type { AssistantMcpParams } from './assistant/launch.js';
 export { JOB_CANCEL_SAFE_TOOLS, JOB_ONLY_TOOLS, JOB_TOKEN_PREFIX, JOB_TOOL_ALLOWLIST } from './mcp/assistant.js';
-export type { AgentPlanStatus, AgentPlanItem, AgentPlanState, AgentPlanSummary, AgentPlan, PlanCall } from './agent-plan.js';
+export { planSteps, isExecutorBusy, planStepLaunchRefusal } from './agent-plan.js';
+export type { AgentPlanStatus, AgentPlanItem, AgentPlanExecutor, AgentPlanState, AgentPlanSummary, AgentPlan, PlanCall, PlanStep, PlanStepSession, PlanStepState, PlanStepLaunchRefusal } from './agent-plan.js';
 export { fetchLatestVersion, installMethod, isNewer } from './cli-updates.js';
 export { GROK_ACP_ARGS, grokSubscriptionEnv, probeGrokCli, probeGrokLoginHint, probeGrokVersion } from './grok-cli.js';
 export type { GrokCliProbe } from './grok-cli.js';

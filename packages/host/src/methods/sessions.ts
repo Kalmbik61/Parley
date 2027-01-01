@@ -52,6 +52,7 @@ export interface SessionMethodDeps {
 
 export interface SessionHandlers {
   sessionsCreate: Handler<'sessions.create'>;
+  sessionsLaunchPlanStep: Handler<'sessions.launchPlanStep'>;
   sessionsResume: Handler<'sessions.resume'>;
   sessionsStop: Handler<'sessions.stop'>;
   sessionsDelete: Handler<'sessions.delete'>;
@@ -85,6 +86,19 @@ export function createSessionHandlers(deps: SessionMethodDeps): SessionHandlers 
         ...(kimiPermissionMode === undefined ? {} : { kimiPermissionMode }),
       });
       // `held` (запуск Codex ждёт согласия на папку) в ответ окна не идёт: `ref` остаётся чистым указателем.
+      return { ref: { projectPath: created.projectPath, workId: created.workId, sessionId: created.sessionId } };
+    },
+
+    // Отдельный метод, а не поле `sessions.create`: старый хост поле молча отбросил бы и создал лишнюю сессию.
+    sessionsLaunchPlanStep: async ({ ref, step, provider, model, effort, worktree, task }) => {
+      requireWork(ref.projectPath, ref.workId);
+      const created = await deps.sessions.create({
+        projectPath: ref.projectPath, workId: ref.workId, provider, label: '', task, parent: null,
+        planStep: { owner: ref.sessionId, step },
+        ...(model === undefined ? {} : { model }),
+        ...(effort === undefined ? {} : { effort }),
+        ...(worktree === undefined ? {} : { worktree }),
+      });
       return { ref: { projectPath: created.projectPath, workId: created.workId, sessionId: created.sessionId } };
     },
 

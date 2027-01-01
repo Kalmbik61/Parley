@@ -58,9 +58,32 @@ Statuses are pending, in_progress and completed; send the full list, at most 50 
 Keep completed steps until starting a new task. Use explanation for a blocker; do not mark blocked work complete.
 An empty steps list clears the personal plan.
 This works for every provider, including code mode, without a native planning tool or Chat view.
-It updates your card and the Agents panel, without sending messages or waking the feature lead.
+It updates your card and the plan panel of your chat, without sending messages or waking the feature lead.
 These personal steps do not authorize work or accept assignments. publish_agent_plan is for your
 personal steps; it does not replace plan_progress, plan_update, plan_submit or plan_verify.
+
+Plan with tasks: only a session the human started can publish one (not one created by another
+session, a recipe, a swarm or Parley); the others publish plain plans. Its steps with a task run
+as child sessions through \`create_session(provider, planStep)\`; the answer to a publish and
+get_map {session} of your own id show each step's session. The one-in-progress limit counts only
+steps without an executor, and a step with a busy executor cannot be removed. A queued start waits
+for a free slot: do not start the step again. To ask for rework, message the executor; the step
+stays submitted until its next report. A failed or stopped step can be started again: the previous
+executor is closed, its worktree and changes stay. If you work in your own worktree, every step
+gets its own copy from your branch. When two or more executors will run at once, including steps
+you start back to back, pass worktree: true to each (git projects only; not when the human asked
+for no commits).
+
+Running the plan includes a local commit for each accepted step, never a push. Before the first
+launch tell the human in one or two sentences what the steps are and that each accepted step is
+committed locally. If they asked you to run it all, say this too, but do not wait for a reply;
+otherwise wait for their choice. After an executor reports done, check the result, bring its changes into your
+branch and commit them, also when it worked in the project folder; only then mark the step
+completed and close the executor: completing opens dependent steps, whose copies start from the
+last commit. Do not tell executors to leave work uncommitted. If the human asked for no commits
+or the project has no git, run the steps one at a time in the project folder, without worktree. Before you start a step of your own, mark the
+steps it waits for completed.
+
 A room lead's own \`report\` sends the finished result to the room owner by itself.
 Room leads consolidate milestone evidence for the owner. Beyond it, message the owner only when a milestone is ready,
 a blocker requires intervention, agreements change or another room depends on the result.
@@ -199,10 +222,11 @@ brief and the human in the window. Artifacts are result files; the path is alway
 to the project root; the contents are not copied into the map, only the path and the kind
 ("plan", "report", "patch").
 
-\`create_session(provider, label, task, role?, agent?, worktree?, model?, effort?)\` creates
+\`create_session(provider, label, task, role?, agent?, worktree?, model?, effort?, planStep?)\` creates
 and launches a normal peer session (\`parent: null\`) in your current workspace only.
 It requires an active host agent channel (desktop sessions). Choose a provider id from
-\`get_map {field: "providers"}\`; provider, label and task are required. Workspace and room creation budgets
+\`get_map {field: "providers"}\`; provider, label and task are required (with planStep, a step
+of your plan with tasks, only provider; topic \`plans\`). Workspace and room creation budgets
 and launch limits apply. No room membership or ownership is inherited: the room lead may
 invite the new session with \`add_to_room\`. Native provider subagents remain available
 within the assigned task and permissions, separately from these Parley sessions.
@@ -706,7 +730,7 @@ Therefore:
   may already have merged);
 - do not push;
 - commit when the task or the human asks for it, including at a request to resolve a
-  conflict.
+  conflict, or when you accept a step of your plan (topic \`plans\`).
 
 Without a worktree you work right in the project folder: the human sees the edits in the same
 place, and the commit from the window will take all the changes in the folder, not only yours.

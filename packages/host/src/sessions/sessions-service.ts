@@ -209,6 +209,7 @@ import type { PtyHandle, PtyManager } from '../pty/pty-manager.js';
 import type { WorksService, WorksView } from '../works/works-service.js';
 import { createDepsSeeder, type DepsSeeder } from '../worktrees/deps-seed.js';
 import { gitFailure } from '../worktrees/worktrees-service.js';
+import { checkPlanStep, type CheckedPlanStep, type PlanStepTarget } from './plan-step.js';
 import { createStepTimer } from '../timing.js';
 import { packetGate } from '../hooks/packet-endpoint.js';
 import { admitSwarmSession, swarmBudgetRefusal, swarmMemberRefusal } from '../swarms/spawn.js';
@@ -246,6 +247,11 @@ export interface CreateSessionInput {
    * `origin: 'board'`. Вместе с `requestedBy` — отказ. Маршруты агента и метод окна поле не передают.
    */
   launchBy?: 'board';
+  /**
+   * Запуск шага плана сессии `owner`: она становится `createdBy`, проверка `checkPlanStep` идёт в записи самой сессии.
+   * Пустые `label` и `task` берутся из шага. Человек не называет `requestedBy`, и лимиты агентов не тратятся.
+   */
+  planStep?: PlanStepTarget;
   /** Internal board dispatcher input. Public create routes never set this field. */
   scheduledAgent?: true;
   /**
@@ -2737,8 +2743,20 @@ export function createSessionsService(
     timer: ReturnType<typeof createStepTimer>,
     logged: { sessionId?: string },
   ): Promise<CreatedSession> {
-    const { projectPath, provider, label, task, parent, worktree, lean, kimiPermissionMode } = input;
-    let { workId } = input;
+    const { projectPath, provider, parent, kimiPermissionMode, planStep } = input;
+    let { workId, label, task, worktree, lean } = input;
+    let worktreeBase = input.worktreeBase;
+    // Предварительная проверка шага: отсюда имя, задание и копия. Решающая — под замком карты, в записи сессии.
+    let planned: CheckedPlanStep | undefined;
+    if (planStep !== undefined) {
+      if (input.workId === null || input.swarm !== undefined || input.launchBy !== undefined ||
+        (input.requestedBy !== undefined && input.requestedBy !== planStep.owner)) {
+        throw new HostError('bad_request', hostText('invalidSessionRef'));
+      }
+      planned = checkPlanStep(await readMap(projectPath, input.workId!), planStep);
+      if (!label.trim()) label = planned.step.item.subject;
+      if (!task.trim()) task = planned.step.item.task!;
+    }
     const board = input.launchBy !== undefined;
     // Копию назначает только доска (агенту `own`, проверка ниже, когда известны роль и провайдер); worktree с ней — никогда.
     if (input.workspace !== undefined && (!board || worktree === true || !input.workspace || !['clone', 'artifacts'].includes(input.workspace.kind) || !path.isAbsolute(input.workspace.path) || input.workspace.kind === 'clone' && (!input.workspace.branch || !input.workspace.sha))) throw new HostError('bad_request', hostText('boardAssignsWorkspace'));
@@ -2748,6 +2766,17 @@ export function createSessionsService(
     if ((input.requestedBy !== undefined || board) && (workId === null || !task.trim())) throw new HostError('bad_request', hostText('agentSessionNeedsTask'));
     if (input.swarm !== undefined && (workId === null || !task.trim() || input.swarm.kind === 'add' && input.requestedBy === undefined)) throw new HostError('bad_request', hostText('swarmSessionNeedsCaller'));
     const agentConfig = input.requestedBy === undefined && input.swarm === undefined && !board ? undefined : (await loadConfig()).config;
+    if (planned !== undefined) {
+      lean ??= (agentConfig ?? (await loadConfig()).config).leanAgents;
+      const own = planned.owner.worktree;
+      // Хозяин в своей копии: исполнитель начинает с вершины его ветки, иначе не увидел бы сделанных шагов. База — имя
+      // ветки, а не sha: по нему слияние идёт обратно в копию хозяина.
+      if (own !== null && !own.removedAt) {
+        if (worktree === false) throw new HostError('bad_request', hostText('planStepNeedsCopy', { step: planStep!.step }));
+        worktree = true;
+        worktreeBase = own.branch;
+      }
+    }
     // Происхождение (спека запуска рецепта, 5.1): по нему хост решает, кто может запускать рецепты. Пишется на всех трёх
     // ветках ниже; нет поля — сессию завёл человек.
     const origin = board ? 'board' : input.origin ?? (input.swarm !== undefined ? 'swarm' : input.requestedBy !== undefined ? 'agent' : undefined);
@@ -2845,6 +2874,10 @@ export function createSessionsService(
     const awaitsConsent = await timer.step('trust', async () =>
       provider === 'codex' && feed.consents !== undefined && !(await isTrusted(projectPath)));
     let admitted: { ref: SessionRef; attemptId: string } | undefined;
+    // Записанный исполнитель шага: если дальше запуск упадёт, `pending` держала бы шаг занятым.
+    let stepSession: string | undefined;
+    // Прежний исполнитель шага («не вышло», «остановлен») — каким его видела запись новой сессии.
+    let previous: WorkSession | null = null;
     try {
       const sessionId = await timer.step('record', () => createPendingSession(projectPath, workId, {
         provider,
@@ -2853,6 +2886,7 @@ export function createSessionsService(
         parent,
         // Только для сайдбара: сессия встаёт под той, что её завела; движок — не сессия.
         ...(input.requestedBy === undefined || input.swarm !== undefined ? {} : { createdBy: input.requestedBy }),
+        ...(planStep === undefined ? {} : { createdBy: planStep.owner }),
         contextFrom: [],
         ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
         role,
@@ -2861,7 +2895,14 @@ export function createSessionsService(
         ...(kimiPermissionMode === undefined ? {} : { kimiPermissionMode }),
         ...(trial === undefined ? {} : { trial }),
         ...source,
-      }, agentConfig === undefined ? undefined : (map, sessionId) => {
+      }, agentConfig === undefined && planned === undefined ? undefined : (map, sessionId) => {
+        if (planned !== undefined) {
+          // Отметка шага — той же записью, что и сессия: второй запуск увидит исполнителя.
+          const { plan, step } = checkPlanStep(map, planStep!, planned.plan, sessionId);
+          map.sessions.find(s => s.id === sessionId)!.planStep = { plan, step: planStep!.step };
+          previous = step.executor;
+        }
+        if (agentConfig === undefined) return;
         const limits = limitsFromConfig(agentConfig);
         if (input.swarm !== undefined) {
           // Ветка роя (спека роя, 5): рой жив → пороги роёв → общий запуск, как у обычной сессии. `spawned` и `spawnedByRoom`
@@ -2903,8 +2944,19 @@ export function createSessionsService(
         noteCreation(map, 'session', room, now);
       }, trialProtocol));
       logged.sessionId = sessionId;
+      if (planStep !== undefined) stepSession = sessionId;
       const ref = { projectPath, workId, sessionId };
-      if (worktree === true) await timer.step('worktreePlan', () => attachWorktreePlan(ref, true, input.worktreeBase));
+      // Прежний закрывается, когда все проверки и лимиты уже пройдены, но до запуска нового: `pending` ничего не пишет,
+      // поэтому двое одно и то же не делают. Из-под замка карты закрывать нельзя.
+      const old = previous as WorkSession | null;
+      if (old !== null && old.lifecycle !== 'closed') {
+        await close({ projectPath, workId: workId!, sessionId: old.id }).catch(async (error: unknown) => {
+          // Шаг остаётся за прежним: иначе повторный запуск не увидел бы его и не закрыл.
+          await updateMap(projectPath, workId!, (map) => { delete map.sessions.find(s => s.id === sessionId)!.planStep; });
+          throw error;
+        });
+      }
+      if (worktree === true) await timer.step('worktreePlan', () => attachWorktreePlan(ref, true, worktreeBase));
       if (input.deferLaunch) return ref;
       const created = await timer.step('launch', () => createInteractive(ref, 'launch', choice));
       // Согласие пропало между проверкой и запуском (отозвано) или запуск встал в очередь машины: резерв, взятый при
@@ -2916,6 +2968,12 @@ export function createSessionsService(
       }
       return created;
     } catch (error) {
+      if (stepSession !== undefined) {
+        // Отложенный запуск (`held`, `queued`) сюда не приходит: это не отказ. Сбой закрытия исходную ошибку не подменяет.
+        await close({ projectPath, workId, sessionId: stepSession }).catch((closeError: unknown) => {
+          host.log.error('закрытие незапущенного исполнителя шага не удалось', { workId, sessionId: stepSession, error: String(closeError) });
+        });
+      }
       if (input.swarm !== undefined && error instanceof ResourceDeniedError) throw swarmBudgetRefusal(error);
       if (admitted !== undefined) {
         await settleLaunch(admitted.ref, admitted.attemptId, 'released');

@@ -15,6 +15,8 @@ import {
   setPanelOpen,
   setPanelPaused,
   setPanelWidth,
+  setPlanOpen,
+  setPlanWidth,
   updatePanelPage,
   withServicePanels,
 } from './panels.js';
@@ -340,5 +342,61 @@ describe('withServicePanels', () => {
     const changed = withServicePanels(once, { [KEY]: info([snap(1, { viewport: { width: 800, height: 600 } })]) });
     expect(changed).not.toBe(once);
     expect(panelOf(changed, CHAT)?.pages[0]?.viewport).toEqual({ width: 800, height: 600 });
+  });
+});
+
+describe('панель плана', () => {
+  const KEY = 'session:s-01';
+  const snapshot = (...numbers: number[]): Record<string, ServicePanelInfo> => ({
+    [KEY]: { paused: false, agentAt: null, pages: numbers.map((n) => ({ ...page(n), agentId: null })) },
+  });
+  /** Раскладка с открытым планом и спрятанным браузером из одной страницы. */
+  const planOverBrowser = (): WorkLayout => setPlanOpen(withPages(1), 's-01', true);
+
+  it('открытие плана прячет браузер этой сессии, страницы целы; чужие панели не трогает', () => {
+    const before = addPanelPage(withPages(2), ROOM, page(7)).layout;
+    const layout = setPlanOpen(before, 's-01', true);
+    expect(layout.planPanels).toEqual({ 's-01': { open: true, width: PANEL_LIMITS.defaultWidth } });
+    expect(panelOf(layout, CHAT)).toEqual({ ...panelOf(before, CHAT), open: false });
+    expect(panelOf(layout, ROOM)).toBe(panelOf(before, ROOM));
+  });
+
+  it('открытие браузера любым путём прячет план, ширина плана остаётся', () => {
+    const plan = setPlanWidth(planOverBrowser(), 's-01', 600);
+    for (const layout of [setPanelOpen(plan, CHAT, true), addPanelPage(plan, CHAT, page(2)).layout]) {
+      expect(layout.planPanels).toEqual({ 's-01': { open: false, width: 600 } });
+      expect(panelOf(layout, CHAT)?.open).toBe(true);
+    }
+  });
+
+  it('снимок сервиса: новая панель и своя новая страница прячут план', () => {
+    const fresh = withServicePanels(setPlanOpen(EMPTY, 's-01', true), snapshot(1));
+    expect(fresh.planPanels?.['s-01']?.open).toBe(false);
+    const wanted = withServicePanels(planOverBrowser(), snapshot(1, 2), new Set(['bp-000002']));
+    expect(wanted.planPanels?.['s-01']?.open).toBe(false);
+  });
+
+  it('снимок сервиса без открытия браузера план не трогает', () => {
+    const plan = planOverBrowser();
+    expect(withServicePanels(plan, snapshot(1))).toBe(plan);
+    expect(withServicePanels(plan, snapshot(1, 2)).planPanels).toBe(plan.planPanels);
+    expect(withServicePanels(plan, {}).planPanels).toBe(plan.planPanels);
+  });
+
+  it('нечего менять — та же раскладка; ширина не меньше минимальной', () => {
+    expect(setPlanOpen(EMPTY, 's-01', false)).toBe(EMPTY);
+    const plan = setPlanOpen(EMPTY, 's-01', true);
+    expect(setPlanOpen(plan, 's-01', true)).toBe(plan);
+    expect(setPlanWidth(EMPTY, 's-01', 500)).toBe(EMPTY);
+    expect(setPlanWidth(plan, 's-01', 10).planPanels?.['s-01']?.width).toBe(PANEL_LIMITS.minWidth);
+    expect(setPlanWidth(plan, 's-01', Number.NaN)).toBe(plan);
+  });
+
+  it('prunePanels убирает план удалённой сессии, последний — вместе с полем', () => {
+    const two = setPlanOpen(setPlanOpen(EMPTY, 's-01', true), 's-02', true);
+    const one = prunePanels(two, (owner) => owner.kind === 'session' && owner.sessionId === 's-02');
+    expect(Object.keys(one.planPanels ?? {})).toEqual(['s-02']);
+    expect('planPanels' in prunePanels(one, () => false)).toBe(false);
+    expect(prunePanels(two, () => true)).toBe(two);
   });
 });

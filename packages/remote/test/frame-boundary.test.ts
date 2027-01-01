@@ -83,6 +83,8 @@ describe('белый список против запретного списка
     // ни на одном этапе и явно не запрещены.
     'mcp.discover', 'mcp.import', 'mcp.list', 'mcp.move', 'mcp.probe', 'mcp.remove', 'mcp.return', 'mcp.save', 'mcp.setEnabled',
     'mcp.signIn',
+    // Запуск шага плана есть только в окне: телефону не открыт.
+    'sessions.launchPlanStep',
   ];
   /** Рукопожатие: хост принимает `hello` у любого клиента, это не метод белого списка. */
   const HANDSHAKE = new Set(['hello']);

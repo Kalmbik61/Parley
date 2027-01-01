@@ -144,10 +144,13 @@ export function SurfaceLayer({ workKey, active, bridge, fontFamily, fontSize, se
           surfaces.push({ kind: 'feed', tabId: tab.id, sessionId: tab.sessionId });
         }
         if (view === 'chat' || guestNoPty) continue;
-        // Открытая панель сессии отнимает у терминала свою ширину (якорь `reserve` ставит `PanelHost`, когда участок рядом с видом).
+        // Открытая панель сессии (браузер или план) отнимает у терминала свою ширину (якорь `reserve` ставит `PanelHost`,
+        // когда участок рядом с видом). План в узком виде закрывает терминал целиком: тот прячется, чтобы не брать клавиатуру.
         const owner: BrowserOwner = { kind: 'session', sessionId: tab.sessionId };
-        const reserveAnchor = layout.panels?.[ownerKey(owner)]?.open === true ? panelAnchor(workKey, owner, 'reserve') : undefined;
-        surfaces.push({ kind: 'terminal', tabId: tab.id, sessionId: tab.sessionId, groupId: group.id, visible, reserveAnchor });
+        const planOpen = layout.planPanels?.[tab.sessionId]?.open === true;
+        const reserveAnchor = planOpen || layout.panels?.[ownerKey(owner)]?.open === true ? panelAnchor(workKey, owner, 'reserve') : undefined;
+        const covered = planOpen && hosts[panelRuntimeKey(workKey, owner)]?.narrow === true;
+        surfaces.push({ kind: 'terminal', tabId: tab.id, sessionId: tab.sessionId, groupId: group.id, visible: visible && !covered, reserveAnchor });
       }
     }
     surfaces.sort((a, b) => (a.tabId < b.tabId ? -1 : a.tabId > b.tabId ? 1 : 0));

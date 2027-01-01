@@ -59,6 +59,16 @@ describe('ChatToolbar — кнопка «Browser» панели браузера
     expect(useLayoutStore.getState().layouts[KEY]?.panels?.['session:s-01']?.open).toBe(false);
   });
 
+  it('значок плана есть в обоих видах, левее кнопки браузера', () => {
+    setUp();
+    const { rerender } = render(<ChatToolbar workKey={KEY} tabId="terminal:s-01" view="chat" available provider="claude" />);
+    for (const view of ['chat', 'terminal'] as const) {
+      rerender(<ChatToolbar workKey={KEY} tabId="terminal:s-01" view={view} available provider="claude" />);
+      const plan = screen.getByTestId('plan-panel-toggle');
+      expect(plan.compareDocumentPosition(screen.getByRole('button', { name: 'Browser' }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    }
+  });
+
   it('вкладки сессии нет в раскладке — кнопки нет: панели не у кого быть', () => {
     render(<ChatToolbar workKey="k" tabId="t" view="chat" available provider="claude" />);
     expect(screen.queryByRole('button', { name: 'Browser' })).toBeNull();
@@ -130,7 +140,7 @@ describe('ChatToolbar — ветка сессии в шапке', () => {
     expect(chip.title).toBe('Project folder · feat/x');
     expect(chip.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
     expect(chip.querySelector('.font-mono')?.className).toContain('truncate');
-    expect(chip.className).toContain('max-w-[30%]');
+    expect(chip.className).toContain('max-w-[30cqw]');
     expect(chip.className).toContain('shrink');
     rerender(<ChatToolbar workKey={KEY} tabId="terminal:s-01" view="terminal" available provider="claude" />);
     expect(screen.getByTestId('chat-branch').textContent).toBe('feat/x');

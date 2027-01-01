@@ -2095,16 +2095,18 @@ describe('ChatView — меню «модель · effort» (нормалайзе
     expect(toast).not.toHaveBeenCalled();
   });
 
-  it('длинная модель обрезается, уровень виден целиком: правило вёрстки кнопки для окна 800 px', () => {
+  it('уровню место первым и с многоточием, модель — не уже 12ch или целиком на скрытой строке: правило вёрстки кнопки', () => {
     renderBody(makeSession('s-01', 'S01', { model: 'opusplan[1m]', effort: 'xhigh' }));
     setFeed([]);
     const label = screen.getByTestId('chat-model-label');
     const level = screen.getByTestId('chat-effort-label');
     expect(label.textContent).toBe('Opus Plan (1M context)');
     expect(level.textContent).toBe('· Extra high');
-    expect(label.className.split(' ')).toEqual(expect.arrayContaining(['min-w-0', 'truncate']));
-    expect(level.className.split(' ')).toContain('shrink-0');
-    expect(trigger().className.split(' ')).toEqual(expect.arrayContaining(['min-w-0', 'max-w-[40%]']));
+    // Переносится модель, а не уровень: в `order` уровень первый, строка одна по высоте, вторая обрезана.
+    expect(label.className.split(' ')).toEqual(expect.arrayContaining(['min-w-0', 'truncate', 'order-2', 'basis-[12ch]', 'max-w-max']));
+    expect(level.className.split(' ')).toEqual(expect.arrayContaining(['order-1', 'min-w-0', 'truncate']));
+    expect(label.parentElement!.className.split(' ')).toEqual(expect.arrayContaining(['flex-wrap', 'h-4', 'overflow-hidden']));
+    expect(trigger().className.split(' ')).toEqual(expect.arrayContaining(['min-w-0', 'max-w-[40cqw]']));
   });
 });
 
@@ -3050,9 +3052,7 @@ describe('ChatView — агенты: тулбар, прокрутка к кар�
     try {
       renderBody(makeSession('s-01', 'S01'));
       setFeed(feedWithAgents());
-      useChatUiStore.getState().pinAgentsSession('/tmp/p w-01', 'other');
       fireEvent.click(running()!);
-      expect(useChatUiStore.getState().agentsPin['/tmp/p w-01']).toBeNull();
       expect(useUiStore.getState().ui.rightSidebar).toMatchObject({ open: true, tab: 'agents' });
       expect(useChatUiStore.getState().reveal).toBeNull();
     } finally {

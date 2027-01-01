@@ -107,6 +107,18 @@ describe('formatHandover', () => {
     expect(formatHandover(input({ map }))).toContain('- s-02 ');
   });
 
+  it('plan with tasks: step numbers and executor ids', () => {
+    const map = fixture(1);
+    const startedAt = '2026-10-30T09:00:00.000Z';
+    map.sessions[0]!.summary = null;
+    map.sessions[0]!.agentPlan = {
+      items: [{ id: '4', subject: 'Screen', description: null, activeForm: null, status: 'pending', task: 'Build' }],
+      explanation: null, updatedAt: startedAt, partial: false, startedAt,
+    };
+    Object.assign(map.sessions[1]!, { createdBy: 's-01', planStep: { plan: startedAt, step: '4' } });
+    expect(formatHandover(input({ map }))).toContain('- [pending] 4. Screen (session s-02)');
+  });
+
   it('rooms you lead: by the live lead — a closed lead hands the proposal to the next live member', () => {
     const map = fixture(0);
     const closed = { ...map.sessions[0]!, id: 's-09', lifecycle: 'closed' as const };

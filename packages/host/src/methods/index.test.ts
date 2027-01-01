@@ -285,6 +285,7 @@ describe('методы на старте хоста ждут первого чт
         'capacity.get',
         'decisions.list',
         'sessions.create',
+        'sessions.launchPlanStep',
         'sessions.resume',
         'sessions.stop',
         'sessions.close',

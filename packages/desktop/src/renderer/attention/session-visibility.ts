@@ -25,7 +25,8 @@ function visibleRefs(): SessionRef[] {
     const work = workKey(ref.projectPath, ref.workId);
     const panel = layouts[work]?.panels?.[ownerKey(owner)];
     const host = hosts[panelRuntimeKey(work, owner)];
-    if (panel?.open && (host === undefined || !host.measured || host.narrow)) continue;
+    const plan = layouts[work]?.planPanels?.[ref.sessionId];
+    if ((panel?.open || plan?.open) && (host === undefined || !host.measured || host.narrow)) continue;
     refs.push(ref);
     if (refs.length === SESSION_VISIBILITY_LIMIT) break;
   }

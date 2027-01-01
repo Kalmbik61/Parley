@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { isPublishedAgentPlan } from '../agent-plan.js';
+import { isPlanStep, isPublishedAgentPlan, normalizePlanFields, type AgentPlanState } from '../agent-plan.js';
 import { validateDecisionJournalStorage } from './decision-journal.js';
 import { validatePlanStorage } from './plans.js';
 import { validatePlanEffects } from './plan-effects.js';
@@ -866,6 +866,8 @@ function migrateSession(session: Record<string, unknown>): void {
   }
   // Создатель только для сайдбара: битое значение читается как «нет создателя», карта из-за него не ломается.
   if (session['createdBy'] !== undefined && session['createdBy'] !== null && typeof session['createdBy'] !== 'string') delete session['createdBy'];
+  if (session['agentPlan'] !== undefined) normalizePlanFields(session['agentPlan'] as AgentPlanState);
+  if (session['planStep'] !== undefined && !isPlanStep(session['planStep'])) delete session['planStep'];
   // Worktree появился в куске 4.1: до него все сессии работали прямо в проекте.
   session['worktree'] ??= null;
   normalizeAgentFields(session);

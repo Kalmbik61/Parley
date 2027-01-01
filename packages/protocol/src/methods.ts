@@ -120,6 +120,15 @@ export type PermissionModeChoice = z.infer<typeof permissionModeChoice>;
 export const EFFORT_TOKEN_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 
 /** Схемы параметров запросов (с ответом, с числовым `id`). */
+/** Модель и усилие запуска сессии: общий вид для `sessions.create` и `sessions.launchPlanStep`. */
+const launchModel = z
+  .string()
+  .max(200)
+  .regex(/^(?:[^\s-]\S*)?$/)
+  .nullable()
+  .optional();
+const launchEffort = z.string().regex(EFFORT_TOKEN_RE).nullable().optional();
+
 export const METHODS = {
   ...assistantMethodSchemas,
   ...voiceMethodSchemas,
@@ -203,19 +212,25 @@ export const METHODS = {
     // (`EFFORT_TOKEN_RE`, нормалайзер модели и effort, 5.6): уровни выбранной модели
     // (`providers.list.models[].efforts`) сверяет хост (`bad_request`), схема — только вид. Прежние
     // `low`, `medium` и `high` старого окна — тоже токены и проходят.
-    model: z
-      .string()
-      .max(200)
-      .regex(/^(?:[^\s-]\S*)?$/)
-      .nullable()
-      .optional(),
-    effort: z.string().regex(EFFORT_TOKEN_RE).nullable().optional(),
+    model: launchModel,
+    effort: launchEffort,
     // Явный выбор облегчённого запуска из диалога (C2.2). Без поля решает хост по настройке `leanAgents` и источнику
     // сессии; старое окно поля не шлёт, старый хост его отбрасывает.
     lean: z.boolean().optional(),
     kimiPermissionMode: kimiPermissionMode.optional(),
   }).refine((input) => input.kimiPermissionMode === undefined || input.provider === 'kimi', {
     path: ['kimiPermissionMode'], message: 'Only Kimi Code supports a launch permission mode',
+  }),
+  // Запуск шага плана сессии `ref` (спека плана 2026-12-31, 5.2): отдельный метод, чтобы старый хост не принял его за
+  // `sessions.create` и окно видело, что метода нет. Модель и усилие — того же вида, что у `sessions.create`.
+  'sessions.launchPlanStep': z.strictObject({
+    ref: sessionRef,
+    step: z.string().regex(/^[1-9]\d{0,2}$/),
+    provider: z.string(),
+    model: launchModel,
+    effort: launchEffort,
+    worktree: z.boolean().optional(),
+    task: z.string().refine((task) => task.trim() !== '', 'task must not be empty'),
   }),
   'sessions.resume': z.object({ ref: sessionRef }),
   'sessions.stop': z.object({ ref: sessionRef }),
@@ -635,6 +650,7 @@ export interface Results extends KimiMethodResults, GrokMethodResults, Assistant
   'roles.list': import('@parley/core').RoleList;
   'recipes.list': import('@parley/core').RecipeCatalogView;
   'sessions.create': { ref: SessionRef };
+  'sessions.launchPlanStep': { ref: SessionRef };
   'sessions.resume': { ok: true };
   'sessions.stop': { ok: true };
   'sessions.delete': { ok: true };

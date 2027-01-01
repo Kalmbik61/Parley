@@ -10,10 +10,18 @@ import { useFeedUnavailableReason } from '../lib/feed-view.js';
  * и уровни модели из карты, выбор уходит `sessions.setModel` / `sessions.setEffort` из `ChatView`; у хоста без этих
  * методов — подпись модели простым текстом («Stop» ушёл в поле ввода).
  * Левее них, пока в ленте есть работающие карточки агентов, — «N agents running» (кусок 4b): клик ведёт ленту к первой из
- * них. Высота фиксирована и строки не переносятся: от неё зависит отступ поверхности терминала. Правее всего — кнопка
+ * них. Высота фиксирована и строки не переносятся: от неё зависит отступ поверхности терминала. Правее всего — кнопка плана
+ * сессии (`plan/PlanToggle.tsx`) и кнопка
  * «Browser» панели браузера сессии (`browser/panel/PanelToggle.tsx`, этап B2). По центру — где человек: тег и ярлык
  * сессии, как в строке сайдбара (`sessionRowLabel`); длинный обрезается многоточием с полным текстом в подсказке и
- * занимает только свободное место между соседями: на узкой вкладке пропадает она, а не модель (ярлык виден во вкладке).
+ * занимает только свободное место между соседями: где осмысленному куску места нет, плашки нет (ярлык виден во вкладке).
+ *
+ * Шапка вида уже 640 px (рядом с панелью плана или браузера остаётся от 240): сегмент слева и группа действий справа не
+ * сжимаются, чипы уходят по списку `display: none` (контейнерные запросы к `@container/toolbar`), а значит и из порядка Tab.
+ * Уже 640 — расход, плашка, ветка, статус CLI; уже 480 — роль, рой, контекст, модель, настройки; уже 340 — режим. Кнопка
+ * работающих агентов и чип процессов остаются всегда (из них останавливают работу): уже 800 — значком с числом. Если они
+ * не помещаются вместе с краями, сжимаются подписи краёв, последней уходит «поделиться». То, что всё же не влезло,
+ * обрезается внутри середины и на правые кнопки не ложится.
  *
  * Левее подписи, после чипа роли, — чип ветки сессии (`BranchChip`): у worktree её ветка, у клона ветка клона, у сессии в
  * папке проекта — живая ветка проекта (`useWorksStore().branches`). Значок красится слотом базы, как в сайдбаре
@@ -21,7 +29,7 @@ import { useFeedUnavailableReason } from '../lib/feed-view.js';
  */
 
 import type { ReactNode } from 'react';
-import { ChevronDown, GitBranch, LoaderCircle } from 'lucide-react';
+import { ChevronDown, GitBranch, LoaderCircle, MessageSquare, SquareTerminal } from 'lucide-react';
 
 import type { WorkSession } from '@parley/core';
 import { refKey, type EffortOption, type LiveMetrics, type ModelOption, type SessionRef } from '@parley/protocol';
@@ -40,6 +48,8 @@ import { SwarmChip } from './SwarmChip.js';
 import { workKey as keyOf } from '../lib/tree-order.js';
 import { updateTab, findTab } from '../layout/tree.js';
 import { PanelToggle } from '../browser/panel/PanelToggle.js';
+import { PlanToggle } from '../plan/PlanToggle.js';
+import { cn } from '../lib/cn.js';
 import { Button } from '../ui/button.js';
 import {
   DropdownMenu,
@@ -54,6 +64,7 @@ import { ToggleGroup, ToggleGroupItem } from '../ui/toggle-group.js';
 import { MicButton } from '../voice/MicButton.js';
 import { SessionProcessesChip } from './SessionProcessesChip.js';
 import { SessionUsageChip } from './SessionUsageChip.js';
+import { COMPACT_CHIP } from './compact-chip.js';
 import { ShareButton } from './ShareButton.js';
 
 /** Высота тулбара: на столько поверхность терминала опускается под ним. */
@@ -164,7 +175,15 @@ export interface ChatToolbarProps {
   compactingInComposer?: boolean;
 }
 
-const ITEM = 'h-6 whitespace-nowrap px-2.5 text-xs';
+/**
+ * Пороги — ширина содержимого шапки, то есть ширина вида минус поля 16 px. У сегмента остаются значки (текст нулевого
+ * кегля не виден, но читается вслух): в самой узкой шапке, а при чипах агентов или процессов — раньше.
+ */
+const ITEM = 'h-6 whitespace-nowrap px-2.5 text-xs @max-[270px]/toolbar:gap-0 @max-[270px]/toolbar:px-2 @max-[270px]/toolbar:text-[0px] group-has-[[data-work-chip]]/bar:@max-[404px]/toolbar:gap-0 group-has-[[data-work-chip]]/bar:@max-[404px]/toolbar:px-2 group-has-[[data-work-chip]]/bar:@max-[404px]/toolbar:text-[0px]';
+const SEGMENT_ICON = 'hidden size-3.5 @max-[270px]/toolbar:block group-has-[[data-work-chip]]/bar:@max-[404px]/toolbar:block';
+/** Обёртки чипов: уже этих ширин вида их нет ни на экране, ни в порядке Tab. */
+const BELOW_640 = 'contents @max-[624px]/toolbar:hidden';
+const BELOW_480 = 'contents @max-[464px]/toolbar:hidden';
 /** Причина неактивных пунктов раздела — строкой под его заголовком. */
 const REASON = 'px-2 pb-1 text-xs text-muted-foreground';
 
@@ -186,17 +205,21 @@ function ChoiceMenu({ menu }: { menu: ChoiceMenuProps }): JSX.Element {
           data-testid="chat-model"
           aria-label={S.chat.choice.label}
           title={effort === null ? menu.modelLabel : `${menu.modelLabel} · ${effort}`}
-          className="min-w-0 max-w-[40%] shrink"
+          className="min-w-0 max-w-[40cqw] shrink justify-start overflow-hidden"
         >
-          {/* Длинная модель обрезается многоточием, уровень виден всегда: он короткий, и его меняют чаще. */}
-          <span data-testid="chat-model-label" className="min-w-0 truncate">
-            {menu.modelLabel}
-          </span>
-          {effort === null ? null : (
-            <span data-testid="chat-effort-label" className="shrink-0">
-              · {effort}
+          {/* Уровень короткий, и его меняют чаще: место сначала ему, не влез и он — многоточие. Модели нужно хотя бы 12ch (или всё её
+          имя), иначе она переносится на вторую, скрытую строку целиком, а не сжимается до буквы. `order` и `row-reverse` —
+          чтобы переносилась она, а не уровень, при прежнем порядке текста. */}
+          <span className="flex h-4 min-w-0 flex-row-reverse flex-wrap justify-end gap-x-1 overflow-hidden">
+            <span data-testid="chat-model-label" className={cn('min-w-0 truncate', effort !== null && 'order-2 max-w-max grow basis-[12ch]')}>
+              {menu.modelLabel}
             </span>
-          )}
+            {effort === null ? null : (
+              <span data-testid="chat-effort-label" className="order-1 min-w-0 truncate">
+                · {effort}
+              </span>
+            )}
+          </span>
           <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
@@ -256,7 +279,7 @@ function ChoiceMenu({ menu }: { menu: ChoiceMenuProps }): JSX.Element {
 /** Чип ветки сессии в шапке: значок и имя `font-mono`, имя обрезается многоточием; тултип — откуда ветка. */
 function BranchChip({ branch, title, colorClass }: { branch: string; title: string; colorClass: string }): JSX.Element {
   return (
-    <span data-testid="chat-branch" title={title} className="flex min-w-0 max-w-[30%] shrink items-center gap-1 text-xs text-muted-foreground">
+    <span data-testid="chat-branch" title={title} className="flex min-w-0 max-w-[30cqw] shrink items-center gap-1 text-xs text-muted-foreground">
       <GitBranch data-testid="chat-branch-icon" className={`size-3 shrink-0 ${colorClass}`} aria-hidden="true" />
       <span className="min-w-0 truncate font-mono">{branch}</span>
     </span>
@@ -306,11 +329,11 @@ export function ChatToolbar({ workKey, tabId, view, available, terminalLabel, pr
   return (
     <div
       data-testid="chat-toolbar"
-      className="flex min-w-0 shrink-0 items-center gap-2 border-b border-border px-2"
+      className="group/bar @container/toolbar flex min-w-0 shrink-0 items-center gap-2 border-b border-border px-2"
       style={{ height: TAB_TOOLBAR_PX }}
     >
       {/* `title` — на обёртке: у выключенных кнопок нет событий указателя, подсказка не всплыла бы. */}
-      <span title={available ? undefined : unavailableTitle} className="inline-flex">
+      <span title={available ? undefined : unavailableTitle} className="inline-flex shrink-0">
         <ToggleGroup
           type="single"
           size="sm"
@@ -320,97 +343,122 @@ export function ChatToolbar({ workKey, tabId, view, available, terminalLabel, pr
           onValueChange={choose}
         >
           <ToggleGroupItem value="chat" className={ITEM}>
+            <MessageSquare className={SEGMENT_ICON} aria-hidden="true" />
             {S.chat.segment.chat}
           </ToggleGroupItem>
           <ToggleGroupItem value="terminal" className={ITEM}>
+            <SquareTerminal className={SEGMENT_ICON} aria-hidden="true" />
             {terminalLabel ?? S.chat.segment.terminal}
           </ToggleGroupItem>
         </ToggleGroup>
       </span>
-      {session && entry ? <RoleChip cwd={session.worktree?.path ?? entry.projectPath} role={session.role} sessionRef={{ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }} /> : null}
-      {session && entry ? renderBranchChip(session, entry.map.sessions, projectBranch) : null}
-      <div className="flex min-w-0 flex-1 items-start justify-center self-start">
-        <div data-testid="chat-toolbar-plate" className="flex min-w-0 items-start" style={{ height: PLATE_H }}>
-          <TitleWing />
-          <span
-            data-testid="chat-toolbar-title"
-            title={title ?? undefined}
-            className="min-w-0 truncate bg-(--session-title-fill) px-2 pb-[9px] pt-[7px] font-sans text-[20px] font-semibold leading-none text-(--session-title-ink)"
-          >
-            {title}
-          </span>
-          <TitleWing mirrored />
+      {/* Середина — единственное, что сжимается. Обрезка только по горизонтали: крылья плашки выходят на пиксель вниз. */}
+      <div className="-mx-1 flex min-w-0 flex-1 items-center gap-2 self-stretch overflow-x-clip px-1">
+        <span className={BELOW_480}>
+          {session && entry ? <RoleChip cwd={session.worktree?.path ?? entry.projectPath} role={session.role} sessionRef={{ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }} /> : null}
+        </span>
+        <span className={BELOW_640}>{session && entry ? renderBranchChip(session, entry.map.sessions, projectBranch) : null}</span>
+        {/* Крылья плашки не сжимаются: без обрезки они ложились бы на соседние кнопки. Сама обёртка остаётся распоркой. */}
+        <div className="@container/plate flex min-w-0 flex-1 items-start justify-center self-start overflow-hidden">
+          {/* Крылья занимают 96 px: у́же 11rem от названия остался бы обрубок в одну букву. */}
+          <div data-testid="chat-toolbar-plate" className="flex min-w-0 items-start @max-[11rem]/plate:hidden @max-[624px]/toolbar:hidden" style={{ height: PLATE_H }}>
+            <TitleWing />
+            <span
+              data-testid="chat-toolbar-title"
+              title={title ?? undefined}
+              className="min-w-0 truncate bg-(--session-title-fill) px-2 pb-[9px] pt-[7px] font-sans text-[20px] font-semibold leading-none text-(--session-title-ink)"
+            >
+              {title}
+            </span>
+            <TitleWing mirrored />
+          </div>
         </div>
-      </div>
-      {inSwarm === null || entry === undefined ? null : <SwarmChip swarm={inSwarm.swarm} member={inSwarm.member} projectPath={entry.projectPath} workId={entry.map.work.id} />}
-      {cliStatus === null ? null : (
-        <span title={cliStatus} className="max-w-[24ch] truncate text-xs text-muted-foreground">{cliStatus}</span>
-      )}
-      {metrics === null ? null : <SessionUsageChip metrics={metrics} />}
-      {contextChip}
-      {agents === undefined ? null : (
-        <Button type="button" size="xs" variant="outline" data-testid="chat-agents-running" onClick={agents.onShow} className="shrink-0">
-          <LoaderCircle className="size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-          {S.chat.agent.running(agents.running)}
-        </Button>
-      )}
-      {processes === undefined ? null : <SessionProcessesChip bridge={processes.bridge} sessionRef={processes.sessionRef} active={processes.active} />}
-      {sessionConfig}
-      {modeMenu === undefined && modeLabelText !== null ? (
-        <span data-testid="chat-mode" title={S.chat.mode.label} className="shrink-0 text-xs text-muted-foreground">
-          {modeLabelText}
+        <span className={BELOW_480}>
+          {inSwarm === null || entry === undefined ? null : <SwarmChip swarm={inSwarm.swarm} member={inSwarm.member} projectPath={entry.projectPath} workId={entry.map.work.id} />}
         </span>
-      ) : null}
-      {modeMenu === undefined ? null : (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild disabled={modeMenu.busy}>
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              data-testid="chat-mode"
-              aria-label={S.chat.mode.label}
-              title={S.chat.mode.label}
-              className="shrink-0"
-            >
-              {modeLabel(modeMenu.mode)}
-              <ChevronDown className="size-3" aria-hidden="true" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuRadioGroup
-              value={modeMenu.mode ?? ''}
-              onValueChange={(value) => {
-                const item = MODE_ITEMS.find((candidate) => candidate.value === value);
-                if (item !== undefined) modeMenu.onSelect(item.value);
-              }}
-            >
-              {MODE_ITEMS.map((item) => (
-                <DropdownMenuRadioItem key={item.value} value={item.value} data-testid="chat-mode-option" data-mode={item.value}>
-                  {item.label}
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
-      {choiceMenu === undefined ? (
-        model === null ? null : (
-          <span data-testid="chat-model" title={S.chat.model} className="min-w-0 max-w-[40%] truncate text-xs text-muted-foreground">
-            {model}
+        <span className={BELOW_640}>
+          {cliStatus === null ? null : (
+            <span title={cliStatus} className="max-w-[24ch] truncate text-xs text-muted-foreground">{cliStatus}</span>
+          )}
+          {metrics === null ? null : <SessionUsageChip metrics={metrics} />}
+        </span>
+        <span className={BELOW_480}>{contextChip}</span>
+        {agents === undefined ? null : (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            data-testid="chat-agents-running"
+            data-work-chip
+            data-count={agents.running}
+            aria-label={S.chat.agent.running(agents.running)}
+            title={S.chat.agent.running(agents.running)}
+            onClick={agents.onShow}
+            className={cn('shrink-0', COMPACT_CHIP)}
+          >
+            <LoaderCircle className="size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+            {S.chat.agent.running(agents.running)}
+          </Button>
+        )}
+        {processes === undefined ? null : <SessionProcessesChip bridge={processes.bridge} sessionRef={processes.sessionRef} active={processes.active} />}
+        <span className={BELOW_480}>{sessionConfig}</span>
+        {modeMenu === undefined && modeLabelText !== null ? (
+          <span data-testid="chat-mode" title={S.chat.mode.label} className="shrink-0 text-xs text-muted-foreground @max-[624px]/toolbar:min-w-0 @max-[624px]/toolbar:shrink @max-[624px]/toolbar:truncate @max-[324px]/toolbar:hidden">
+            {modeLabelText}
           </span>
-        )
-      ) : (
-        <ChoiceMenu menu={choiceMenu} />
-      )}
-      {micTargetId === undefined ? null : (
-        <span className="ml-auto">
-          <MicButton targetId={micTargetId} size="sm" />
+        ) : null}
+        {modeMenu === undefined ? null : (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild disabled={modeMenu.busy}>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                data-testid="chat-mode"
+                aria-label={S.chat.mode.label}
+                title={S.chat.mode.label}
+                className="shrink-0 @max-[784px]/toolbar:min-w-0 @max-[784px]/toolbar:shrink @max-[324px]/toolbar:hidden"
+              >
+                <span className="min-w-0 truncate">{modeLabel(modeMenu.mode)}</span>
+                <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuRadioGroup
+                value={modeMenu.mode ?? ''}
+                onValueChange={(value) => {
+                  const item = MODE_ITEMS.find((candidate) => candidate.value === value);
+                  if (item !== undefined) modeMenu.onSelect(item.value);
+                }}
+              >
+                {MODE_ITEMS.map((item) => (
+                  <DropdownMenuRadioItem key={item.value} value={item.value} data-testid="chat-mode-option" data-mode={item.value}>
+                    {item.label}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+        <span className={BELOW_480}>
+          {choiceMenu === undefined ? (
+            model === null ? null : (
+              <span data-testid="chat-model" title={S.chat.model} className="min-w-0 max-w-[40cqw] truncate text-xs text-muted-foreground">
+                {model}
+              </span>
+            )
+          ) : (
+            <ChoiceMenu menu={choiceMenu} />
+          )}
         </span>
-      )}
-      {session === undefined || entry === undefined ? null : <ShareButton sessionRef={{ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }} />}
-      {/* Панель браузера этой сессии (спека браузера 4.11): кнопка в обоих видах, правее прочего. */}
-      {session === undefined ? null : <PanelToggle workKey={workKey} owner={{ kind: 'session', sessionId: session.id }} />}
+      </div>
+      <div className="flex shrink-0 items-center gap-2 @max-[270px]/toolbar:gap-1 group-has-[[data-work-chip]]/bar:@max-[344px]/toolbar:[&_[data-plan-count]]:hidden group-has-[[data-work-chip]]/bar:@max-[244px]/toolbar:[&_[data-share]]:hidden">
+        {micTargetId === undefined ? null : <MicButton targetId={micTargetId} size="sm" />}
+        {session === undefined || entry === undefined ? null : <ShareButton sessionRef={{ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }} />}
+        {session === undefined || entry === undefined ? null : <PlanToggle workKey={workKey} sessionRef={{ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: session.id }} />}
+        {/* Панель браузера этой сессии (спека браузера 4.11): кнопка в обоих видах, правее прочего. */}
+        {session === undefined ? null : <PanelToggle workKey={workKey} owner={{ kind: 'session', sessionId: session.id }} />}
+      </div>
     </div>
   );
 }

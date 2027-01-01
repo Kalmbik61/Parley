@@ -25,7 +25,7 @@ import { panelAnchor } from '../browser/panel/anchor.js';
 import { panelRuntimeKey, usePanelRuntime } from '../browser/panel/runtime.js';
 import { EMPTY_HISTORY } from './history.js';
 import { LayoutView } from './LayoutView.js';
-import { addPanelPage, setPanelOpen } from './panels.js';
+import { addPanelPage, setPanelOpen, setPlanOpen } from './panels.js';
 import { useLayoutStore } from './store.js';
 import { SurfaceLayer } from './SurfaceLayer.js';
 import { tabMeta } from './tab-meta.js';
@@ -831,6 +831,24 @@ describe('SurfaceLayer — панели браузера хозяев (этап 
       renderWork();
       await flush();
       expect(writes.filter((value) => value.includes('--bpr-'))).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it('план тоже отнимает у терминала ширину, а в узком виде прячет его целиком', async () => {
+    const { writes, restore } = widthWrites();
+    try {
+      setLayout(twoGroups(), 'g1');
+      useLayoutStore.getState().apply(WORK_KEY, (layout) => setPlanOpen(layout, 'b', true));
+      renderWork();
+      await flush();
+      expect(writes).toContain(`calc(anchor-size(width) - anchor-size(${panelAnchor(WORK_KEY, OWNER_B, 'reserve')} width, 0px))`);
+      const terminal = surface('terminal:b')!;
+      expect(terminal.style.visibility).toBe('visible');
+      act(() => usePanelRuntime.getState().mountHost(panelRuntimeKey(WORK_KEY, OWNER_B), true, true));
+      expect(terminal.style.visibility).toBe('hidden');
+      expect(terminal.hasAttribute('inert')).toBe(true);
     } finally {
       restore();
     }

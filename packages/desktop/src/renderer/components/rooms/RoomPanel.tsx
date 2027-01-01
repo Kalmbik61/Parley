@@ -74,7 +74,7 @@ import { useNow } from '../../lib/use-now.js';
 import { Button } from '../../ui/button.js';
 import type { ActivityEntry } from '../../store/activity.js';
 import { awaitsOpen, openRoom, quotesOf, useRoomPagesStore } from '../../store/room-pages.js';
-import { openPlanInPanel } from '../../agents/open-agents.js';
+import { openPlanInChat } from '../../plan/open-plan.js';
 import { useUiStore } from '../../store/ui.js';
 import { useWorksStore } from '../../store/works.js';
 import { dragHasFiles } from '../../terminal/drop.js';
@@ -614,7 +614,7 @@ export function RoomPanel({ entry, roomId, providers, activity, bridge, active, 
             />
           )
         }
-        usageChip={<RoomUsageChip bridge={bridge} entry={entry} roomId={roomId} active={active} providers={providers}/>} recipeChip={recipe == null ? undefined : <RoomRecipeChip recipe={recipe} startedBy={startedBy} onOpenSession={onOpenSession}/>} modeControl={<RoomModeControl key={draftKey} entry={entry} roomId={roomId} bridge={bridge}/>} title={model.title} subtitle={model.subtitle} archived={archived} participants={model.participants} now={now} onOpenSession={onOpenSession} onOpenPlan={(id) => openPlanInPanel({ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: id })} />
+        usageChip={<RoomUsageChip bridge={bridge} entry={entry} roomId={roomId} active={active} providers={providers}/>} recipeChip={recipe == null ? undefined : <RoomRecipeChip recipe={recipe} startedBy={startedBy} onOpenSession={onOpenSession}/>} modeControl={<RoomModeControl key={draftKey} entry={entry} roomId={roomId} bridge={bridge}/>} title={model.title} subtitle={model.subtitle} archived={archived} participants={model.participants} now={now} onOpenSession={onOpenSession} onOpenPlan={(id) => openPlanInChat({ projectPath: entry.projectPath, workId: entry.map.work.id, sessionId: id })} />
       {showGrokActions && status === 'connected' ? (
         <RoomGrokActions key={connection + ':' + draftKey} bridge={bridge} projectPath={entry.projectPath}
           workId={entry.map.work.id} roomId={roomId} labelOf={labelOf} />
